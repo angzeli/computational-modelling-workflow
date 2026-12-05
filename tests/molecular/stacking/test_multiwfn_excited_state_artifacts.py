@@ -52,7 +52,7 @@ PASSED = ArtifactValidation(
 )
 
 
-class MultiwfnArtifactIntegrationTests(unittest.TestCase):
+class MultiwfnArtifactFixtureMixin:
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="cmw multiwfn artifact ")
         self.root = Path(self.temporary.name)
@@ -158,6 +158,8 @@ class MultiwfnArtifactIntegrationTests(unittest.TestCase):
             files[spec.role] = str(path)
         return files
 
+
+class MultiwfnArtifactIntegrationTests(MultiwfnArtifactFixtureMixin, unittest.TestCase):
     def test_nto_artifact_finalizes_for_canonical_t2_and_round_trips(self) -> None:
         excited, state, output = self._excited_artifact("triplet", 2)
         layout = self._layout("multiwfn_nto")
