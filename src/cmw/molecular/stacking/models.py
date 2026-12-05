@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import math
-from typing import Mapping, Sequence
+from typing import Literal, Mapping, Sequence
 
 
 Vector3 = tuple[float, float, float]
@@ -157,6 +157,93 @@ def core_frame(points: Sequence[Vector3]) -> CoreFrame:
         normal = scale(normal, -1.0)
     y_axis = unit(cross(normal, x_axis), name="ordered core y axis")
     return CoreFrame(center, x_axis, y_axis, normal)
+
+
+RegistryConvention = Literal["first_core_normal", "displacement_oriented"]
+
+
+@dataclass(frozen=True)
+class CoreRegistry:
+    stacking_axis: Vector3
+    plane_separation_angstrom: float
+    centroid_separation_angstrom: float
+    slip_vector_angstrom: Vector3
+    rotation_degrees: float
+    normal_alignment: float
+
+
+def measure_core_registry(
+    frame_a: CoreFrame, frame_b: CoreFrame, *, convention: RegistryConvention
+) -> CoreRegistry:
+    """Measure the second core's placement in the first core's frame.
+
+    The callers use two conventions, which are kept distinct on purpose:
+
+    ``first_core_normal``
+        The axis is the first core's normal as built. Plane separation is the
+        absolute axial projection of the centroid displacement, slip projects
+        the whole displacement on the first core's in-plane axes, and
+        rotation is measured about that normal.
+    ``displacement_oriented``
+        The first core's normal is flipped to point along the centroid
+        displacement. Plane separation is the projection on that axis, slip
+        projects the displacement minus its axial part, and rotation is
+        measured about the oriented axis, so its sign follows the flip.
+
+    ``normal_alignment`` is the cosine between the core normals after the
+    second normal is flipped to agree with the first.
+    """
+
+    displacement = subtract(frame_b.centroid, frame_a.centroid)
+    normal_b = frame_b.normal
+    if dot(frame_a.normal, normal_b) < 0:
+        normal_b = scale(normal_b, -1.0)
+    if convention == "first_core_normal":
+        axis = frame_a.normal
+        plane = abs(dot(displacement, axis))
+        slip = (
+            dot(displacement, frame_a.x_axis),
+            dot(displacement, frame_a.y_axis),
+            0.0,
+        )
+        projected_b = subtract(
+            frame_b.x_axis, scale(axis, dot(frame_b.x_axis, axis))
+        )
+        projected_length = norm(projected_b)
+        if projected_length <= 1.0e-12:
+            raise ValueError("second core lacks a stable in-plane rotation axis")
+        projected_b = scale(projected_b, 1.0 / projected_length)
+    elif convention == "displacement_oriented":
+        axis = frame_a.normal
+        if dot(axis, displacement) < 0:
+            axis = scale(axis, -1.0)
+        plane = dot(displacement, axis)
+        slip_global = subtract(displacement, scale(axis, plane))
+        slip = (
+            dot(slip_global, frame_a.x_axis),
+            dot(slip_global, frame_a.y_axis),
+            0.0,
+        )
+        projected_b = unit(
+            subtract(frame_b.x_axis, scale(axis, dot(frame_b.x_axis, axis))),
+            name="second core in-plane axis",
+        )
+    else:
+        raise ValueError(f"unknown core registry convention: {convention!r}")
+    rotation = math.degrees(
+        math.atan2(
+            dot(cross(frame_a.x_axis, projected_b), axis),
+            dot(frame_a.x_axis, projected_b),
+        )
+    )
+    return CoreRegistry(
+        axis,
+        plane,
+        norm(displacement),
+        slip,
+        rotation,
+        dot(frame_a.normal, normal_b),
+    )
 
 
 @dataclass(frozen=True)
@@ -342,9 +429,11 @@ class GroundStateProtocol:
 __all__ = [
     "COMPONENTS",
     "CoreFrame",
+    "CoreRegistry",
     "FixedRegion",
     "GroundStateProtocol",
     "PeriodicPairDefinition",
+    "RegistryConvention",
     "RelaxationProtocol",
     "StackingGeometry",
     "Vector3",
@@ -353,6 +442,7 @@ __all__ = [
     "core_frame",
     "cross",
     "dot",
+    "measure_core_registry",
     "norm",
     "scale",
     "subtract",

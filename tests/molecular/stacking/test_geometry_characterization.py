@@ -17,17 +17,19 @@ from cmw.molecular.stacking import (
     assemble_vertical_dimer,
     extract_stacking_template,
 )
-from cmw.molecular.stacking import ground_state, torsion_search
+from cmw.molecular.stacking import torsion_search
 from cmw.molecular.stacking.assembly import _observed_geometry
 from cmw.molecular.stacking.ground_state import (
     compare_stacking_geometries,
     stacking_geometry_metrics,
 )
+from cmw.molecular.stacking.models import core_frame, measure_core_registry
 from cmw.molecular.stacking.torsion_search import (
     TorsionSearchProtocol,
     deterministic_torsion_search,
     identify_peripheral_rotatable_bonds,
 )
+from cmw.structure.connectivity import covalent_bonds
 from cmw.structure.xyz import Atom, XYZGeometry, geometry_hash, read_xyz
 from tests.molecular.stacking.test_ground_state import CORES, FRAGMENTS, geometry
 from tests.molecular.stacking.test_stacking_workflow import MONOMER_XYZ, periodic_xyz
@@ -225,6 +227,13 @@ class PeriodicRegistryCharacterizationTests(PeriodicFixture):
             },
         )
 
+    def test_unknown_convention_is_rejected(self) -> None:
+        frame = core_frame(
+            tuple(self.periodic_geometry.atoms[index].coordinates for index in (0, 1, 2))
+        )
+        with self.assertRaisesRegex(ValueError, "unknown core registry convention"):
+            measure_core_registry(frame, frame, convention="unoriented")  # type: ignore[arg-type]
+
 
 class AssemblyRegistryCharacterizationTests(PeriodicFixture):
     @staticmethod
@@ -291,7 +300,7 @@ class BondSetCharacterizationTests(unittest.TestCase):
     def test_ground_state_fragment_bonds(self) -> None:
         def bonds(geometry_value, fragments):
             return [
-                sorted(ground_state._bonds(geometry_value, fragment))
+                sorted(covalent_bonds(geometry_value, fragment, scale=1.25))
                 for fragment in fragments.values()
             ]
 
@@ -368,11 +377,7 @@ class BondSetCharacterizationTests(unittest.TestCase):
     def test_torsion_fragment_bonds(self) -> None:
         def bonds(scale):
             return [
-                sorted(
-                    torsion_search._fragment_bonds(
-                        _search_geometry(), fragment, covalent_scale=scale
-                    )
-                )
+                sorted(covalent_bonds(_search_geometry(), fragment, scale=scale))
                 for fragment in SEARCH_FRAGMENTS.values()
             ]
 
