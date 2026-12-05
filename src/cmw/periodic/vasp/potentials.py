@@ -11,6 +11,7 @@ import re
 import tempfile
 from typing import Mapping, Sequence
 
+from cmw.core.fsio import sync_directory
 from cmw.structure.xyz import ELEMENTS
 
 
@@ -374,6 +375,7 @@ def build_potcar(
         else:
             # An exclusive hard-link publication also protects against a racing writer.
             os.link(temporary, destination)
+        sync_directory(destination.parent)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

@@ -21,9 +21,9 @@ import re
 import sqlite3
 import stat
 import tempfile
-import time
 from uuid import UUID, uuid4
 
+from cmw.core.fsio import atomic_write_bytes, sync_directory, utc_now_z as _utc_now
 from .store import JobsError
 
 SCHEMA_VERSION = 1
@@ -47,11 +47,6 @@ class ManifestError(JobsError):
     pass
 
 
-def _utc_now():
-    now = time.time()
-    return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(now)) + f'.{int(now % 1 * 1e6):06d}Z'
-
-
 def canonical(value):
     """The exact published bytes; their SHA-256 is the integrity anchor."""
     return (json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + '\n').encode()
@@ -67,30 +62,12 @@ def request_uuid(value=None):
     return parsed.hex
 
 
-def _fsync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _publish_new(path, raw, mode):
     """No-clobber publication of complete bytes; never replaces an existing file."""
-    fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
     try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fchmod(stream.fileno(), mode)
-            os.fsync(stream.fileno())
-        try:
-            os.link(name, path)
-        except FileExistsError as exc:
-            raise ManifestError(f'Refusing to overwrite existing {path}') from exc
-        _fsync_directory(path.parent)
-    finally:
-        Path(name).unlink(missing_ok=True)
+        atomic_write_bytes(path, raw, exclusive=True, mode=mode)
+    except FileExistsError as exc:
+        raise ManifestError(f'Refusing to overwrite existing {path}') from exc
 
 
 def _root(path):
@@ -363,7 +340,7 @@ def append_journal(root, project_key, event, request, payload, admit=None):
         finally:
             os.close(fd)
         if created:
-            _fsync_directory(path.parent)
+            sync_directory(path.parent)
         return record
 
 
@@ -483,6 +460,7 @@ def _copy_checkpoint(source, destination):
             raise ManifestError(f'Parent checkpoint {source} changed while it was copied')
         if file_hash(destination) != digest.hexdigest():
             raise ManifestError(f'Copied checkpoint {destination} differs from its source')
+        sync_directory(destination.parent)
     except BaseException:
         destination.unlink(missing_ok=True)  # Only the copy this call published.
         raise

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from cmw.core import fsio
 from cmw.core.external_scratch import _now as scratch_now
 from cmw.core.job import ExecutionAttempt
 from cmw.core.provenance import atomic_write_json
@@ -73,6 +75,46 @@ class AtomicWriteCharacterizationTests(_TemporaryDirectory):
         self.assertEqual([item.name for item in self.root.iterdir()], ["job.json"])
 
 
+class AtomicWriteTests(_TemporaryDirectory):
+    def test_replaces_and_syncs_parent_directory(self):
+        path = self.root / "out.txt"
+        path.write_bytes(b"old")
+        with patch("cmw.core.fsio.sync_directory", wraps=fsio.sync_directory) as synced:
+            fsio.atomic_write_text(path, "a\r\nb\né")
+        synced.assert_called_once_with(self.root)
+        self.assertEqual(path.read_bytes(), "a\r\nb\né".encode())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_exclusive_never_replaces_and_leaves_no_temporary(self):
+        path = self.root / "out.bin"
+        fsio.atomic_write_bytes(path, b"one", exclusive=True, mode=0o644)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+        with self.assertRaises(FileExistsError):
+            fsio.atomic_write_bytes(path, b"two", exclusive=True)
+        self.assertEqual(path.read_bytes(), b"one")
+        self.assertEqual([item.name for item in self.root.iterdir()], ["out.bin"])
+
+    def test_failed_publication_leaves_no_temporary(self):
+        path = self.root / "out.bin"
+        with patch("cmw.core.fsio.os.replace", side_effect=OSError("synthetic")), self.assertRaises(OSError):
+            fsio.atomic_write_bytes(path, b"one")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+
+class LoadsStrictTests(unittest.TestCase):
+    def test_rejections_are_selectable(self):
+        with self.assertRaises(fsio.StrictJSONError) as raised:
+            fsio.loads_strict(DUPLICATE)
+        self.assertEqual((raised.exception.kind, raised.exception.token), ("duplicate", "a"))
+        with self.assertRaises(fsio.StrictJSONError) as raised:
+            fsio.loads_strict('[-Infinity]')
+        self.assertEqual((raised.exception.kind, raised.exception.token), ("nonfinite", "-Infinity"))
+        self.assertEqual(fsio.loads_strict(DUPLICATE, reject_duplicates=False), {"a": 2})
+        self.assertTrue(math.isnan(fsio.loads_strict(NONFINITE, reject_nonfinite=False)["a"]))
+        with self.assertRaises(ValueError):
+            fsio.loads_strict("{")
+
+
 class TimestampCharacterizationTests(unittest.TestCase):
     def test_offset_isoformat_timestamps(self):
         attempt = ExecutionAttempt.create(target_id="t", resources={}, executable={},
@@ -89,6 +131,8 @@ class TimestampCharacterizationTests(unittest.TestCase):
         self.assertIsNone(manifest_state._utc("1700000000"))
         with patch("time.time", return_value=1700000000.5):
             self.assertEqual(manifests._utc_now(), "2023-11-14T22:13:20.500000Z")
+            self.assertEqual(fsio.utc_now_z(), "2023-11-14T22:13:20.500000Z")
+        self.assertRegex(fsio.utc_now_iso(), ISO_OFFSET)
 
 
 def _review(evidence_json):
@@ -169,7 +213,7 @@ class StrictJsonCallerCharacterizationTests(_TemporaryDirectory):
         self.assert_error(lambda: _attempt_metadata(store, "a" * 32), ValueError, "Duplicate metadata key: a")
         (attempt / "meta.json").write_text(NONFINITE)
         value = _attempt_metadata(store, "a" * 32)["/".join(("attempts", "a" * 32, "meta.json"))]["value"]
-        self.assertNotEqual(value["a"], value["a"])
+        self.assertTrue(math.isnan(value["a"]))
 
 
 if __name__ == "__main__":

@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 from datetime import datetime
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
@@ -20,6 +19,8 @@ import stat
 import subprocess
 import threading
 import time
+
+from cmw.core.fsio import loads_strict
 
 INTERVAL = 20.0
 FRESH_SECONDS = 30.0
@@ -119,15 +120,7 @@ def parse_macmon(output, *, started_at, received_at, elapsed_seconds=None):
     if not _number(elapsed_seconds) or elapsed_seconds < 0:
         raise ThermalError('Invalid macmon invocation duration')
     try:
-        def unique_pairs(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError('duplicate key')
-                result[key] = value
-            return result
-        doc = json.loads(output, object_pairs_hook=unique_pairs,
-                         parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+        doc = loads_strict(output)
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise ThermalError('Malformed or multiple macmon JSON frames') from None
     if (not isinstance(doc, dict) or not isinstance(doc.get('temp'), dict)

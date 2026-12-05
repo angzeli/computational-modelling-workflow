@@ -13,13 +13,13 @@ GPU qualification. None of them is scientific acceptance or a speed claim.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
 import re
 import stat
 
+from cmw.core.fsio import StrictJSONError, loads_strict
 from .result_sources import SnapshotReader, SourceSnapshotError
 
 MANIFEST_SCHEMA = 'vasp-port.binary-manifest.v1'
@@ -59,8 +59,11 @@ def manifest_path(runner, name):
     return Path(runner).absolute().parent.parent / 'private/binary-manifests' / (name + '.json')
 
 
-def _reject_constant(token):
-    raise ValueError(f'non-finite JSON constant {token}')
+def _loads(text):
+    try:
+        return loads_strict(text, reject_duplicates=False)
+    except StrictJSONError as exc:
+        raise ValueError(f'non-finite JSON constant {exc.token}') from None
 
 
 def _read_json(path, role, limit=64 * 1024):
@@ -69,7 +72,7 @@ def _read_json(path, role, limit=64 * 1024):
         text = ''.join(line.text for line in reader)
     _require(reader.record['stable'] and reader.record['coverage'] == 'complete',
              f'Incomplete or changing {role}')
-    return json.loads(text, parse_constant=_reject_constant), reader.record
+    return _loads(text), reader.record
 
 
 def file_digest(path, limit=MAX_EXECUTABLE_BYTES):
@@ -295,7 +298,7 @@ def verify_record(values, output, *, attempt_id, world_size, mode, check):
     path, separator, digest = values.get('backend_evidence', '').partition('; sha256=')
     _require(separator and Path(path) == Path(output) / 'vmb-evidence.json',
              'Backend evidence must be OUTPUT/vmb-evidence.json')
-    summary = json.loads(values.get('backend_summary', ''), parse_constant=_reject_constant)
+    summary = _loads(values.get('backend_summary', ''))
     if status == 'AGGREGATION_FAILED':
         _require(digest == 'NONE' and isinstance(summary, dict) and set(summary) == {'error'}
                  and isinstance(summary['error'], str), 'Malformed aggregation-failure record')

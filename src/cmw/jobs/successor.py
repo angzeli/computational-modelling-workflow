@@ -12,11 +12,11 @@ import math
 import os
 from pathlib import Path
 import re
-import tempfile
 import sqlite3
 import stat
 import time
 
+from cmw.core.fsio import atomic_write_bytes
 from cmw.core.provenance import stable_hash
 from .lifecycle import (JobObservationUnavailable, observe_lock, observe_process,
                         queue_read_unavailable, read_job, read_job_with_identity_retry)
@@ -207,19 +207,7 @@ def _save_record(path, value, directory_fd, *, create=False):
     raw = (json.dumps(value, indent=2, allow_nan=False) + '\n').encode()
     if len(raw) > 128 * 1024:
         raise JobsError('Successor record exceeds 128 KiB')
-    fd, name = tempfile.mkstemp(prefix='.successor-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if create:
-            os.link(name, path)  # No-clobber publication of a complete document.
-        else:
-            os.replace(name, path)
-        os.fsync(directory_fd)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    atomic_write_bytes(path, raw, exclusive=create)  # create: no-clobber publication.
 
 
 def _entry(path):

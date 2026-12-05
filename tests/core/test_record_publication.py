@@ -179,7 +179,7 @@ class RecordPublicationTests(unittest.TestCase):
         self.assertEqual(self.read_record()["publication"]["state"], "incomplete")
 
     def test_post_replacement_sync_failure_cannot_leave_false_complete(self):
-        from cmw.core.preparation_publication import _sync_directory
+        from cmw.core.fsio import sync_directory
         record_path = self.scratch / "result/finalization.json"
         failures = []
 
@@ -189,9 +189,9 @@ class RecordPublicationTests(unittest.TestCase):
                 if state in {"complete", "incomplete"}:
                     failures.append(state)
                     raise OSError("directory sync failed")
-            _sync_directory(path)
+            sync_directory(path)
 
-        with patch("cmw.core.preparation_publication._sync_directory", side_effect=fail_sync):
+        with patch("cmw.core.fsio.sync_directory", side_effect=fail_sync):
             with self.assertRaises(PublicationError):
                 publish_record({}, self.plan())
         self.assertEqual(failures, ["complete", "incomplete"])
