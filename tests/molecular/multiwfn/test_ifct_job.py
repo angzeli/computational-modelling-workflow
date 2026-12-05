@@ -57,9 +57,9 @@ Apparent local excitation percentage, LE(%): 94.960 %''') + ')\n'))
         self.env=dict(os.environ, PYTHON_BIN=os.sys.executable, MULTIWFN_EXE=str(self.fake),
                       MULTIWFN_NTHREADS='4', PYTHONDONTWRITEBYTECODE='1')
 
-    def run_payload(self):
+    def run_payload(self, cwd=None):
         return subprocess.run(['bash',str(ROOT/'scripts/multiwfn/run_ifct.sh'),
-            str(self.spec),str(self.attempt)],env=self.env,text=True,capture_output=True)
+            str(self.spec),str(self.attempt)],env=self.env,text=True,capture_output=True,cwd=cwd)
 
     def test_success_and_refuse_overwrite(self):
         run=self.run_payload();self.assertEqual(run.returncode,0,run.stderr)
@@ -78,5 +78,13 @@ Apparent local excitation percentage, LE(%): 94.960 %''') + ')\n'))
         self.spec.write_text(json.dumps(spec));run=self.run_payload()
         self.assertNotEqual(run.returncode,0)
         self.assertFalse((self.attempt/'multiwfn.session.log').exists())
+
+    def test_relative_spec_paths_resolve_from_caller_directory(self):
+        spec=json.loads(self.spec.read_text())
+        spec['wavefunction']='wave.molden.input';spec['geometry']='geom.xyz'
+        self.spec.write_text(json.dumps(spec))
+        run=self.run_payload(cwd=self.root);self.assertEqual(run.returncode,0,run.stderr)
+        result=json.loads((self.attempt/'result.json').read_text())
+        self.assertEqual(result['validation_status'],'PASSED')
 
 if __name__=='__main__':unittest.main()
