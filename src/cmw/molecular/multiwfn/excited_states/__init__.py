@@ -25,7 +25,7 @@ from cmw.molecular.excited_states import (
     validate_excited_state_selection_contract,
 )
 
-from .adapter import (
+from ..adapter import (
     MultiwfnAuxiliaryInputSpec,
     MultiwfnCommandSpec,
     MultiwfnOutputSpec,
@@ -34,7 +34,7 @@ from .adapter import (
     validate_auxiliary_input_specs,
     validate_output_specs,
 )
-from .runtime import MENU_CONTRACT, parse_version
+from ..runtime import MENU_CONTRACT, parse_version
 
 
 MULTIWFN_EXCITED_STATE_RENDERER_VERSION = "1.0.0"
