@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
-import hashlib
 import json
 from pathlib import Path
 
-from cmw.core.provenance import file_hash
+from cmw.core.provenance import file_hash, stable_hash
 from cmw.molecular.excited_states import ExcitedStateRecord
 from cmw.molecular.orca.excited_states import parse_orca_tda_excited_states_file
 from cmw.molecular.stacking.hole_electron import FragmentDefinition
@@ -18,6 +17,16 @@ from cmw.molecular.multiwfn.excited_states import (
 )
 
 
+def ifct_protocol_hash(spec) -> str:
+    """Identify IFCT science by input content, so relocating inputs keeps it."""
+    return stable_hash({
+        'orca_output_sha256': file_hash(Path(spec['orca_output'])),
+        'wavefunction_sha256': file_hash(Path(spec['wavefunction'])),
+        'geometry_sha256': file_hash(Path(spec['geometry'])),
+        **{key: spec[key] for key in ('spin_manifold', 'state_index', 'atom_count', 'fragments')},
+    })
+
+
 def prepare(spec_path: Path, attempt: Path) -> dict:
     spec = json.loads(spec_path.read_text())
     runtime = json.loads((attempt / 'runtime.json').read_text())['runtime']
@@ -25,7 +34,7 @@ def prepare(spec_path: Path, attempt: Path) -> dict:
     state = native.state(spec['spin_manifold'], spec['state_index'])
     fragments = tuple(FragmentDefinition(f['label'], tuple(f['indices_zero_based']))
                       for f in spec['fragments'])
-    protocol = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+    protocol = ifct_protocol_hash(spec)
     rendered = Multiwfn2026IfctRenderer().render(
         state, orca_output_path=Path(spec['orca_output']),
         source_wavefunction_path=Path(spec['wavefunction']),
