@@ -1536,6 +1536,11 @@ def recover_cleanup_transactions(root: Path) -> tuple[Mapping[str, object], ...]
             and (record.get("deletion_started") is True or _recorded_plan_still_valid(root, transaction))
         )
         if roll_forward:
+            # Mark the irreversible point before deleting, as apply does, so an
+            # interrupted recovery is resumed rather than rolled back next time.
+            if record.get("deletion_started") is not True:
+                carried = {key: record[key] for key in ("rollback_required", "reason") if key in record}
+                _transaction_state(transaction, TransactionState(state), **carried, deletion_started=True)
             staging = transaction / "staging"
             bytes_removed = _safe_remove_tree(staging, root=root) if staging.is_dir() else 0
             manifest = _json_if_mapping(transaction / "manifest.json") or {}
