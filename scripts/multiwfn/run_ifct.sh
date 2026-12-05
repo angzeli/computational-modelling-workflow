@@ -24,7 +24,8 @@ else
     multiwfn_runtime_prepare "$attempt" "$attempt/runtime.json"
     "$PYTHON_BIN" -m cmw.molecular.multiwfn.ifct_job prepare --spec "$spec" --attempt "$attempt" > "$attempt/prepare.json"
     native_log=$attempt/multiwfn.session.log
-    wavefunction=$("$PYTHON_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1]))["wavefunction"])' "$spec")
+    # prepare resolved a relative spec path from the caller's directory; reuse it after cd.
+    wavefunction=$("$PYTHON_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1]))["rendered"]["source_wavefunction_identity"]["path"])' "$attempt/prepare.json")
 fi
 cd "$attempt"
 code=0
