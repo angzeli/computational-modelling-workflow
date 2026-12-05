@@ -168,10 +168,11 @@ def _ifct(science, source, runtime, attempt, dependencies):
     # the available immutable identity; preparation replaces it with the derived one.
     preview_runtime = dict(runtime, settings_path=runtime['settings_source'],
                            settings_sha256=runtime['settings_source_sha256'])
+    from .ifct_job import ifct_protocol_hash
     rendered = Multiwfn2026IfctRenderer().render(
         state, orca_output_path=output, source_wavefunction_path=Path(source.wavefunction_path),
         fragment_definitions=fragments, atom_count=geometry.atom_count,
-        scientific_protocol_hash=stable_hash(ifct_spec), source_geometry_hash=file_hash(Path(source.geometry_path)),
+        scientific_protocol_hash=ifct_protocol_hash(ifct_spec), source_geometry_hash=file_hash(Path(source.geometry_path)),
         execution_layout={'working_directory': str(attempt), 'attempt_identifier': attempt.name},
         execution_attempt={'attempt_id': attempt.name}, settings_identity=preview_runtime)
     return ifct_spec, rendered.stdin_text, [o.to_dict() for o in rendered.outputs]
