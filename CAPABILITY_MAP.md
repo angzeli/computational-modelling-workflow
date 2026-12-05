@@ -138,6 +138,7 @@ none of these.
 | Clean provably superseded attempts | `cmw cleanup-attempts --campaign … --superseded-only` | IMPLEMENTED; dry run by default, purge needs `--confirm-plan` | [Guide](docs/architecture/attempt-cleanup.md) |
 | Stage execution on external Scratch | ORCA runner external-scratch options; `prepare_external_scratch`, `copy_back_external_scratch`, `cleanup_external_scratch` | IMPLEMENTED; no fallback when unavailable | [Runner lifecycle](docs/architecture/orca-runtime.md) |
 | Inspect process health / disk admission | `cmw.core.process_health`; `check_storage_capacity` | IMPLEMENTED (API); advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
+| Durable atomic writes, UTC timestamps, strict JSON | `cmw.core.fsio`: `atomic_write_bytes`/`_text`, `sync_directory`, `utc_now_iso`/`utc_now_z`, `loads_strict` | IMPLEMENTED (API); callers keep their own bytes, formats and errors | [Source](src/cmw/core/fsio.py) |
 
 ## Analysis and reporting
 

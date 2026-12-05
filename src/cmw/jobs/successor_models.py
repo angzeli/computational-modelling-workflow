@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 import json
 import re
 
+from cmw.core.fsio import StrictJSONError, loads_strict
 from .store import JobsError
 
 
@@ -40,7 +41,10 @@ class SuccessorResult:
             raise ValueError('Invalid successor plan digest')
         if not isinstance(self.payload_json, str) or len(self.payload_json.encode()) > 128 * 1024:
             raise ValueError('Successor response exceeds 128 KiB')
-        value = json.loads(self.payload_json, parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
+        try:
+            value = loads_strict(self.payload_json, reject_duplicates=False)
+        except StrictJSONError as exc:
+            raise ValueError(exc.token) from None
         if type(value) is not dict:
             raise ValueError('Successor payload must be an object')
 

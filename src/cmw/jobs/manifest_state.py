@@ -18,9 +18,8 @@ import json
 import os
 from pathlib import Path
 import stat
-import tempfile
-import time
 
+from cmw.core.fsio import atomic_write_bytes, utc_z
 from .manifests import MANIFEST_DIR, NODE_UUID, SCHEMA_VERSION, ManifestError, canonical
 
 STATUS = {'Queue': 'queued', 'Hold': 'queued', 'Starting': 'queued', 'Run': 'running', 'Cancelling': 'running',
@@ -34,7 +33,7 @@ SCF_FIELDS = ('scf_result', 'last_step', 'ionic_step', 'energy_ev', 'delta_energ
 def _utc(epoch):
     if not isinstance(epoch, (int, float)):
         return None
-    return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(epoch)) + f'.{int(epoch % 1 * 1e6):06d}Z'
+    return utc_z(epoch)
 
 
 def _sidecar(job):
@@ -129,21 +128,7 @@ def project(job, identity, previous=None):
 
 
 def _write(path, value):
-    fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(canonical(value))
-            stream.flush()
-            os.fchmod(stream.fileno(), 0o644)
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    atomic_write_bytes(path, canonical(value), mode=0o644)
 
 
 @contextmanager
