@@ -7,8 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from cmw.periodic.vasp.result_binding import inspect_binding
-from cmw.periodic.vasp.result_execution import inspect_execution
+from cmw.periodic.vasp.result_execution import inspect_binding, inspect_execution
 from cmw.periodic.vasp.results import inspect_result
 from .result_fixtures import write_run
 from .test_result_binding import make_spec
