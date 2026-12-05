@@ -742,6 +742,49 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse((transaction / "manifest.json").exists())
             self.assertFalse((transaction / "plan.json").exists())
 
+    def test_incomplete_rollback_is_resumed_not_rolled_forward(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = SyntheticCampaign(Path(temporary))
+
+            def partial_rollback(root: Path, transaction: Path) -> None:
+                # Restore the staged attempt, then fail before the registry is restored.
+                for entry in read_json(transaction / "manifest.json")["entries"]:
+                    original, staged = Path(entry["original_path"]), Path(entry["staged_path"])
+                    (original / "attempt-tombstone.json").unlink()
+                    original.rmdir()
+                    os.replace(staged, original)
+                raise OSError("registry restore interrupted")
+
+            with patch("cmw.core.attempt_cleanup._rollback_transaction", partial_rollback):
+                with self.assertRaises(CleanupError) as caught:
+                    apply_cleanup_plan(
+                        fixture.plan(),
+                        open_writer_probe=_no_writer,
+                        fault_hook=lambda point: (_ for _ in ()).throw(RuntimeError("fault")) if point == "during_metadata_update" else None,
+                    )
+            self.assertEqual(caught.exception.exit_code, CleanupExitCode.ROLLBACK_REQUIRED)
+            actions = recover_cleanup_transactions(fixture.root)
+            self.assertEqual(actions[0]["action"], "ROLLED_BACK")
+            self.assertTrue((fixture.old / "job.json").is_file())
+            self.assertEqual(load_cleanup_registry(fixture.root).get("attempts", {}), {})
+
+    def test_metadata_recovery_rolls_back_when_canonical_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = SyntheticCampaign(Path(temporary))
+            with self.assertRaises(self.SimulatedCrash):
+                apply_cleanup_plan(
+                    fixture.plan(),
+                    open_writer_probe=_no_writer,
+                    fault_hook=lambda point: (_ for _ in ()).throw(self.SimulatedCrash()) if point == "during_metadata_update" else None,
+                )
+            # Before recovery runs, a new finalized attempt becomes canonical.
+            fixture.add_attempt("attempt_003", reusable=True, execution="SUCCESS", scientific="VALID")
+            fixture._write_campaign(canonical="attempt_003")
+            actions = recover_cleanup_transactions(fixture.root)
+            self.assertEqual(actions[0]["action"], "ROLLED_BACK")
+            self.assertTrue((fixture.old / "job.json").is_file())
+            self.assertEqual(load_cleanup_registry(fixture.root).get("attempts", {}), {})
+
 
 if __name__ == "__main__":
     unittest.main()

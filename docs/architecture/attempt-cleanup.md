@@ -164,7 +164,7 @@ through:
 ```text
 PLANNED -> STAGING -> STAGED -> METADATA_UPDATING -> COMMITTED
                          \-> ROLLING_BACK -> ROLLED_BACK
-                                            \-> FAILED
+METADATA_UPDATING (deletion_started) -> FAILED -> COMMITTED (recovered)
 ```
 
 Candidate directories are renamed into same-campaign staging before a
@@ -173,11 +173,16 @@ transaction state, tombstone, registry, and purge receipt. Canonical reusable
 attempts are resolved again before irreversible staged deletion.
 
 An ordinary failure before staged payload deletion rolls back paths and the
-prior registry. A process crash leaves discoverable state. The next applied
-cleanup rolls back a pre-metadata transaction or resumes staged deletion when
-the registry proves that metadata commit completed. A partial deletion is
-marked `FAILED` with recovery required and remains resumable; it is never
-reported as committed while staged bytes are unknown.
+prior registry. If that rollback itself fails, the transaction stays
+`ROLLING_BACK` with recovery required; the next applied cleanup retries the
+rollback and never rolls such a transaction forward. A process crash leaves
+discoverable state. The next applied cleanup rolls back a pre-metadata
+transaction. After the metadata commit, it resumes staged deletion only when
+canonical attempts re-resolved from the recorded plan are unchanged, and
+otherwise rolls back. Once staged deletion has begun (`deletion_started`),
+recovery always resumes it. A partial deletion is marked `FAILED` with
+recovery required and remains resumable; it is never reported as committed
+while staged bytes are unknown.
 
 ## Cleanup registry and compatibility
 
