@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import partial
 import math
+from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
@@ -349,12 +349,40 @@ def _parse_multiwfn_hole_electron_session(
     )
 
 
-# Versioned names kept for compatibility; each accepts session text or a path.
-parse_multiwfn38_hole_electron_session = partial(
-    parse_session, grammar_id=MULTIWFN38_HEA_GRAMMAR
-)
-parse_multiwfn38_hole_electron_session_file = parse_multiwfn38_hole_electron_session
-parse_multiwfn2026_hole_electron_session = partial(
-    parse_session, grammar_id=MULTIWFN2026_HEA_GRAMMAR
-)
-parse_multiwfn2026_hole_electron_session_file = parse_multiwfn2026_hole_electron_session
+# Versioned names keep their original signatures; ``_file`` variants read a path.
+def parse_multiwfn38_hole_electron_session(
+    text: str, *, expected_state: ExcitedStateRecord, expected_grid_quality: str,
+    source_provenance: Mapping[str, object] | None = None,
+) -> ParsedMultiwfnHoleElectron:
+    return parse_session(
+        text, grammar_id=MULTIWFN38_HEA_GRAMMAR, expected_state=expected_state,
+        expected_grid_quality=expected_grid_quality, source_provenance=source_provenance,
+    )
+
+
+def parse_multiwfn38_hole_electron_session_file(
+    path: Path, *, expected_state: ExcitedStateRecord, expected_grid_quality: str
+) -> ParsedMultiwfnHoleElectron:
+    return parse_session(
+        Path(path), grammar_id=MULTIWFN38_HEA_GRAMMAR, expected_state=expected_state,
+        expected_grid_quality=expected_grid_quality,
+    )
+
+
+def parse_multiwfn2026_hole_electron_session(
+    text: str, *, expected_state: ExcitedStateRecord, expected_grid_quality: str,
+    source_provenance: Mapping[str, object] | None = None,
+) -> ParsedMultiwfnHoleElectron:
+    return parse_session(
+        text, grammar_id=MULTIWFN2026_HEA_GRAMMAR, expected_state=expected_state,
+        expected_grid_quality=expected_grid_quality, source_provenance=source_provenance,
+    )
+
+
+def parse_multiwfn2026_hole_electron_session_file(
+    path: Path, *, expected_state: ExcitedStateRecord, expected_grid_quality: str
+) -> ParsedMultiwfnHoleElectron:
+    return parse_session(
+        Path(path), grammar_id=MULTIWFN2026_HEA_GRAMMAR, expected_state=expected_state,
+        expected_grid_quality=expected_grid_quality,
+    )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
+from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
@@ -161,8 +161,48 @@ def _parse_multiwfn_nto_session(
     )
 
 
-# Versioned names kept for compatibility; each accepts session text or a path.
-parse_multiwfn38_nto_session = partial(parse_session, grammar_id=MULTIWFN38_NTO_GRAMMAR)
-parse_multiwfn38_nto_session_file = parse_multiwfn38_nto_session
-parse_multiwfn2026_nto_session = partial(parse_session, grammar_id=MULTIWFN2026_NTO_GRAMMAR)
-parse_multiwfn2026_nto_session_file = parse_multiwfn2026_nto_session
+# Versioned names keep their original signatures; ``_file`` variants read a path.
+def parse_multiwfn38_nto_session(
+    text: str, *, expected_state: ExcitedStateRecord, output_mwfn_path: str | None = None,
+    generated_output_references: Sequence[str] = (), cumulative_weight_cutoff: float | None = None,
+    source_provenance: Mapping[str, object] | None = None,
+) -> ParsedMultiwfnNto:
+    return parse_session(
+        text, grammar_id=MULTIWFN38_NTO_GRAMMAR, expected_state=expected_state,
+        output_mwfn_path=output_mwfn_path, generated_output_references=generated_output_references,
+        cumulative_weight_cutoff=cumulative_weight_cutoff, source_provenance=source_provenance,
+    )
+
+
+def parse_multiwfn38_nto_session_file(
+    path: Path, *, expected_state: ExcitedStateRecord, output_mwfn_path: str | None = None,
+    generated_output_references: Sequence[str] = (), cumulative_weight_cutoff: float | None = None,
+) -> ParsedMultiwfnNto:
+    return parse_session(
+        Path(path), grammar_id=MULTIWFN38_NTO_GRAMMAR, expected_state=expected_state,
+        output_mwfn_path=output_mwfn_path, generated_output_references=generated_output_references,
+        cumulative_weight_cutoff=cumulative_weight_cutoff,
+    )
+
+
+def parse_multiwfn2026_nto_session(
+    text: str, *, expected_state: ExcitedStateRecord, output_mwfn_path: str | None = None,
+    generated_output_references: Sequence[str] = (), cumulative_weight_cutoff: float | None = None,
+    source_provenance: Mapping[str, object] | None = None,
+) -> ParsedMultiwfnNto:
+    return parse_session(
+        text, grammar_id=MULTIWFN2026_NTO_GRAMMAR, expected_state=expected_state,
+        output_mwfn_path=output_mwfn_path, generated_output_references=generated_output_references,
+        cumulative_weight_cutoff=cumulative_weight_cutoff, source_provenance=source_provenance,
+    )
+
+
+def parse_multiwfn2026_nto_session_file(
+    path: Path, *, expected_state: ExcitedStateRecord, output_mwfn_path: str | None = None,
+    generated_output_references: Sequence[str] = (), cumulative_weight_cutoff: float | None = None,
+) -> ParsedMultiwfnNto:
+    return parse_session(
+        Path(path), grammar_id=MULTIWFN2026_NTO_GRAMMAR, expected_state=expected_state,
+        output_mwfn_path=output_mwfn_path, generated_output_references=generated_output_references,
+        cumulative_weight_cutoff=cumulative_weight_cutoff,
+    )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import unittest
 from cmw.core.execution_layout import ExecutionLayout
 from cmw.core.provenance import file_hash
 from cmw.molecular.multiwfn.adapter import runtime_provenance_with_alias_manifest
+from cmw.molecular.multiwfn import excited_states
 from cmw.molecular.multiwfn.excited_states import (
     MULTIWFN2026_NTO_GRAMMAR,
     DeferredFragmentAnalysisError,
@@ -46,6 +48,41 @@ FIXTURE_ROOT = Path(__file__).parents[2] / "fixtures"
 ORCA_ROOT = FIXTURE_ROOT / "orca" / "excited_states"
 MULTIWFN_ROOT = FIXTURE_ROOT / "multiwfn" / "excited_states"
 RUNTIME_SHELL = Path(__file__).resolve().parents[3] / "scripts/multiwfn/multiwfn_runtime.sh"
+# Signatures (annotations stripped) of the versioned readers on main before #129.
+COMPATIBILITY_SIGNATURES = {
+    "parse_multiwfn38_nto_session": (
+        "(text, *, expected_state, output_mwfn_path=None, generated_output_references=(), "
+        "cumulative_weight_cutoff=None, source_provenance=None)"
+    ),
+    "parse_multiwfn38_nto_session_file": (
+        "(path, *, expected_state, output_mwfn_path=None, generated_output_references=(), "
+        "cumulative_weight_cutoff=None)"
+    ),
+    "parse_multiwfn2026_nto_session": (
+        "(text, *, expected_state, output_mwfn_path=None, generated_output_references=(), "
+        "cumulative_weight_cutoff=None, source_provenance=None)"
+    ),
+    "parse_multiwfn2026_nto_session_file": (
+        "(path, *, expected_state, output_mwfn_path=None, generated_output_references=(), "
+        "cumulative_weight_cutoff=None)"
+    ),
+    "parse_multiwfn38_hole_electron_session": (
+        "(text, *, expected_state, expected_grid_quality, source_provenance=None)"
+    ),
+    "parse_multiwfn38_hole_electron_session_file": (
+        "(path, *, expected_state, expected_grid_quality)"
+    ),
+    "parse_multiwfn2026_hole_electron_session": (
+        "(text, *, expected_state, expected_grid_quality, source_provenance=None)"
+    ),
+    "parse_multiwfn2026_hole_electron_session_file": (
+        "(path, *, expected_state, expected_grid_quality)"
+    ),
+    "parse_multiwfn2026_ifct_session": (
+        "(text, *, expected_state, fragment_labels, source_provenance=None)"
+    ),
+    "parse_multiwfn2026_ifct_session_file": "(path, *, expected_state, fragment_labels)",
+}
 
 
 class MultiwfnFixtureMixin:
@@ -849,6 +886,54 @@ class Multiwfn2026IfctParserTests(MultiwfnFixtureMixin, unittest.TestCase):
                 expected_state=self.s1,
                 fragment_labels=("fragment_A", "fragment_B"),
             )
+
+
+class CompatibilityReaderTests(MultiwfnFixtureMixin, unittest.TestCase):
+    def test_versioned_readers_keep_original_signatures(self) -> None:
+        for name, expected in COMPATIBILITY_SIGNATURES.items():
+            signature = inspect.signature(getattr(excited_states, name))
+            bare = signature.replace(
+                parameters=[
+                    item.replace(annotation=item.empty)
+                    for item in signature.parameters.values()
+                ],
+                return_annotation=signature.empty,
+            )
+            with self.subTest(name=name):
+                self.assertEqual(str(bare), expected)
+
+    def test_versioned_readers_accept_original_keywords(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cmw multiwfn compat ") as directory:
+            ifct_log = Path(directory) / "ifct.session.log"
+            ifct_log.write_text(Multiwfn2026IfctParserTests._session(self), encoding="utf-8")
+            cases = (
+                ("multiwfn38_nto", MULTIWFN_ROOT / "multiwfn_3_8_s1_nto.session.log",
+                 {"cumulative_weight_cutoff": 0.90}),
+                ("multiwfn2026_nto", MULTIWFN_ROOT / "multiwfn_2026_7_15_s1_nto.session.log",
+                 {"cumulative_weight_cutoff": 0.90}),
+                ("multiwfn38_hole_electron", MULTIWFN_ROOT / "multiwfn_3_8_s1_hea.session.log",
+                 {"expected_grid_quality": "medium"}),
+                ("multiwfn2026_hole_electron",
+                 MULTIWFN_ROOT / "multiwfn_2026_7_15_s1_hea.session.log",
+                 {"expected_grid_quality": "medium"}),
+                ("multiwfn2026_ifct", ifct_log, {"fragment_labels": ("A", "B")}),
+            )
+            for stem, path, options in cases:
+                with self.subTest(reader=stem):
+                    text_reader = getattr(excited_states, f"parse_{stem}_session")
+                    file_reader = getattr(excited_states, f"parse_{stem}_session_file")
+                    from_text = text_reader(
+                        text=path.read_text(), expected_state=self.s1, **options
+                    )
+                    from_file = file_reader(path=path, expected_state=self.s1, **options)
+                    self.assertTrue(from_text.parser_complete)
+                    self.assertEqual(
+                        from_file.source_provenance["session_log_sha256"], file_hash(path)
+                    )
+                    self.assertEqual(
+                        file_reader(path=str(path), expected_state=self.s1, **options),
+                        from_file,
+                    )
 
 
 if __name__ == "__main__":

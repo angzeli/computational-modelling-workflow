@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 import math
+from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
@@ -355,6 +355,21 @@ def _parse_multiwfn_ifct_session(
     )
 
 
-# Versioned names kept for compatibility; each accepts session text or a path.
-parse_multiwfn2026_ifct_session = partial(parse_session, grammar_id=MULTIWFN2026_IFCT_GRAMMAR)
-parse_multiwfn2026_ifct_session_file = parse_multiwfn2026_ifct_session
+# Versioned names keep their original signatures; ``_file`` variants read a path.
+def parse_multiwfn2026_ifct_session(
+    text: str, *, expected_state: ExcitedStateRecord, fragment_labels: Sequence[str],
+    source_provenance: Mapping[str, object] | None = None,
+) -> ParsedMultiwfnIfct:
+    return parse_session(
+        text, grammar_id=MULTIWFN2026_IFCT_GRAMMAR, expected_state=expected_state,
+        fragment_labels=fragment_labels, source_provenance=source_provenance,
+    )
+
+
+def parse_multiwfn2026_ifct_session_file(
+    path: Path, *, expected_state: ExcitedStateRecord, fragment_labels: Sequence[str]
+) -> ParsedMultiwfnIfct:
+    return parse_session(
+        Path(path), grammar_id=MULTIWFN2026_IFCT_GRAMMAR, expected_state=expected_state,
+        fragment_labels=fragment_labels,
+    )
