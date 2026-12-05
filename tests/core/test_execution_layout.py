@@ -12,7 +12,10 @@ from cmw.core.execution_layout import (
     TARGET_MANIFEST_FILENAME,
     build_target_manifest,
     format_layout_status,
+    load_migration_registry,
+    migration_registry_path,
     next_attempt_identifier,
+    resolve_recorded_layout,
     write_target_manifest,
 )
 
@@ -57,6 +60,41 @@ class CleanupRegistryNumberingTests(unittest.TestCase):
                 self.registry.write_text(content)
                 with self.assertRaisesRegex(ExecutionLayoutError, "INVALID_CLEANUP_REGISTRY"):
                     next_attempt_identifier(self.target)
+
+
+class MigrationRegistryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        # A v1 record whose directory is gone is resolved through the overlay.
+        self.record = ExecutionLayout(
+            self.root, "system-a", "sp", "target-a", "attempt_001"
+        ).to_dict()
+        self.metadata_path = self.root / "records" / "execution-layout.json"
+        self.registry = migration_registry_path(self.root)
+
+    def test_missing_registry_means_no_migration(self) -> None:
+        layout = resolve_recorded_layout(self.record, metadata_path=self.metadata_path)
+        self.assertEqual(layout.version, ExecutionLayoutVersion.V1)
+        self.assertEqual(load_migration_registry(self.root)["paths"], {})
+
+    def test_damaged_registry_fails_closed(self) -> None:
+        self.registry.parent.mkdir(parents=True)
+        for content in (
+            "{not json",
+            "[]",
+            json.dumps({"schema_version": 1, "paths": []}),
+            json.dumps({"schema_version": 1, "paths": {}, "migrations": {}}),
+            json.dumps({"schema_version": 99, "paths": {}}),
+        ):
+            with self.subTest(content=content):
+                self.registry.write_text(content)
+                with self.assertRaises(ExecutionLayoutError) as caught:
+                    resolve_recorded_layout(self.record, metadata_path=self.metadata_path)
+                self.assertEqual(caught.exception.code, "INVALID_MIGRATION_REGISTRY")
+                with self.assertRaisesRegex(ExecutionLayoutError, "INVALID_MIGRATION_REGISTRY"):
+                    load_migration_registry(self.root)
 
 
 class ExecutionLayoutTests(unittest.TestCase):

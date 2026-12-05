@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from cmw.core.mutable_metadata import (
+from cmw.maintenance.mutable_metadata import (
     MutableBackupPolicy,
     MutableRecordError,
     apply_structured_json_patch,
@@ -183,7 +183,7 @@ class MutableMetadataTests(unittest.TestCase):
         )
         original = path.read_bytes()
         with mock.patch(
-            "cmw.core.mutable_metadata.LARGE_STRUCTURED_SCANNER_THRESHOLD_BYTES", 1
+            "cmw.maintenance.mutable_metadata.LARGE_STRUCTURED_SCANNER_THRESHOLD_BYTES", 1
         ):
             plan = plan_structured_json_patch(
                 path, {self.old: self.new}, policy=self.policy

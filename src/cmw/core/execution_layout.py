@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
-from .provenance import stable_hash
+from .provenance import read_json, stable_hash
 
 
 EXECUTION_LAYOUT_SCHEMA_VERSION = 2
@@ -20,6 +20,7 @@ ATTEMPT_PATTERN = re.compile(r"attempt_(\d{3,})\Z")
 IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 HEX_TARGET_PATTERN = re.compile(r"[0-9a-fA-F]+\Z")
 TARGET_MANIFEST_FILENAME = "target-manifest.json"
+MIGRATION_REGISTRY_SCHEMA_VERSION = 1
 
 
 class ExecutionLayoutVersion(str, Enum):
@@ -574,6 +575,113 @@ def format_layout_status(layout: ExecutionLayout, *, verbose: bool = False) -> s
     return "\n".join(lines)
 
 
+def migration_registry_path(campaign_root: Path | str) -> Path:
+    return Path(campaign_root).resolve() / ".cmw" / "layout-migrations" / "registry.json"
+
+
+def _read_migration_registry(path: Path) -> dict[str, Any]:
+    """Read a migration overlay; a damaged one must not hide migrated paths."""
+
+    try:
+        registry = read_json(path)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ExecutionLayoutError(
+            f"INVALID_MIGRATION_REGISTRY: cannot read {path}: {exc}",
+            code="INVALID_MIGRATION_REGISTRY",
+        ) from exc
+    if (
+        registry.get("schema_version") != MIGRATION_REGISTRY_SCHEMA_VERSION
+        or not isinstance(registry.get("paths"), Mapping)
+        or not isinstance(registry.get("migrations", []), list)
+    ):
+        raise ExecutionLayoutError(
+            f"INVALID_MIGRATION_REGISTRY: unsupported migration registry: {path}",
+            code="INVALID_MIGRATION_REGISTRY",
+        )
+    return registry
+
+
+def load_migration_registry(campaign_root: Path | str) -> dict[str, Any]:
+    """Return the committed migration overlay; no registry means no migration."""
+
+    path = migration_registry_path(campaign_root)
+    if not os.path.lexists(path):
+        return {
+            "schema_version": MIGRATION_REGISTRY_SCHEMA_VERSION,
+            "migrations": [],
+            "paths": {},
+        }
+    return _read_migration_registry(path)
+
+
+def _registry_overlay(campaign_root: Path, old_path: Path) -> Path | None:
+    value = load_migration_registry(campaign_root)["paths"].get(str(old_path))
+    if isinstance(value, Mapping) and value.get("new_path"):
+        return Path(str(value["new_path"]))
+    return None
+
+
+def resolve_target(
+    campaign_root: Path | str,
+    *,
+    full_target_id: str,
+    scientific_leaf: Path | str | None = None,
+    operational_stage: str | None = None,
+    short_id_width: int = DEFAULT_SHORT_TARGET_ID_WIDTH,
+    legacy_path: Path | str | None = None,
+) -> Path:
+    """Resolve v2, native v1, or registry-migrated targets by full identity."""
+
+    root = Path(campaign_root).resolve()
+    if legacy_path is not None:
+        legacy = Path(legacy_path)
+        overlaid = _registry_overlay(root, legacy)
+        if overlaid is not None:
+            return overlaid
+        if legacy.is_dir():
+            return legacy.resolve()
+    if scientific_leaf is not None:
+        candidate = execution_target_directory_v2(
+            scientific_leaf,
+            target_identifier=full_target_id,
+            operational_stage=operational_stage,
+            short_id_width=short_id_width,
+        )
+        manifest = candidate / TARGET_MANIFEST_FILENAME
+        if manifest.is_file() and read_json(manifest).get("full_target_id") == full_target_id:
+            return candidate
+    for manifest in root.rglob(TARGET_MANIFEST_FILENAME):
+        if manifest.is_file() and read_json(manifest).get("full_target_id") == full_target_id:
+            return manifest.parent
+    for target_path in root.rglob("target.json"):
+        record = read_json(target_path)
+        nested = record.get("target")
+        target = nested if isinstance(nested, Mapping) else record
+        if target.get("target_id") == full_target_id:
+            return target_path.parent
+    raise ExecutionLayoutError(
+        f"TARGET_NOT_FOUND: {full_target_id}", code="TARGET_NOT_FOUND"
+    )
+
+
+def resolve_attempt(
+    campaign_root: Path | str,
+    *,
+    full_target_id: str,
+    attempt_id: str,
+    **target_arguments: object,
+) -> Path:
+    target = resolve_target(
+        campaign_root, full_target_id=full_target_id, **target_arguments
+    )
+    attempt = target / "attempts" / attempt_id
+    if not attempt.is_dir():
+        raise ExecutionLayoutError(
+            f"ATTEMPT_NOT_FOUND: {attempt}", code="ATTEMPT_NOT_FOUND"
+        )
+    return attempt
+
+
 def resolve_recorded_layout(
     value: Mapping[str, Any], *, metadata_path: Path | str
 ) -> ExecutionLayout:
@@ -586,12 +694,10 @@ def resolve_recorded_layout(
     location = Path(metadata_path).expanduser().resolve()
     start = location if location.is_dir() else location.parent
     for ancestor in (start, *start.parents):
-        registry_path = ancestor / ".cmw" / "layout-migrations" / "registry.json"
-        if not registry_path.is_file():
+        registry_path = migration_registry_path(ancestor)
+        if not os.path.lexists(registry_path):
             continue
-        registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        paths = registry.get("paths", {})
-        entry = paths.get(old_working) if isinstance(paths, Mapping) else None
+        entry = _read_migration_registry(registry_path)["paths"].get(old_working)
         if not isinstance(entry, Mapping) or not entry.get("new_path"):
             break
         new_working = Path(str(entry["new_path"]))
@@ -659,6 +765,7 @@ __all__ = [
     "EXECUTION_LAYOUT_SCHEMA_VERSION",
     "LEGACY_EXECUTION_LAYOUT_SCHEMA_VERSION",
     "DEFAULT_SHORT_TARGET_ID_WIDTH",
+    "MIGRATION_REGISTRY_SCHEMA_VERSION",
     "TARGET_MANIFEST_FILENAME",
     "ExecutionLayout",
     "ExecutionLayoutError",
@@ -668,9 +775,13 @@ __all__ = [
     "execution_target_directory",
     "execution_target_directory_v2",
     "format_layout_status",
+    "load_migration_registry",
+    "migration_registry_path",
     "next_attempt_identifier",
+    "resolve_attempt",
     "resolve_recorded_layout",
     "resolve_internal_path",
+    "resolve_target",
     "target_display_id",
     "write_target_manifest",
 ]

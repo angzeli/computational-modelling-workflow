@@ -19,7 +19,7 @@ from cmw.core.artifacts import (
     ValidationStatus,
     artifact_from_dict,
 )
-from cmw.core.execution_layout_migration import (
+from cmw.core.execution_layout import (
     load_migration_registry,
     resolve_attempt,
 )
