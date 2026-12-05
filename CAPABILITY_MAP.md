@@ -138,6 +138,7 @@ none of these.
 | Clean provably superseded attempts | `cmw cleanup-attempts --campaign … --superseded-only` | IMPLEMENTED; dry run by default, purge needs `--confirm-plan` | [Guide](docs/architecture/attempt-cleanup.md) |
 | Stage execution on external Scratch | ORCA runner external-scratch options; `prepare_external_scratch`, `copy_back_external_scratch`, `cleanup_external_scratch` | IMPLEMENTED; no fallback when unavailable | [Runner lifecycle](docs/architecture/orca-runtime.md) |
 | Inspect process health / disk admission | `cmw.core.process_health`; `check_storage_capacity` | IMPLEMENTED (API); advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
+| Prove a recorded local process alive or gone | `cmw.core.process_identity.capture`, `observe`; `cmw.core.locks` | IMPLEMENTED (API); kernel boot session and start token, macOS/Linux; only positive evidence is GONE | [Identity contract](docs/architecture/process-health.md#shared-process-identity) |
 
 ## Analysis and reporting
 

@@ -25,7 +25,7 @@ import psutil
 from .ownership import (OwnershipStatus, OwnershipUnavailable, OwnershipContradiction, boot_session_id, group_exists,
                         identity, observe_owner, snapshot_owned_session, valid_owner_record)
 from .ownership_hold import retry_read
-from .process_identity import ConfirmedProcessAbsence, ancestor_pids
+from cmw.core.process_identity import ConfirmedProcessAbsence, ancestor_pids
 
 PROTOCOL = 1
 BINDING_FIELDS = ('protocol', 'backend', 'job_id', 'attempt_id', 'claim', 'worker',

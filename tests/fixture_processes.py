@@ -59,7 +59,7 @@ def register_process(process, *, role):
         # handle pins the unreaped child; a completed child needs no cleanup.
         if process.poll() is not None:
             return None
-        from cmw.jobs.process_identity import capture
+        from cmw.core.process_identity import capture
         owner = capture(process.pid)
         record = {'test': os.environ.get('CMW_TEST_ACTIVE_TEST'), 'role': role,
                   'registered_by': os.getpid(), 'pid': process.pid, 'identity': owner,

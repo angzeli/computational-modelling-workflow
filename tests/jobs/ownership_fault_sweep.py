@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from cmw.jobs import ownership, ownership_hold, runtime, suspension, suspension_protocol
-from cmw.jobs import process_identity
+from cmw.core import process_identity
 from cmw.jobs.store import Store
 from cmw.molecular.orca import suspension as orca_suspension
 from tests.jobs.test_cancellation_anchor import WorkerCancellationModel
@@ -36,7 +36,7 @@ MODULES = (ownership, ownership_hold, suspension, suspension_protocol, runtime, 
 SOURCES = {str(Path(module.__file__).resolve()): module.__name__ for module in MODULES}
 FRAME_PATHS = {}
 READ_NAMES = frozenset({
-    'identity', 'identity_for', 'observe_owner', 'group_members', 'snapshot_owned_session',
+    'identity', 'identity_for', 'observe_owner', 'observe', 'group_members', 'snapshot_owned_session',
     'lock_held', 'descendant_pids', 'ancestor_pids', 'group_exists', 'process_evidence',
     'boot_session_id', 'stat', 'lstat', 'fstat', 'getsid', 'getpgid', 'read', 'read_text',
     'read_bytes', 'open', 'exists', 'resolve', 'is_dir', 'is_file', 'poll', 'wait',
@@ -167,6 +167,10 @@ class SingleFault:
                 if hasattr(module, name):
                     original = getattr(module, name)
                     stack.enter_context(patch.object(module, name, self.wrap(name, original)))
+        # observe_owner delegates to the shared core comparison, which reads
+        # the boot session through its own module rather than ownership's.
+        stack.enter_context(patch.object(process_identity, 'boot_session_id',
+            self.wrap('boot_session_id', process_identity.boot_session_id)))
         for name in ('get', 'control', 'rows'):
             stack.enter_context(patch.object(Store, name,
                 staticmethod(self.wrap('Store.' + name, getattr(Store, name)))))
@@ -458,8 +462,9 @@ def run_lifecycle(outcome, route='group', point=None, fault=None, *, identity_ve
                 stack.enter_context(patch.object(ownership, '_legacy_identity', REAL_LEGACY_IDENTITY))
                 stack.enter_context(patch.object(ownership.socket, 'gethostname', return_value='fixture'))
                 stack.enter_context(patch.object(ownership.psutil, 'boot_time', return_value=1.0))
-                stack.enter_context(patch.object(ownership, 'boot_session_id',
-                    return_value='00000000-0000-0000-0000-000000000001'))
+                for module in (ownership, process_identity):
+                    stack.enter_context(patch.object(module, 'boot_session_id',
+                        return_value='00000000-0000-0000-0000-000000000001'))
                 if identity_version == 2:
                     stack.enter_context(patch.object(process_identity, 'process_evidence',
                         side_effect=model.process_evidence))

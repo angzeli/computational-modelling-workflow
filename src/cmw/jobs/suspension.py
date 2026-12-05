@@ -25,7 +25,7 @@ from .ownership import (identity_for, owner_alive, observe_owner, OwnershipStatu
                         lock_held, group_members, snapshot_owned_session, group_exists)
 from .store import ACTIVE, JobsError, validate_note
 from .ownership_hold import blocks_replacement, retry_read
-from .process_identity import ConfirmedProcessAbsence, ancestor_pids, descendant_pids
+from cmw.core.process_identity import ConfirmedProcessAbsence, ancestor_pids, descendant_pids
 
 BACKENDS = ('local-command-v1', 'vasp-port-v1', 'orca-local-v1')
 PROTOCOL = 1

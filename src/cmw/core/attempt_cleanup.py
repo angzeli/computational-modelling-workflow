@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from .execution_layout import ATTEMPT_PATTERN, ExecutionLayout, resolve_recorded_layout
 from .locks import LockState, acquire_lock, campaign_mutation_lock_path, inspect_lock, release_lock
+from . import process_identity
 from .provenance import atomic_write_json, canonical_json_bytes, file_hash, read_json, stable_hash
 
 
@@ -477,9 +478,28 @@ def _recorded_pid(record: Mapping[str, object]) -> int | None:
     return None
 
 
-def _pid_state(pid: int | None) -> str:
+def _recorded_identity(record: Mapping[str, object], pid: int | None) -> dict[str, object] | None:
+    """Return a kernel identity recorded for ``pid`` where the PID itself is recorded."""
+    for value in (record, record.get("process"), record.get("execution"), record.get("runtime")):
+        if (
+            isinstance(value, Mapping)
+            and value.get("version") == 2
+            and value.get("pid") == pid
+            and process_identity.valid_record(dict(value))
+        ):
+            return dict(value)
+    return None
+
+
+def _pid_state(pid: int | None, identity: Mapping[str, object] | None = None) -> str:
     if pid is None:
         return "ABSENT"
+    if identity is not None:
+        # Only positive kernel evidence (absence, PID reuse, reboot) is STALE.
+        status = process_identity.observe(dict(identity)).status
+        verdicts = {process_identity.IdentityStatus.VERIFIED: "ACTIVE",
+                    process_identity.IdentityStatus.GONE: "STALE"}
+        return verdicts.get(status, "UNCERTAIN")
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -569,6 +589,7 @@ def _discover_attempts(root: Path, campaign_id: str, registry: Mapping[str, obje
                 and not _reusable(metadata, target_id, directory)
             ) or (directory / "finalization-failure.json").is_file()
             superseding = metadata.get("superseded_by_attempt_id") or metadata.get("superseding_attempt_id")
+            recorded_pid = _recorded_pid(metadata)
             attempts.append(
                 _Attempt(
                     campaign_id,
@@ -583,8 +604,8 @@ def _discover_attempts(root: Path, campaign_id: str, registry: Mapping[str, obje
                     _reusable(metadata, target_id, directory),
                     recoverable,
                     str(superseding) if isinstance(superseding, str) else None,
-                    _recorded_pid(metadata),
-                    _pid_state(_recorded_pid(metadata)),
+                    recorded_pid,
+                    _pid_state(recorded_pid, _recorded_identity(metadata, recorded_pid)),
                     cleaned_status,
                     layout_valid,
                     layout_error,
@@ -879,7 +900,7 @@ def _process_lock_evidence(
     watcher = descriptor.get("watcher") or descriptor.get("orchestrator")
     if isinstance(watcher, Mapping):
         pid = watcher.get("pid") if isinstance(watcher.get("pid"), int) else None
-        state = _pid_state(pid)
+        state = _pid_state(pid, _recorded_identity(watcher, pid))
         active = watcher.get("active") is True or state == "ACTIVE"
         evidence.append({"kind": "watcher", "pid": pid, "state": state, "active": active})
         if active or state == "UNCERTAIN":

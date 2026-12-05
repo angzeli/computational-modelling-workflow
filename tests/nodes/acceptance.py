@@ -16,7 +16,7 @@ import psutil
 
 from cmw.jobs import runtime
 from cmw.jobs.ownership import OwnershipStatus, identity, observe_owner, owner_alive
-from cmw.jobs.process_identity import ConfirmedProcessAbsence
+from cmw.core.process_identity import ConfirmedProcessAbsence
 from cmw.jobs.store import Store
 from cmw.nodes.client import apply_control, fetch, submit
 from cmw.nodes.connections import ConnectedBackend

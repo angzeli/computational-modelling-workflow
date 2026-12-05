@@ -1,40 +1,25 @@
 """Kernel locks and birth identity; never identify ownership by engine name."""
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import StrEnum
 import errno
 import fcntl
-import math
 import os
 from pathlib import Path
 import socket
 import sqlite3
 import time
-from uuid import UUID
 
 import psutil
 
-from . import process_identity
-from .process_identity import boot_session_id
+from cmw.core import process_identity
+from cmw.core.process_identity import IdentityObservation, IdentityStatus, boot_session_id, valid_record
 from .store import JobsError, private_opener
 
 
-class OwnershipStatus(StrEnum):
-    VERIFIED = 'VERIFIED'
-    GONE = 'GONE'
-    UNVERIFIABLE = 'UNVERIFIABLE'
-
-
-@dataclass
-class OwnershipObservation:
-    status: OwnershipStatus
-    deciding_check: str
-    record_version: int | None
-    boot_session: str | None
-    checks: dict
-
-    def as_dict(self):
-        return asdict(self)
+OwnershipStatus = IdentityStatus
+OwnershipObservation = IdentityObservation
+valid_owner_record = valid_record
 
 
 def identity(pid=None):
@@ -55,115 +40,9 @@ def identity_for(record, pid=None):
     return identity(pid)
 
 
-def valid_owner_record(record):
-    if not isinstance(record, dict):
-        return False
-    version = record.get('version', 1)
-    if (type(version) is not int or type(record.get('pid')) is not int or
-            not 0 < record['pid'] <= 2**31 - 1 or not isinstance(record.get('host'), str)
-            or not record['host']):
-        return False
-    if version == 1:
-        return all(type(record.get(key)) is int or
-                   (type(record.get(key)) is float and math.isfinite(record[key]))
-                   for key in ('boot', 'birth'))
-    if version != 2 or type(record.get('start_token')) is not int or record['start_token'] < 0:
-        return False
-    try:
-        return str(UUID(record['boot_session'])) == record['boot_session']
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return False
-
-
 def observe_owner(record):
     """Observe ownership. Absence needs positive evidence on the recorded host."""
-    status = OwnershipStatus
-    version = record.get('version', 1) if isinstance(record, dict) else None
-    current_boot_session = None
-    checks = {}
-
-    def check(name, recorded, observed, result, reason):
-        checks[name] = {'recorded': recorded, 'observed': observed, 'result': result, 'reason': reason}
-
-    def finish(result, name):
-        return OwnershipObservation(result, name, version, current_boot_session, checks)
-
-    if not valid_owner_record(record):
-        check('record', record, None, status.UNVERIFIABLE, 'Incomplete or unsupported identity record')
-        return finish(status.UNVERIFIABLE, 'record')
-    pid = record['pid']
-    boot_key, start_key = ('boot_session', 'start_token') if version == 2 else ('boot', 'birth')
-    for name in ('host', boot_key, 'pid', start_key, 'process_status'):
-        expected = 'live' if name == 'process_status' else record[name]
-        check(name, expected, None, status.UNVERIFIABLE, 'Not observed')
-    field = 'host'
-    try:
-        host = socket.gethostname()
-        if host != record['host']:
-            check(field, record[field], host, status.UNVERIFIABLE, 'Recorded host differs from this host')
-            return finish(status.UNVERIFIABLE, field)
-        check(field, record[field], host, status.VERIFIED, 'Host matches')
-        field = boot_key
-        if version == 2:
-            boot = current_boot_session = boot_session_id()
-            if str(UUID(boot)) != boot:
-                raise ValueError('Incomplete kernel boot UUID')
-        else:
-            # Advisory context for v1 diagnosis. The boot UUID was never recorded by v1.
-            try:
-                current_boot_session = boot_session_id()
-            except Exception:
-                pass
-            boot = psutil.boot_time()
-        if boot != record[field]:
-            result = status.GONE if version == 2 else status.UNVERIFIABLE
-            check(field, record[field], boot, result, 'Boot session differs' if version == 2 else
-                  'Legacy wall-clock boot timestamp differs')
-            return finish(result, field)
-        check(field, record[field], boot, status.VERIFIED, 'Boot evidence matches')
-        field = start_key
-        if version == 2:
-            token, ended = process_identity.process_evidence(pid)
-            if type(token) is not int or token < 0 or type(ended) is not bool:
-                raise ValueError('Incomplete kernel process evidence')
-        else:
-            process = psutil.Process(pid)
-            token = process.create_time()
-        check('pid', pid, pid, status.VERIFIED, 'PID observed')
-        if token != record[field]:
-            result = status.GONE if version == 2 else status.UNVERIFIABLE
-            check(field, record[field], token, result, 'Kernel start token differs' if version == 2 else
-                  'Legacy adjusted process birth differs')
-            return finish(result, field)
-        check(field, record[field], token, status.VERIFIED, 'Start evidence matches')
-        if version == 1:
-            field = 'process_status'
-            ended = process.status() in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}
-            field = start_key
-            after = psutil.Process(pid).create_time()
-            if after != token:
-                check(field, record[field], after, status.UNVERIFIABLE, 'Legacy birth changed during observation')
-        check('process_status', 'live', 'zombie/dead' if ended else 'live',
-              status.UNVERIFIABLE if ended else status.VERIFIED,
-              'Process has exited but still occupies its PID' if ended else 'Process is live')
-    except (psutil.ZombieProcess, PermissionError, psutil.AccessDenied) as exc:
-        check(field, checks[field]['recorded'], None, status.UNVERIFIABLE, type(exc).__name__)
-        return finish(status.UNVERIFIABLE, field)
-    except (psutil.NoSuchProcess, ProcessLookupError) as exc:
-        # ESRCH from a boot or host query cannot establish process absence.
-        if field in (start_key, 'process_status'):
-            check('pid', pid, None, status.GONE, 'Kernel confirms PID is absent')
-            return finish(status.GONE, 'pid')
-        check(field, checks[field]['recorded'], None, status.UNVERIFIABLE, type(exc).__name__)
-        return finish(status.UNVERIFIABLE, field)
-    except Exception as exc:
-        check(field, checks[field]['recorded'], None, status.UNVERIFIABLE, type(exc).__name__)
-        return finish(status.UNVERIFIABLE, field)
-
-    for field, row in checks.items():
-        if row['result'] != status.VERIFIED:
-            return finish(row['result'], field)
-    return finish(status.VERIFIED, 'identity')
+    return process_identity.observe(record)
 
 
 def owner_alive(owner):

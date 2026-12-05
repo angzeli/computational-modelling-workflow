@@ -5,8 +5,8 @@ describes operational activity only: none of its states certify scientific
 success, program normal termination, or convergence.  In particular,
 ``POSSIBLY_STALLED`` is diagnostic evidence and never triggers termination.
 
-The default sampler uses the POSIX ``ps`` command.  Callers can inject another
-sampler and clock without changing the health-classification logic.
+The default sampler reads the process tree through psutil.  Callers can inject
+another sampler and clock without changing the health-classification logic.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
@@ -22,6 +21,8 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol, Sequence
+
+import psutil
 
 
 class HealthState(str, Enum):
@@ -147,60 +148,7 @@ class ProcessSampler(Protocol):
     def __call__(self, root_pid: int, *, timestamp: float) -> ProcessTreeSnapshot: ...
 
 
-PsRunner = Callable[..., subprocess.CompletedProcess[str]]
 Clock = Callable[[], float]
-
-
-def parse_cpu_time(value: str) -> float | None:
-    """Parse ``ps`` CPU time as MM:SS, HH:MM:SS, or D-HH:MM:SS."""
-
-    value = value.strip()
-    if not value or value in {"-", "?"}:
-        return None
-    days = 0
-    if "-" in value:
-        day_text, value = value.split("-", 1)
-        days = int(day_text)
-    fields = value.split(":")
-    if len(fields) == 2:
-        hours = 0
-        minutes, seconds = fields
-    elif len(fields) == 3:
-        hours, minutes, seconds = fields
-    else:
-        raise ValueError(f"unsupported process CPU time: {value!r}")
-    return days * 86_400 + int(hours) * 3_600 + int(minutes) * 60 + float(seconds)
-
-
-def _optional_float(value: str) -> float | None:
-    return None if value in {"-", "?"} else float(value.replace(",", "."))
-
-
-def _optional_rss_bytes(value: str) -> int | None:
-    return None if value in {"-", "?"} else int(value) * 1024
-
-
-def parse_ps_output(output: str) -> tuple[ProcessRecord, ...]:
-    """Parse the isolated representation requested from POSIX ``ps``."""
-
-    records: list[ProcessRecord] = []
-    for line in output.splitlines():
-        fields = line.strip().split(None, 5)
-        if len(fields) < 5:
-            continue
-        try:
-            record = ProcessRecord(
-                pid=int(fields[0]),
-                ppid=int(fields[1]),
-                cpu_percent=_optional_float(fields[2]),
-                rss_bytes=_optional_rss_bytes(fields[3]),
-                cpu_seconds=parse_cpu_time(fields[4]),
-                command=fields[5] if len(fields) == 6 else "",
-            )
-        except (TypeError, ValueError):
-            continue
-        records.append(record)
-    return tuple(records)
 
 
 def process_tree_records(
@@ -245,27 +193,59 @@ def snapshot_from_records(
     )
 
 
+def _process_record(process: psutil.Process, now: float) -> ProcessRecord | None:
+    """Read one live process; a field the OS withholds stays unknown."""
+
+    def optional(read: Callable[[], Any]) -> Any:
+        try:
+            return read()
+        except psutil.AccessDenied:
+            return None
+
+    try:
+        with process.oneshot():
+            if optional(process.status) == psutil.STATUS_ZOMBIE:
+                return None  # Exited: it no longer uses CPU or memory.
+            ppid = process.ppid()
+            times = optional(process.cpu_times)
+            rss_bytes = optional(lambda: process.memory_info().rss)
+            started = optional(process.create_time)
+            command = (optional(lambda: " ".join(process.cmdline()))
+                       or optional(process.name) or "")
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return None  # Exited during sampling, or cannot be placed in the tree.
+    cpu_seconds = None if times is None else times.user + times.system
+    elapsed = None if started is None else now - started
+    # Lifetime average, as POSIX ``ps`` reports %CPU on Linux.
+    cpu_percent = (
+        100.0 * cpu_seconds / elapsed
+        if cpu_seconds is not None and elapsed is not None and elapsed > 0
+        else None
+    )
+    return ProcessRecord(process.pid, ppid, cpu_percent, rss_bytes, cpu_seconds, command)
+
+
 def sample_process_tree(
     root_pid: int,
     *,
     timestamp: float | None = None,
-    runner: PsRunner = subprocess.run,
 ) -> ProcessTreeSnapshot:
-    """Observe a process tree with one lightweight POSIX ``ps`` call."""
+    """Observe a process tree through psutil, without parsing ``ps`` text."""
 
     sampled_at = time.time() if timestamp is None else timestamp
-    command = ("ps", "-axo", "pid=,ppid=,%cpu=,rss=,time=,command=")
     try:
-        completed = runner(command, check=False, capture_output=True, text=True)
-    except (OSError, subprocess.SubprocessError) as exc:
+        root = psutil.Process(root_pid)
+        members = [root, *root.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return snapshot_from_records(root_pid, (), timestamp=sampled_at)
+    except (psutil.Error, OSError, ValueError) as exc:
         return ProcessTreeSnapshot(
-            root_pid, sampled_at, False, False, error=str(exc)
+            root_pid, sampled_at, False, False, error=str(exc) or type(exc).__name__
         )
-    if completed.returncode != 0:
-        error = completed.stderr.strip() or f"ps exited with {completed.returncode}"
-        return ProcessTreeSnapshot(root_pid, sampled_at, False, False, error=error)
+    now = time.time()
+    records = [_process_record(process, now) for process in members]
     return snapshot_from_records(
-        root_pid, parse_ps_output(completed.stdout), timestamp=sampled_at
+        root_pid, [record for record in records if record is not None], timestamp=sampled_at
     )
 
 
