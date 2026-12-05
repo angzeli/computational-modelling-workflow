@@ -437,6 +437,10 @@ def parse_ground_state_properties(text: str) -> OrcaGroundStateProperties:
     from .status import parse_orca_output
 
     evidence = parse_orca_output(text)
+    if not evidence.normal_termination:
+        raise ValueError("ORCA ground-state properties require normal termination")
+    if not evidence.scf_converged or evidence.scf_failure_evidence:
+        raise ValueError("ORCA ground-state properties require unambiguous SCF convergence")
     if evidence.final_energy_hartree is None:
         raise ValueError("ORCA output lacks a final electronic energy")
     orbitals = _orbital_energies(text.splitlines())
