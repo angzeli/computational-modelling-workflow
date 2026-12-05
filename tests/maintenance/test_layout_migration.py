@@ -7,8 +7,15 @@ import tempfile
 import unittest
 from unittest import mock
 
-from cmw.core.execution_layout import ExecutionLayout, TARGET_MANIFEST_FILENAME
-from cmw.core.execution_layout_migration import (
+from cmw.core.execution_layout import (
+    ExecutionLayout,
+    TARGET_MANIFEST_FILENAME,
+    resolve_attempt,
+    resolve_target,
+)
+from cmw.core.locks import acquire_lock, release_lock
+from cmw.core.provenance import file_hash
+from cmw.maintenance.layout_migration import (
     LayoutMigrationError,
     MigrationState,
     StaleMigrationPlan,
@@ -17,14 +24,10 @@ from cmw.core.execution_layout_migration import (
     build_migration_plan,
     inventory_tree,
     migration_plan_from_mapping,
-    resolve_attempt,
-    resolve_target,
     resume_migration,
     rollback_migration,
 )
-from cmw.core.locks import acquire_lock, release_lock
-from cmw.core.mutable_metadata import MutableBackupPolicy, MutableBackupStrategy
-from cmw.core.provenance import file_hash
+from cmw.maintenance.mutable_metadata import MutableBackupPolicy, MutableBackupStrategy
 
 
 class ExecutionLayoutMigrationTests(unittest.TestCase):
@@ -298,7 +301,7 @@ class ExecutionLayoutMigrationTests(unittest.TestCase):
             return result
 
         with mock.patch(
-            "cmw.core.execution_layout_migration.os.lstat",
+            "cmw.maintenance.layout_migration.os.lstat",
             side_effect=different_destination_device,
         ):
             plan = build_migration_plan(self.campaign)
@@ -434,23 +437,19 @@ class ExecutionLayoutMigrationTests(unittest.TestCase):
                 evidence_directory=self.evidence,
                 _fault_hook=crash_after_patch,
             )
-        journal = json.loads(
-            (
-                self.campaign
-                / ".cmw"
-                / "layout-migrations"
-                / "transactions"
-                / f"{plan.plan_sha256[:20]}.json"
-            ).read_text()
-        )
-        mutable = journal["mutable_records"][0]
+        journal_path = self._journal_path(plan)
+        journal = json.loads(journal_path.read_text())
+        self.assertEqual(journal["schema_version"], 3)
+        self.assertNotIn("plan", journal)
+        self.assertEqual(journal["mutable_records"][0]["apply_status"], "APPLIED")
+        stored_plan = json.loads(journal_path.with_suffix(".plan.json").read_text())
+        self.assertEqual(stored_plan["plan_sha256"], plan.plan_sha256)
+        reference = stored_plan["mutable_references"][0]
         self.assertEqual(
-            mutable["backup_strategy"],
+            reference["backup_strategy"],
             MutableBackupStrategy.STRUCTURED_INVERSE_PATCH.value,
         )
-        self.assertEqual(mutable["apply_status"], "APPLIED")
-        self.assertTrue(mutable["forward_mutation"])
-        self.assertTrue(mutable["inverse_mutation"])
+        self.assertTrue(reference["changes"])
         result = resume_migration(
             self.campaign,
             transaction_id=plan.plan_sha256[:20],
@@ -553,7 +552,7 @@ class ExecutionLayoutMigrationTests(unittest.TestCase):
         for path, expected in originals.items():
             self.assertEqual(path.read_bytes(), expected)
 
-    def test_backup_policy_is_in_plan_identity_and_legacy_plan_deserializes(self) -> None:
+    def test_backup_policy_is_in_plan_identity_and_v1_plan_is_refused(self) -> None:
         default = build_migration_plan(self.campaign)
         overlay = build_migration_plan(
             self.campaign,
@@ -562,23 +561,185 @@ class ExecutionLayoutMigrationTests(unittest.TestCase):
             ),
         )
         self.assertNotEqual(default.plan_sha256, overlay.plan_sha256)
-        value = default.to_dict()
-        value.pop("plan_sha256")
-        value.pop("mutable_backup_policy")
-        value["schema_version"] = 1
-        value["tool_version"] = "cmw-execution-layout-migration/1"
-        value["mutable_references"] = [
+        self.assertEqual(
+            migration_plan_from_mapping(default.to_dict()).plan_sha256,
+            default.plan_sha256,
+        )
+        legacy = default.to_dict()
+        legacy.pop("plan_sha256")
+        legacy.pop("mutable_backup_policy")
+        legacy["schema_version"] = 1
+        legacy["tool_version"] = "cmw-execution-layout-migration/1"
+        legacy["mutable_references"] = [
             {
                 "path": item["path"],
                 "sha256": item["sha256"],
                 "replacements": item["replacements"],
                 "update_mode": item["update_mode"],
             }
-            for item in value["mutable_references"]
+            for item in legacy["mutable_references"]
         ]
-        restored = migration_plan_from_mapping(value)
-        self.assertEqual(restored.schema_version, 1)
-        self.assertEqual(restored.mutable_references[0].contract_version, 1)
+        v1_references = {
+            **default.to_dict(),
+            "mutable_references": legacy["mutable_references"],
+        }
+        for value in (legacy, v1_references):
+            with self.subTest(schema_version=value["schema_version"]):
+                with self.assertRaisesRegex(LayoutMigrationError, "re-plan") as caught:
+                    migration_plan_from_mapping(value)
+                self.assertEqual(caught.exception.code, "UNSUPPORTED_PLAN_SCHEMA")
+
+    def _journal_path(self, plan) -> Path:
+        return (
+            self.campaign
+            / ".cmw"
+            / "layout-migrations"
+            / "transactions"
+            / f"{plan.plan_sha256[:20]}.json"
+        )
+
+    def _interrupt_after_first_move(self, plan) -> None:
+        def crash(state: MigrationState, target_id: str | None) -> None:
+            if state is MigrationState.MOVING and target_id is not None:
+                raise RuntimeError("synthetic crash")
+
+        with self.assertRaises(LayoutMigrationError):
+            apply_migration_plan(
+                plan,
+                confirm_plan=plan.plan_sha256,
+                evidence_directory=self.evidence,
+                _fault_hook=crash,
+            )
+
+    def _rewrite_as_embedded_plan_journal(self, plan) -> None:
+        """Replace the journal with the schema-2 shape that embedded the plan."""
+
+        journal_path = self._journal_path(plan)
+        plan_path = journal_path.with_suffix(".plan.json")
+        progress = json.loads(journal_path.read_text())
+        stored_plan = json.loads(plan_path.read_text())
+        mutable_records = []
+        for reference, state in zip(
+            stored_plan["mutable_references"], progress["mutable_records"], strict=True
+        ):
+            mutable_records.append(
+                {
+                    "path": reference["path"],
+                    "backup_strategy": reference["backup_strategy"],
+                    "preimage_sha256": reference["sha256"],
+                    "postimage_sha256": reference["postimage_sha256"],
+                    "forward_mutation": reference["changes"],
+                    "inverse_mutation": list(reversed(reference["changes"])),
+                    "patch_sha256": reference["patch_sha256"],
+                    "mutation_implementation": reference["mutation_implementation"],
+                    "backup_location": state["backup_location"],
+                    "overlay_record": None,
+                    "apply_status": state["apply_status"],
+                    "rollback_status": "NOT_STARTED",
+                }
+            )
+        journal_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "transaction_id": plan.plan_sha256[:20],
+                    "state": "RESUME_PENDING",
+                    "plan_sha256": plan.plan_sha256,
+                    "campaign_root": plan.campaign_root,
+                    "moved_target_ids": progress["moved_target_ids"],
+                    "error": "synthetic crash",
+                    "mutable_records": mutable_records,
+                    "plan": stored_plan,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        plan_path.unlink()
+
+    def test_embedded_plan_journal_from_earlier_release_resumes(self) -> None:
+        plan = build_migration_plan(self.campaign)
+        self._interrupt_after_first_move(plan)
+        self._rewrite_as_embedded_plan_journal(plan)
+        result = resume_migration(
+            self.campaign,
+            transaction_id=plan.plan_sha256[:20],
+            evidence_directory=self.evidence,
+        )
+        self.assertEqual(result["status"], "COMMITTED")
+        journal_path = self._journal_path(plan)
+        journal = json.loads(journal_path.read_text())
+        self.assertEqual((journal["schema_version"], journal["state"]), (3, "COMMITTED"))
+        self.assertNotIn("plan", journal)
+        self.assertTrue(journal_path.with_suffix(".plan.json").is_file())
+        destination = Path(plan.targets[0].destination_path)
+        self.assertEqual(
+            json.loads(self.current.read_text())["attempt_path"],
+            str(destination / "attempts" / "attempt_001"),
+        )
+        audit = audit_migration(self.campaign, transaction_id=plan.plan_sha256[:20])
+        self.assertEqual(audit["status"], "VALIDATED")
+
+    def test_embedded_plan_journal_from_earlier_release_rolls_back(self) -> None:
+        original = self.current.read_bytes()
+        plan = build_migration_plan(self.campaign)
+        self._interrupt_after_first_move(plan)
+        self._rewrite_as_embedded_plan_journal(plan)
+        result = rollback_migration(
+            self.campaign,
+            transaction_id=plan.plan_sha256[:20],
+            evidence_directory=self.evidence,
+        )
+        self.assertEqual(result["status"], "ROLLED_BACK")
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(self.current.read_bytes(), original)
+
+    def test_v1_journal_is_refused(self) -> None:
+        plan = build_migration_plan(self.campaign)
+        self._interrupt_after_first_move(plan)
+        journal_path = self._journal_path(plan)
+        legacy_plan = json.loads(journal_path.with_suffix(".plan.json").read_text())
+        legacy_plan["schema_version"] = 1
+        journal_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "transaction_id": plan.plan_sha256[:20],
+                    "state": "RESUME_PENDING",
+                    "plan_sha256": plan.plan_sha256,
+                    "campaign_root": plan.campaign_root,
+                    "moved_target_ids": [],
+                    "error": None,
+                    "plan": legacy_plan,
+                }
+            ),
+            encoding="utf-8",
+        )
+        for operation in (resume_migration, rollback_migration):
+            with self.subTest(operation=operation.__name__):
+                with self.assertRaisesRegex(LayoutMigrationError, "re-plan") as caught:
+                    operation(
+                        self.campaign,
+                        transaction_id=plan.plan_sha256[:20],
+                        evidence_directory=self.evidence,
+                    )
+                self.assertEqual(caught.exception.code, "UNSUPPORTED_PLAN_SCHEMA")
+
+    def test_damaged_registry_blocks_before_mutation(self) -> None:
+        plan = build_migration_plan(self.campaign)
+        registry = self.campaign / ".cmw" / "layout-migrations" / "registry.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(LayoutMigrationError) as caught:
+            apply_migration_plan(
+                plan, confirm_plan=plan.plan_sha256, evidence_directory=self.evidence
+            )
+        self.assertEqual(caught.exception.code, "INVALID_MIGRATION_REGISTRY")
+        self.assertEqual(int(caught.exception.exit_code), 11)
+        self.assertTrue(self.target.is_dir())
+        self.assertFalse(self._journal_path(plan).exists())
 
 
 if __name__ == "__main__":

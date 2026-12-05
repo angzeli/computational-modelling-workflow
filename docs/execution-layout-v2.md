@@ -46,9 +46,17 @@ Generic target and attempt resolution supports native v1, native v2, and
 migrated immutable v1 records. A committed migration registry maps each old
 full path to its new full path together with the full target ID, attempt ID,
 transaction ID, layout versions, and plan hash. It never resolves by a display
-prefix.
+prefix. This runtime read path (`resolve_target`, `resolve_attempt`,
+`resolve_recorded_layout` and `load_migration_registry`) lives in
+`cmw.core.execution_layout`. A campaign without a registry has no migration. A
+registry that cannot be read or has an unsupported schema fails closed with
+`INVALID_MIGRATION_REGISTRY` instead of hiding migrated paths.
 
 ## Migration and filesystem objects
+
+The one-time migration is maintenance code in `cmw.maintenance.layout_migration`,
+with its mutable-record patcher in `cmw.maintenance.mutable_metadata`. The CLI
+imports it only when `migrate-execution-layout` runs.
 
 `cmw migrate-execution-layout --campaign PATH --from v1 --to v2` is read-only
 by default. Its deterministic plan includes target and attempt inventories,
@@ -70,6 +78,10 @@ The plan is recomputed before mutation; changed state fails with
 `STAGING`, `MOVING`, `METADATA_UPDATING`, `VALIDATING`, and `COMMITTED`.
 Interrupted transactions enter `RESUME_PENDING` and can be continued with
 `--resume --transaction ID` or reversed with `--rollback --transaction ID`.
+Apply and resume run the same steps. Before anything changes, each target must
+be either unmoved (source present, destination absent) or already moved (source
+absent, destination present), and the migration registry must be readable.
+Resume starts again at `STAGING`.
 Apply, resume, and rollback hold the campaign lock `.cmw/cleanup.lock`, the
 same lock attempt cleanup takes, and fail with `ACTIVE_CAMPAIGN` while another
 cleanup or migration holds it. Scientific payload is moved with same-filesystem atomic rename. Cross-filesystem
@@ -96,10 +108,18 @@ control-plane metadata:
   has unsupported structure/schema, ambiguous keys, too many changed fields,
   or when large-record patching is disabled.
 
-The plan hash includes the policy and selected strategies. The journal records
-each record's forward/inverse mutation, hashes, backup location or overlay, and
-apply/rollback status. Recovery therefore accepts only a proven preimage or
-postimage. The limits are operational safety policy, not scientific invariants;
+The plan hash includes the policy and selected strategies. Each transaction
+stores its plan once, as `.cmw/layout-migrations/transactions/ID.plan.json`.
+The plan holds each record's strategy, forward mutation and pre/post hashes;
+the inverse mutation is the forward mutation reversed. Recovery therefore
+accepts only a proven preimage or postimage. After the plan is written, the
+journal `ID.json` records only the state, the moved targets, and each record's
+backup location and apply/rollback status, so its size does not grow with the
+target inventory. Resume, rollback and audit still accept schema-2 journals,
+which embedded the plan. Plans and journals in the superseded v1 plan schema
+are refused with `UNSUPPORTED_PLAN_SCHEMA`; re-plan them with the current tool.
+
+The limits are operational safety policy, not scientific invariants;
 the CLI exposes `--full-copy-max-bytes`,
 `--structured-patch-max-changed-fields`,
 `--structured-patch-max-line-bytes`,

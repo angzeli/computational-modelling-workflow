@@ -25,7 +25,7 @@ from cmw.core.attempt_cleanup import (
     resolve_canonical_attempts,
 )
 from cmw.core.execution_layout import ExecutionLayout, next_attempt_identifier
-from cmw.core.execution_layout_migration import apply_migration_plan, build_migration_plan
+from cmw.maintenance.layout_migration import apply_migration_plan, build_migration_plan
 from cmw.core.locks import acquire_lock, release_lock
 from cmw.core.provenance import atomic_write_json, file_hash, read_json
 
