@@ -339,24 +339,6 @@ def identify_peripheral_rotatable_bonds(
     )
 
 
-def offset_rotatable_bond(torsion: RotatableBond, offset: int) -> RotatableBond:
-    """Translate a monomer-local torsion definition into dimer indices."""
-
-    value = int(offset)
-    return RotatableBond(
-        torsion_id=torsion.torsion_id,
-        fragment_id=torsion.fragment_id,
-        fixed_atom=torsion.fixed_atom + value,
-        rotating_atom=torsion.rotating_atom + value,
-        rotating_atoms=tuple(index + value for index in torsion.rotating_atoms),
-        reference_atoms=tuple(  # type: ignore[arg-type]
-            index + value for index in torsion.reference_atoms
-        ),
-        classification=torsion.classification,
-        core_graph_depth=torsion.core_graph_depth,
-    )
-
-
 def _contact_thresholds(first: str, second: str) -> tuple[float, float]:
     try:
         covalent_sum = COVALENT_RADII_ANGSTROM[first] + COVALENT_RADII_ANGSTROM[second]
@@ -856,5 +838,4 @@ __all__ = [
     "classify_interfragment_contacts",
     "deterministic_torsion_search",
     "identify_peripheral_rotatable_bonds",
-    "offset_rotatable_bond",
 ]

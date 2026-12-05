@@ -750,58 +750,6 @@ def create_nto_artifact(
     return replace(artifact, validation=validation)
 
 
-def planned_excited_state_artifacts(
-    source: StructureArtifact,
-    protocol: ExcitedStateProtocol,
-    *,
-    producing_calculation: str = "excited_state",
-) -> tuple[ExcitedStateArtifact, NTOArtifact | None]:
-    planned = ArtifactValidation(
-        ValidationStatus.UNKNOWN,
-        {"planned": True, "executed": False},
-        "PLANNED_NOT_EXECUTED",
-        "excited-state calculation has been planned but not executed",
-    )
-    excited = ExcitedStateArtifact(
-        producing_calculation=producing_calculation,
-        method=protocol.method,
-        basis=protocol.basis,
-        protocol=protocol.to_dict(),
-        parent_artifacts=(source.artifact_id,),
-        files={"output": "excited_state/stage.out", "wavefunction": "excited_state/stage.gbw"},
-        validation=planned,
-        provenance={"execution": "planned_only"},
-        metadata={
-            "geometry_source_artifact": source.artifact_id,
-            "source_geometry_hash": source.geometry_hash,
-            "functional": protocol.functional,
-            "state_selection": dict(protocol.state_selection),
-        },
-    )
-    if not protocol.generate_ntos:
-        return excited, None
-    nto = NTOArtifact(
-        producing_calculation="natural_transition_orbitals",
-        method=protocol.method,
-        basis=protocol.basis,
-        protocol={
-            "state_selection": dict(protocol.state_selection),
-            "source_number_of_roots": protocol.number_of_roots,
-        },
-        parent_artifacts=(excited.artifact_id,),
-        files={"orbitals": "excited_state/nto.molden.input"},
-        validation=planned,
-        provenance={"execution": "planned_only"},
-        metadata={
-            "excited_state_artifact": excited.artifact_id,
-            "generation_method": "ORCA TDDFT/TDA natural transition orbitals",
-            "planned_state_selection": dict(protocol.state_selection),
-            "visualization": dict(protocol.visualization),
-        },
-    )
-    return excited, nto
-
-
 __all__ = [
     "ExcitedStateContractError",
     "ExcitedStateProtocol",
@@ -809,7 +757,6 @@ __all__ = [
     "NTOOrbitalRecord",
     "create_excited_state_artifact",
     "create_nto_artifact",
-    "planned_excited_state_artifacts",
     "validate_excited_state_artifact",
     "validate_nto_artifact",
 ]

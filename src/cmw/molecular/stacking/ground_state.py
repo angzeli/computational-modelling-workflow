@@ -100,20 +100,6 @@ class EnergyDecomposition:
         return asdict(self)
 
 
-@dataclass(frozen=True)
-class MolecularConnectivityComparison:
-    preserved: bool
-    broken_bonds: tuple[tuple[int, int], ...]
-    formed_bonds: tuple[tuple[int, int], ...]
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "preserved": self.preserved,
-            "broken_bonds": [list(item) for item in self.broken_bonds],
-            "formed_bonds": [list(item) for item in self.formed_bonds],
-        }
-
-
 def _partition(
     geometry: XYZGeometry, fragments: Mapping[str, Sequence[int]]
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -374,45 +360,6 @@ def compare_stacking_geometries(
     )
 
 
-def compare_molecular_connectivity(
-    initial: XYZGeometry, final: XYZGeometry
-) -> MolecularConnectivityComparison:
-    """Compare ordered molecular graphs using one explicit covalent-radius rule."""
-
-    if initial.elements != final.elements:
-        raise ValueError("connectivity comparison requires identical ordered elements")
-    indices = tuple(range(initial.atom_count))
-    before = _bonds(initial, indices)
-    after = _bonds(final, indices)
-    broken = tuple(sorted(before - after))
-    formed = tuple(sorted(after - before))
-    return MolecularConnectivityComparison(not broken and not formed, broken, formed)
-
-
-def torsion_angle_degrees(
-    geometry: XYZGeometry, atom_indices: Sequence[int]
-) -> float:
-    """Return one signed Cartesian dihedral for four zero-based atoms."""
-
-    indices = tuple(int(index) for index in atom_indices)
-    if len(indices) != 4 or len(set(indices)) != 4 or any(
-        index < 0 or index >= geometry.atom_count for index in indices
-    ):
-        raise ValueError("torsion definition requires four distinct valid atom indices")
-    p0, p1, p2, p3 = (
-        geometry.atoms[index].coordinates for index in indices
-    )
-    b0 = subtract(p0, p1)
-    b1 = subtract(p2, p1)
-    b2 = subtract(p3, p2)
-    axis = scale(b1, 1.0 / norm(b1))
-    v = subtract(b0, scale(axis, dot(b0, axis)))
-    w = subtract(b2, scale(axis, dot(b2, axis)))
-    if norm(v) <= 1.0e-12 or norm(w) <= 1.0e-12:
-        raise ValueError("torsion atoms are collinear")
-    return math.degrees(math.atan2(dot(cross(axis, v), w), dot(v, w)))
-
-
 def cp_interaction_energy(
     dimer_hartree: float, fragment_a_ghost_hartree: float, fragment_b_ghost_hartree: float
 ) -> float:
@@ -462,13 +409,10 @@ __all__ = [
     "GeometryComparison",
     "HARTREE_TO_KJ_MOL",
     "InterfragmentContact",
-    "MolecularConnectivityComparison",
     "StackingGeometryMetrics",
     "compare_stacking_geometries",
-    "compare_molecular_connectivity",
     "cp_interaction_energy",
     "energy_decomposition",
     "heterostack_mixing_metric",
     "stacking_geometry_metrics",
-    "torsion_angle_degrees",
 ]
