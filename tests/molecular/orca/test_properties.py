@@ -102,6 +102,14 @@ class OrcaGroundStatePropertyTests(unittest.TestCase):
         self.assertEqual(selected["MO_0"], {"A": 0.8, "B": 0.2})
         self.assertEqual(selected["MO_3"], {"A": 0.1, "B": 0.9})
 
+    def test_properties_require_normal_termination_and_scf_convergence(self) -> None:
+        with self.assertRaisesRegex(ValueError, "normal termination"):
+            parse_ground_state_properties(OUTPUT.replace("ORCA TERMINATED NORMALLY", ""))
+        with self.assertRaisesRegex(ValueError, "SCF convergence"):
+            parse_ground_state_properties(OUTPUT.replace("SCF CONVERGED AFTER 8 CYCLES", ""))
+        with self.assertRaisesRegex(ValueError, "SCF convergence"):
+            parse_ground_state_properties("SCF NOT CONVERGED AFTER 125 CYCLES\n" + OUTPUT)
+
     def test_missing_hirshfeld_analysis_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "Hirshfeld"):
             parse_ground_state_properties(OUTPUT.replace("HIRSHFELD ANALYSIS", "OMITTED"))
