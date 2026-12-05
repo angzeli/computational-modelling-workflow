@@ -183,6 +183,35 @@ class ProgressUiTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_started(closed)
         self.assertIsNone(app.progress_snapshot)
 
+    async def test_drain_helper_waits_for_a_close_deferred_to_a_running_reader(self):
+        from tests.jobs.progress_acceptance import assert_closed_and_drained
+
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        service = ObservationService()
+        original_poll = service.poll
+        def delayed(context):
+            started.set()
+            release.wait(5)
+            return original_poll(context)
+        service.poll = Mock(side_effect=delayed)
+        app = self.app(progress_service=service)
+        async with app.run_test(size=(80,24)) as pilot:
+            await self.wait_started(started)
+            await pilot.press('q')
+        # The reader is still running, so the UI has deferred close() to its worker.
+        self.assertFalse(service._closed)
+        timer = threading.Timer(.2, release.set)
+        timer.start()
+        self.addCleanup(timer.join)
+        await assert_closed_and_drained(service, timeout=5)
+
+    async def test_drain_helper_still_fails_when_close_never_arrives(self):
+        from tests.jobs.progress_acceptance import assert_closed_and_drained
+
+        with self.assertRaises(AssertionError):
+            await assert_closed_and_drained(ObservationService(), timeout=.2)
+
     async def test_initial_catchup_uses_bounded_slices_without_waiting_a_full_poll_interval(self):
         from cmw.progress.reader import RegularFileReader
         service = ObservationService(reader_factory=lambda source: RegularFileReader(source, byte_budget=4))
