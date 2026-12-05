@@ -1472,6 +1472,34 @@ def _rollback_transaction(root: Path, transaction: Path) -> None:
     _transaction_state(transaction, TransactionState.ROLLED_BACK)
 
 
+def _canonical_unchanged(
+    root: Path, campaign_id: str, expected: Mapping[str, str | None]
+) -> bool:
+    """Re-resolve canonical attempts through the current cleanup overlay."""
+
+    attempts = _discover_attempts(root, campaign_id, load_cleanup_registry(root))
+    canonical, ambiguous = _canonical_by_target(attempts, _campaign_descriptor(root))
+    return not ambiguous and all(
+        canonical.get(target_id) == attempt_id for target_id, attempt_id in expected.items()
+    )
+
+
+def _recorded_plan_still_valid(root: Path, transaction: Path) -> bool:
+    """Repeat the pre-deletion canonical check for an interrupted transaction."""
+
+    snapshot = _json_if_mapping(transaction / "plan.json") or {}
+    plan_record = snapshot.get("plan")
+    if not isinstance(plan_record, Mapping):
+        # Purge drops its plan snapshot only after staged deletion has begun.
+        return True
+    expected = {
+        str(item.get("target_id")): item.get("canonical_attempt_id")
+        for item in plan_record.get("candidates", ())
+        if isinstance(item, Mapping)
+    }
+    return _canonical_unchanged(root, str(plan_record.get("campaign_id", "")), expected)
+
+
 def recover_cleanup_transactions(root: Path) -> tuple[Mapping[str, object], ...]:
     """Recover discoverable incomplete transactions while cleanup lock is held."""
 
@@ -1491,7 +1519,8 @@ def recover_cleanup_transactions(root: Path) -> tuple[Mapping[str, object], ...]
                 f"transaction has no state: {transaction}",
                 CleanupExitCode.ROLLBACK_REQUIRED,
             )
-        state = str(read_json(state_path).get("state", ""))
+        record = read_json(state_path)
+        state = str(record.get("state", ""))
         if state in {TransactionState.COMMITTED.value, TransactionState.ROLLED_BACK.value}:
             continue
         registry = load_cleanup_registry(root)
@@ -1499,7 +1528,14 @@ def recover_cleanup_transactions(root: Path) -> tuple[Mapping[str, object], ...]
             isinstance(item, Mapping) and item.get("transaction_id") == transaction.name
             for item in dict(registry.get("attempts", {})).values()
         )
-        if registry_owned and state in {TransactionState.METADATA_UPDATING.value, TransactionState.FAILED.value}:
+        # Roll forward only once deletion began, or when canonical results still
+        # match the plan; otherwise the overlay no longer describes the campaign.
+        roll_forward = (
+            registry_owned
+            and state in {TransactionState.METADATA_UPDATING.value, TransactionState.FAILED.value}
+            and (record.get("deletion_started") is True or _recorded_plan_still_valid(root, transaction))
+        )
+        if roll_forward:
             staging = transaction / "staging"
             bytes_removed = _safe_remove_tree(staging, root=root) if staging.is_dir() else 0
             manifest = _json_if_mapping(transaction / "manifest.json") or {}
@@ -1656,13 +1692,14 @@ def apply_cleanup_plan(
         if fault_hook:
             fault_hook("during_metadata_update")
         # Re-resolve canonical results before any irreversible staged deletion.
-        post_overlay_attempts = _discover_attempts(root, fresh.campaign_id, load_cleanup_registry(root))
-        post_canonical, post_ambiguous = _canonical_by_target(post_overlay_attempts, _campaign_descriptor(root))
-        if post_ambiguous or any(
-            post_canonical.get(item.target_id) != item.canonical_attempt_id
-            for item in fresh.candidates
+        if not _canonical_unchanged(
+            root,
+            fresh.campaign_id,
+            {item.target_id: item.canonical_attempt_id for item in fresh.candidates},
         ):
             raise CleanupError("POST_CLEANUP_VALIDATION_FAILED", "canonical attempt resolution changed", CleanupExitCode.TRANSACTION_FAILED)
+        # From here recovery must roll forward: staged deletion cannot be undone.
+        _transaction_state(transaction, TransactionState.METADATA_UPDATING, deletion_started=True)
         irreversible = True
         staging_root = transaction / "staging"
         bytes_removed = remove_tree(staging_root, root=root) if staging_root.is_dir() else 0
@@ -1708,14 +1745,22 @@ def apply_cleanup_plan(
     except CleanupError:
         if transaction is not None:
             if irreversible:
-                _transaction_state(transaction, TransactionState.FAILED, rollback_required=True)
+                _transaction_state(
+                    transaction, TransactionState.FAILED, rollback_required=True, deletion_started=True
+                )
             else:
                 _rollback_transaction(root, transaction)
         raise
     except Exception as exc:
         if transaction is not None:
             if irreversible:
-                _transaction_state(transaction, TransactionState.FAILED, rollback_required=True, reason=str(exc))
+                _transaction_state(
+                    transaction,
+                    TransactionState.FAILED,
+                    rollback_required=True,
+                    deletion_started=True,
+                    reason=str(exc),
+                )
                 raise CleanupError(
                     "ROLLBACK_REQUIRED",
                     f"cleanup failed after irreversible deletion began: {exc}",
@@ -1724,7 +1769,13 @@ def apply_cleanup_plan(
             try:
                 _rollback_transaction(root, transaction)
             except Exception as rollback_exc:
-                _transaction_state(transaction, TransactionState.FAILED, rollback_required=True, reason=str(rollback_exc))
+                # Recovery resumes this rollback; it must never roll the transaction forward.
+                _transaction_state(
+                    transaction,
+                    TransactionState.ROLLING_BACK,
+                    rollback_required=True,
+                    reason=str(rollback_exc),
+                )
                 raise CleanupError(
                     "ROLLBACK_REQUIRED",
                     f"cleanup failed and rollback was incomplete: {rollback_exc}",
