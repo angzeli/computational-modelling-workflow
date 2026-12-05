@@ -91,7 +91,7 @@ ORCA conversion provenance contract.
 | `FMO` | `grid_spacing_bohr`; existing restricted singlet, contiguous one-based HOMO/LUMO identities |
 | `ESP` | `grid_spacing_bohr`; paired density/ESP cubes |
 | `IGMH` | `fragments_file`, `configuration_file`; existing public one-based complete two-fragment partition and explicit grid/configuration |
-| `IFCT` | `orca_output`, `spin_manifold`, `state_index`, `atom_count`, `fragments`; exact ORCA TDA state and 2026.7.15 two-fragment Hirshfeld profile |
+| `IFCT` | `orca_output`, `spin_manifold`, `state_index`, `atom_count`, `fragments`; exact ORCA TDA singlet state and 2026.7.15 two-fragment Hirshfeld profile; triplet states are refused until a native IFCT session evidences their menu |
 
 IFCT fragments use the existing internal spec form
 `[{"label":"A","indices_zero_based":[0,1]}, ...]`. The renderer alone converts

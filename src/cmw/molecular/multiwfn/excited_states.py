@@ -628,6 +628,12 @@ class Multiwfn2026IfctRenderer:
         output_prefix: str | None = None,
         settings_identity: Mapping[str, object] | None = None,
     ) -> RenderedMultiwfnExcitedStateInput:
+        if selected_state.spin_manifold != "singlet":
+            # No native IFCT session evidences the spin prompt of this menu path.
+            raise UnsupportedMultiwfnFormatError(
+                "IFCT supports singlet states only; no native 2026.7.15 IFCT "
+                "session evidences the triplet menu"
+            )
         fragments = _ifct_fragment_contract(fragment_definitions, atom_count)
         prefix = _safe_prefix(output_prefix or selected_state.identity.label)
         orca = _file_identity(orca_output_path)

@@ -666,10 +666,10 @@ class Multiwfn2026RendererTests(MultiwfnFixtureMixin, unittest.TestCase):
         self.assertNotIn("17", t2.menu_sequence)
         self.assertEqual(t2.grammar_id, "multiwfn_2026_7_15_nonfragment_hea_v1")
 
-    def _render_ifct(self, fragments, *, atom_count=5):
+    def _render_ifct(self, fragments, *, atom_count=5, state=None, orca="orca_6_1_1_tda_singlets.out"):
         return Multiwfn2026IfctRenderer().render(
-            self.s1,
-            orca_output_path=ORCA_ROOT / "orca_6_1_1_tda_singlets.out",
+            state or self.s1,
+            orca_output_path=ORCA_ROOT / orca,
             source_wavefunction_path=self.wavefunction,
             fragment_definitions=fragments,
             atom_count=atom_count,
@@ -718,6 +718,14 @@ class Multiwfn2026RendererTests(MultiwfnFixtureMixin, unittest.TestCase):
                 )
             )
 
+
+    def test_ifct_refuses_triplet_states_before_launch(self) -> None:
+        fragments = (
+            FragmentDefinition("fragment_A", (0, 1, 3)),
+            FragmentDefinition("fragment_B", (2, 4)),
+        )
+        with self.assertRaisesRegex(UnsupportedMultiwfnFormatError, "singlet"):
+            self._render_ifct(fragments, state=self.t2, orca="orca_6_1_1_tda_mixed.out")
 
     def test_settings_identity_is_required_and_command_must_match_it(self) -> None:
         with self.assertRaisesRegex(ValueError, "settings identity"):
