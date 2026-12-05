@@ -114,6 +114,26 @@ class TorsionSearchTests(unittest.TestCase):
             first_result.geometry.coordinates[6:9], geometry.coordinates[6:9]
         )
 
+    def test_search_rejects_an_element_without_a_covalent_radius(self) -> None:
+        # The reference bond scan used to raise a raw KeyError here.
+        geometry = XYZGeometry(
+            (
+                Atom("C", 0.0, 0.0, 0.0),
+                Atom("C", 1.4, 0.0, 0.0),
+                Atom("C", 0.0, 1.4, 0.0),
+                Atom("Zn", 0.0, 0.0, 3.4),
+                Atom("C", 1.4, 0.0, 3.4),
+                Atom("C", 0.0, 1.4, 3.4),
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "no covalent radius .* Zn"):
+            deterministic_torsion_search(
+                geometry,
+                fragments={"A": (0, 1, 2), "B": (3, 4, 5)},
+                core_indices={"A": (0, 1, 2), "B": (3, 4, 5)},
+                torsions=(),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
