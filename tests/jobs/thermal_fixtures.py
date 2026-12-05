@@ -1,12 +1,13 @@
 """Test-owned macmon-compatible executable; never accesses hardware."""
 from pathlib import Path
-import sys
+
+from tests.python_fixture import python_source
 
 
 def write_fake_macmon(path, *, mode='valid', temperature=63.2, pause=0.0):
     path = Path(path)
-    source = f'''#!{sys.executable}
-import json, os, sys, time
+    # python_source keeps interpreter paths with spaces runnable (a #! line cannot).
+    source = python_source(f'''import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 with Path(__file__ + '.calls').open('a') as log:
@@ -39,7 +40,7 @@ elif args == ['pipe', '--samples', '1', '--interval', '1000']:
         print(json.dumps({{'temp':{{'cpu_temp_avg':value}}}}))
 else:
     sys.exit(8)
-'''
+''')
     path.write_text(source)
     path.chmod(0o700)
     return path
