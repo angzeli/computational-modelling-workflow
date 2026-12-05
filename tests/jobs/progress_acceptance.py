@@ -182,13 +182,16 @@ def live_surface(store, cases):
 
 
 async def assert_closed_and_drained(service, timeout=10):
-    """Assert closure now, then allow a busy observation's worker to finish retiring."""
-    # close() deliberately does not wait: a worker still in flight decrements the count
-    # and drops its retired context in its own finally block, shortly after the app exits.
-    assert service._closed
-    deadline = asyncio.get_running_loop().time() + timeout
-    while (service._contexts or service._inflight) and asyncio.get_running_loop().time() < deadline:
+    """Wait, within a bound, for the UI to close the service and busy observations to retire."""
+    # Both may land shortly after the app exits: a progress read still running at exit
+    # closes the service from its own finally block (see test_detach_releases_a_still_
+    # running_reader_only_after_return), and close() does not wait for busy observations,
+    # whose worker decrements the count and drops its retired context when it returns.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while (not service._closed or service._contexts or service._inflight) and loop.time() < deadline:
         await asyncio.sleep(0.05)
+    assert service._closed
     assert not service._contexts and service._inflight == 0
 
 
