@@ -768,6 +768,30 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue((fixture.old / "job.json").is_file())
             self.assertEqual(load_cleanup_registry(fixture.root).get("attempts", {}), {})
 
+    def test_interrupted_recovery_deletion_is_never_rolled_back(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = SyntheticCampaign(Path(temporary))
+            with self.assertRaises(self.SimulatedCrash):
+                apply_cleanup_plan(
+                    fixture.plan(),
+                    open_writer_probe=_no_writer,
+                    fault_hook=lambda point: (_ for _ in ()).throw(self.SimulatedCrash()) if point == "during_metadata_update" else None,
+                )
+
+            def interrupted_delete(path: Path, *, root: Path) -> int:
+                next(item for item in path.rglob("stage.out") if item.is_file()).unlink()
+                raise self.SimulatedCrash()
+
+            with patch("cmw.core.attempt_cleanup._safe_remove_tree", interrupted_delete):
+                with self.assertRaises(self.SimulatedCrash):
+                    recover_cleanup_transactions(fixture.root)
+            # After deletion began, a new canonical attempt must not trigger a rollback.
+            fixture.add_attempt("attempt_003", reusable=True, execution="SUCCESS", scientific="VALID")
+            fixture._write_campaign(canonical="attempt_003")
+            actions = recover_cleanup_transactions(fixture.root)
+            self.assertEqual(actions[0]["action"], "RESUMED")
+            self.assertIn(fixture.target_id + "/attempt_001", load_cleanup_registry(fixture.root)["attempts"])
+
     def test_metadata_recovery_rolls_back_when_canonical_changed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fixture = SyntheticCampaign(Path(temporary))
