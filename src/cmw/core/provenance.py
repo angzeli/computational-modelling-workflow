@@ -84,36 +84,37 @@ def read_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _git(directory: Path | str, *arguments: str) -> str:
+    """Run one fixed read-only Git query without user config, hooks or fsmonitor."""
+
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+    result = subprocess.run(
+        (
+            "git", "--no-optional-locks", "--literal-pathspecs",
+            "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull,
+            "-C", str(directory), *arguments,
+        ),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        timeout=3,
+        check=True,
+    )
+    return result.stdout.decode("utf-8", errors="replace").strip()
+
+
 def git_state(repository: Path | None) -> dict[str, object] | None:
     """Collect optional Git evidence; calculations need not live in a repository."""
 
     if repository is None:
         return None
     try:
-        root = subprocess.run(
-            ("git", "rev-parse", "--show-toplevel"),
-            cwd=repository,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        commit = subprocess.run(
-            ("git", "rev-parse", "HEAD"),
-            cwd=root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        dirty = bool(
-            subprocess.run(
-                ("git", "status", "--porcelain", "--untracked-files=no"),
-                cwd=root,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-        )
-    except (OSError, subprocess.CalledProcessError):
+        root = _git(repository, "rev-parse", "--show-toplevel")
+        commit = _git(root, "rev-parse", "HEAD")
+        dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.SubprocessError):
         return {"available": False, "commit": None, "tracked_worktree_dirty": None}
     return {
         "available": True,
