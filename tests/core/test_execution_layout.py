@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,48 @@ from cmw.core.execution_layout import (
     next_attempt_identifier,
     write_target_manifest,
 )
+
+
+class CleanupRegistryNumberingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        layout = ExecutionLayout(root, "system-a", "sp", "target-a", "attempt_001")
+        layout.create_working_directory()
+        self.target = layout.target_directory
+        self.registry = root / ".cmw" / "cleanup" / "registry.json"
+        self.registry.parent.mkdir(parents=True)
+
+    def test_missing_registry_keeps_local_numbering(self) -> None:
+        self.registry.parent.rmdir()
+        self.assertEqual(next_attempt_identifier(self.target), "attempt_002")
+
+    def test_purged_numbers_in_a_valid_registry_are_never_reused(self) -> None:
+        self.registry.write_text(json.dumps({
+            "schema_version": 1, "transactions": [],
+            "attempts": {"target-a/attempt_004": {"status": "PURGED"}},
+        }))
+        self.assertEqual(next_attempt_identifier(self.target), "attempt_005")
+
+    def test_registry_schema_matches_cleanup(self) -> None:
+        from cmw.core import attempt_cleanup, execution_layout
+
+        self.assertEqual(
+            execution_layout._CLEANUP_REGISTRY_SCHEMA_VERSION, attempt_cleanup.CLEANUP_SCHEMA_VERSION
+        )
+
+    def test_damaged_registry_fails_closed(self) -> None:
+        for content in (
+            "{not json",
+            "[]",
+            json.dumps({"schema_version": 1, "attempts": []}),
+            json.dumps({"schema_version": 99, "attempts": {}}),
+        ):
+            with self.subTest(content=content):
+                self.registry.write_text(content)
+                with self.assertRaisesRegex(ExecutionLayoutError, "INVALID_CLEANUP_REGISTRY"):
+                    next_attempt_identifier(self.target)
 
 
 class ExecutionLayoutTests(unittest.TestCase):

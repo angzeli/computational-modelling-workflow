@@ -149,6 +149,32 @@ def assert_v2_target_available(
         )
 
 
+# Kept equal to attempt_cleanup.CLEANUP_SCHEMA_VERSION; that module imports this one.
+_CLEANUP_REGISTRY_SCHEMA_VERSION = 1
+
+
+def _cleanup_registry_attempts(path: Path) -> Mapping[str, object]:
+    """Read cleanup overlay attempts; a damaged overlay must not free purged numbers."""
+
+    try:
+        registry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ExecutionLayoutError(
+            f"INVALID_CLEANUP_REGISTRY: cannot read {path}: {exc}",
+            code="INVALID_CLEANUP_REGISTRY",
+        ) from exc
+    attempts = registry.get("attempts") if isinstance(registry, Mapping) else None
+    if (
+        not isinstance(attempts, Mapping)
+        or registry.get("schema_version") != _CLEANUP_REGISTRY_SCHEMA_VERSION
+    ):
+        raise ExecutionLayoutError(
+            f"INVALID_CLEANUP_REGISTRY: unsupported cleanup registry: {path}",
+            code="INVALID_CLEANUP_REGISTRY",
+        )
+    return attempts
+
+
 def next_attempt_identifier(target_directory: Path | str) -> str:
     """Return the next deterministic attempt_NNN identifier for one target."""
 
@@ -163,35 +189,27 @@ def next_attempt_identifier(target_directory: Path | str) -> str:
     # Purged attempts intentionally have no attempt-local tombstone.  The
     # campaign cleanup overlay therefore participates in allocation so a
     # historical scientific attempt number is never reused.
-    try:
-        full_target_id = _authoritative_target_id(target) or target.name
-        for ancestor in (target, *target.parents):
-            registry_path = ancestor / ".cmw" / "cleanup" / "registry.json"
-            if not registry_path.is_file():
+    full_target_id = _authoritative_target_id(target) or target.name
+    for ancestor in (target, *target.parents):
+        registry_path = ancestor / ".cmw" / "cleanup" / "registry.json"
+        if not registry_path.is_file():
+            continue
+        for key, entry in _cleanup_registry_attempts(registry_path).items():
+            raw_key = str(key)
+            entry_target_id = (
+                str(entry.get("target_id"))
+                if isinstance(entry, Mapping) and entry.get("target_id")
+                else None
+            )
+            if entry_target_id not in (None, full_target_id):
                 continue
-            registry = json.loads(registry_path.read_text(encoding="utf-8"))
-            entries = registry.get("attempts", {})
-            if isinstance(entries, dict):
-                for key, entry in entries.items():
-                    raw_key = str(key)
-                    entry_target_id = (
-                        str(entry.get("target_id"))
-                        if isinstance(entry, Mapping) and entry.get("target_id")
-                        else None
-                    )
-                    if entry_target_id not in (None, full_target_id):
-                        continue
-                    attempt_name = raw_key.rsplit("/", 1)[-1]
-                    if entry_target_id is None and not raw_key.startswith(full_target_id + "/"):
-                        continue
-                    match = ATTEMPT_PATTERN.fullmatch(attempt_name)
-                    if match:
-                        indices.append(int(match.group(1)))
-            break
-    except (OSError, UnicodeError, ValueError, TypeError):
-        # Registry validity is enforced by cleanup/campaign loading.  Attempt
-        # allocation remains backward compatible when no overlay is present.
-        pass
+            attempt_name = raw_key.rsplit("/", 1)[-1]
+            if entry_target_id is None and not raw_key.startswith(full_target_id + "/"):
+                continue
+            match = ATTEMPT_PATTERN.fullmatch(attempt_name)
+            if match:
+                indices.append(int(match.group(1)))
+        break
     return f"attempt_{max(indices, default=0) + 1:03d}"
 
 
