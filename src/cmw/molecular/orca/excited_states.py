@@ -649,10 +649,15 @@ def _source_provenance(
     source_size_bytes: int | None,
 ) -> dict[str, object]:
     payload = text.encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    if source_sha256 is not None and source_sha256 != digest:
+        raise ExcitedStateParseError("declared source-output hash does not match content")
+    if source_size_bytes is not None and source_size_bytes != len(payload):
+        raise ExcitedStateParseError("declared source-output size does not match content")
     return {
         "source_path": str(source_path) if source_path is not None else None,
-        "source_sha256": source_sha256 or hashlib.sha256(payload).hexdigest(),
-        "source_size_bytes": source_size_bytes if source_size_bytes is not None else len(payload),
+        "source_sha256": digest,
+        "source_size_bytes": len(payload),
         "parser_version": ORCA_EXCITED_STATE_PARSER_VERSION,
         "fixture_tested_grammar_version": ORCA_EXCITED_STATE_GRAMMAR,
     }

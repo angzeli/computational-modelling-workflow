@@ -105,6 +105,21 @@ class Orca611TDAParserTests(unittest.TestCase):
         self.assertEqual(s1.transition_filter.retained_count, 1)
         self.assertEqual(s1.transition_filter.omitted_count, 0)
 
+    def test_declared_source_identity_is_checked(self) -> None:
+        payload = self.singlet_text.encode("utf-8")
+        digest = hashlib.sha256(payload).hexdigest()
+        parsed = parse_orca_tda_excited_states(
+            self.singlet_text, source_sha256=digest, source_size_bytes=len(payload)
+        )
+        self.assertEqual(parsed.source_provenance["source_sha256"], digest)
+        self.assertEqual(
+            parse_orca_tda_excited_states(self.singlet_text).source_provenance["source_sha256"], digest
+        )
+        with self.assertRaisesRegex(ExcitedStateParseError, "hash"):
+            parse_orca_tda_excited_states(self.singlet_text, source_sha256="0" * 64)
+        with self.assertRaisesRegex(ExcitedStateParseError, "size"):
+            parse_orca_tda_excited_states(self.singlet_text, source_size_bytes=len(payload) + 1)
+
     def test_declared_protocol_is_checked(self) -> None:
         parsed = parse_orca_tda_excited_states(
             self.singlet_text,
