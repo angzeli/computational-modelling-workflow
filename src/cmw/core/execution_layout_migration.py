@@ -7,6 +7,7 @@ overlay that maps immutable historical paths to their v2 locations.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum, IntEnum
 import hashlib
@@ -41,6 +42,7 @@ from .mutable_metadata import (
     apply_structured_json_patch,
     plan_structured_json_patch,
 )
+from .locks import LockState, acquire_lock, campaign_mutation_lock_path, inspect_lock, release_lock
 from .provenance import atomic_write_json, file_hash, read_json, stable_hash
 
 
@@ -1323,6 +1325,30 @@ def _prune_empty_legacy_parents(plan: MigrationPlan) -> None:
 FaultHook = Callable[[MigrationState, str | None], None]
 
 
+@contextmanager
+def _campaign_mutation_lock(root: Path, operation: str):
+    """Hold the campaign lock that cleanup also takes, so renames never race."""
+
+    lock_path = campaign_mutation_lock_path(root)
+    inspection = inspect_lock(lock_path)
+    try:
+        owner = acquire_lock(
+            lock_path,
+            job_id=operation,
+            replace_stale=inspection.state is LockState.STALE_LOCAL,
+        )
+    except RuntimeError as exc:
+        raise LayoutMigrationError(
+            "ACTIVE_CAMPAIGN",
+            f"exclusive campaign ownership is unavailable: {exc}",
+            MigrationExitCode.BLOCKED,
+        ) from exc
+    try:
+        yield
+    finally:
+        release_lock(lock_path, token=owner.token)
+
+
 def apply_migration_plan(
     plan: MigrationPlan,
     *,
@@ -1332,6 +1358,23 @@ def apply_migration_plan(
 ) -> Mapping[str, object]:
     """Apply a fresh plan through a journaled same-filesystem rename transaction."""
 
+    root, _ = _campaign_paths(plan.campaign_root)
+    with _campaign_mutation_lock(root, "migrate-execution-layout"):
+        return _apply_migration_plan_locked(
+            plan,
+            confirm_plan=confirm_plan,
+            evidence_directory=evidence_directory,
+            _fault_hook=_fault_hook,
+        )
+
+
+def _apply_migration_plan_locked(
+    plan: MigrationPlan,
+    *,
+    confirm_plan: str,
+    evidence_directory: Path | str,
+    _fault_hook: FaultHook | None,
+) -> Mapping[str, object]:
     if confirm_plan != plan.plan_sha256:
         raise StaleMigrationPlan("--confirm-plan does not match the migration plan")
     if plan.blockers:
@@ -1465,6 +1508,18 @@ def rollback_migration(
     evidence_directory: Path | str,
 ) -> Mapping[str, object]:
     root, _ = _campaign_paths(campaign)
+    with _campaign_mutation_lock(root, "rollback-execution-layout"):
+        return _rollback_migration_locked(
+            root, transaction_id=transaction_id, evidence_directory=evidence_directory
+        )
+
+
+def _rollback_migration_locked(
+    root: Path,
+    *,
+    transaction_id: str,
+    evidence_directory: Path | str,
+) -> Mapping[str, object]:
     journal_path = _journal_path(root, transaction_id)
     record = read_json(journal_path)
     plan = migration_plan_from_mapping(dict(record["plan"]))
@@ -1776,6 +1831,22 @@ def resume_migration(
     _fault_hook: FaultHook | None = None,
 ) -> Mapping[str, object]:
     root, _ = _campaign_paths(campaign)
+    with _campaign_mutation_lock(root, "resume-execution-layout"):
+        return _resume_migration_locked(
+            root,
+            transaction_id=transaction_id,
+            evidence_directory=evidence_directory,
+            _fault_hook=_fault_hook,
+        )
+
+
+def _resume_migration_locked(
+    root: Path,
+    *,
+    transaction_id: str,
+    evidence_directory: Path | str,
+    _fault_hook: FaultHook | None,
+) -> Mapping[str, object]:
     record = read_json(_journal_path(root, transaction_id))
     plan = migration_plan_from_mapping(dict(record["plan"]))
     state = MigrationState(str(record["state"]))
