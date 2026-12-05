@@ -25,8 +25,18 @@ from cmw.core.provenance import file_hash
 
 
 DEFAULT_MULTIWFN_NTHREADS = 8
+MULTIWFN2026_7_15_VERSION = "2026.7.15"
+
+
+def version_fields(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(value) for value in version.split("."))
+    except ValueError as exc:
+        raise ValueError(f"invalid Multiwfn version: {version!r}") from exc
+
+
 SUPPORTED_VERSION_SERIES = (3, 8)
-VERIFIED_EXACT_VERSIONS = {(2026, 7, 15)}
+VERIFIED_EXACT_VERSIONS = {version_fields(MULTIWFN2026_7_15_VERSION)}
 MENU_CONTRACT = "multiwfn-3.8-compatible-v1"
 SETTINGS_MECHANISM = "run_local_multiwfnpath"
 
@@ -148,10 +158,7 @@ def parse_version(text: str) -> str | None:
 
 
 def resolve_menu_contract(version: str) -> str:
-    try:
-        fields = tuple(int(value) for value in version.split("."))
-    except ValueError as exc:
-        raise ValueError(f"invalid Multiwfn version: {version!r}") from exc
+    fields = version_fields(version)
     if fields[:2] == SUPPORTED_VERSION_SERIES or fields in VERIFIED_EXACT_VERSIONS:
         return MENU_CONTRACT
     verified = ", ".join(".".join(map(str, item)) for item in VERIFIED_EXACT_VERSIONS)

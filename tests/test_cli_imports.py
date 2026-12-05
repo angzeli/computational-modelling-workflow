@@ -18,7 +18,9 @@ class CliImportTests(unittest.TestCase):
                     "unrelated = {'cmw.molecular.orca.led', 'cmw.molecular.orca.properties', "
                     "'cmw.molecular.orca.excited_states', 'cmw.molecular.multiwfn.excited_states', "
                     "'cmw.molecular.workflows.intermolecular_led'}; "
-                    "assert not unrelated.intersection(sys.modules), unrelated.intersection(sys.modules)")
+                    "loaded = {name for name in sys.modules if name in unrelated "
+                    "or name.startswith('cmw.molecular.multiwfn.excited_states.')}; "
+                    "assert not loaded, loaded")
 
     def test_public_analysis_exports_keep_identity_and_star_imports(self):
         self.run_isolated("""
