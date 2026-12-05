@@ -20,9 +20,13 @@ from cmw.core.execution_layout import (
     TARGET_MANIFEST_FILENAME,
     build_target_manifest,
     next_attempt_identifier,
-    resolve_internal_path,
-    resolve_recorded_layout,
     write_target_manifest,
+)
+from cmw.core.attempt_records import (
+    ARTIFACT_MISSING,
+    AttemptArtifactError,
+    ReuseDecision,
+    validated_artifact_file,
 )
 from cmw.core.job import JobTarget
 from cmw.core.provenance import (
@@ -57,37 +61,23 @@ def _failure(reason: str) -> OrcaWavefunctionConversionError:
     )
 
 
-def _artifact_path(result_path: Path, artifact: Mapping[str, Any]) -> Path:
-    path = Path(str(artifact.get("path", "")))
-    return path if path.is_absolute() else result_path.parent / path
-
-
 def _validated_source_artifact(
     result_path: Path,
     artifacts: Mapping[str, Any],
     role: str,
     record: Mapping[str, Any],
 ) -> Path:
-    value = artifacts.get(role)
-    if not isinstance(value, Mapping):
-        raise _failure(f"source result lacks required artifact role: {role}")
-    stored = Path(str(value.get("path", "")))
-    layout_record = record.get("execution_layout")
-    if isinstance(layout_record, Mapping):
-        layout = resolve_recorded_layout(layout_record, metadata_path=result_path)
-        path = resolve_internal_path(
-            stored, layout_record=layout_record, resolved_layout=layout
-        ).resolve()
-    else:
-        path = _artifact_path(result_path, value).resolve()
-    if not path.is_file():
-        raise _failure(f"source artifact is missing: {role}: {path}")
-    if (
-        value.get("sha256") != file_hash(path)
-        or value.get("size_bytes") != path.stat().st_size
-    ):
-        raise _failure(f"source artifact integrity mismatch: {role}")
-    return path
+    try:
+        path, _ = validated_artifact_file(result_path, artifacts, role, record)
+    except AttemptArtifactError as exc:
+        if exc.path is None:
+            raise _failure(f"source result lacks required artifact role: {role}") from None
+        if exc.code == ARTIFACT_MISSING:
+            raise _failure(
+                f"source artifact is missing: {role}: {exc.path.resolve()}"
+            ) from None
+        raise _failure(f"source artifact integrity mismatch: {role}") from None
+    return path.resolve()
 
 
 @dataclass(frozen=True)
@@ -142,10 +132,7 @@ class MoldenConversionPlan:
             "target": self.target.to_dict(),
             "target_path": str(self.target_path),
             "result_path": str(self.result_path),
-            "reuse": {
-                "reuse": self.reusable,
-                "reason": self.reusable_reason,
-            },
+            "reuse": ReuseDecision(self.reusable, None, self.reusable_reason).to_dict(),
         }
 
 

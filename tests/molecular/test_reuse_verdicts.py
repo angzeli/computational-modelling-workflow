@@ -411,6 +411,7 @@ class OrcaAttemptVerdicts(_Case):
             revalidate_attempt(
                 target_path=target_path, metadata_path=metadata, reason="characterization"
             )
+        self.assertIs(type(caught.exception), ValueError)
         self.assertEqual(str(caught.exception), "execution layout must be a mapping")
         atomic_write_json(metadata, original)
         revalidated = revalidate_attempt(
@@ -433,10 +434,21 @@ class OrcaAttemptVerdicts(_Case):
             geometry_hash(read_xyz(FIXTURE)),
         )
 
-    def test_opt_freq_sp_artifact_locations_ignore_migrated_layout(self) -> None:
-        _, migrated, _, _ = self._migrated_attempt()
-        with self.assertRaises(FileNotFoundError):
-            _artifact_locations(migrated, read_json(migrated))
+    def test_opt_freq_sp_artifact_locations_follow_migrated_layout(self) -> None:
+        # Behaviour change: locations were resolved beside job.json, ignoring the
+        # recorded layout, so migrated absolute paths pointed at the old directory.
+        _, migrated, old, new = self._migrated_attempt()
+        record = read_json(migrated)
+        locations = _artifact_locations(migrated, record)
+        for role, artifact in record["artifacts"].items():
+            relative = Path(artifact["path"]).relative_to(old.working_directory)
+            self.assertEqual(
+                locations[role]["path"], str(new.working_directory / relative)
+            )
+        self.assertEqual(
+            locations["final_geometry"]["geometry_sha256"],
+            geometry_hash(read_xyz(FIXTURE)),
+        )
 
 
 class MultiwfnAnalysisVerdicts(_Case):
@@ -541,9 +553,10 @@ class MultiwfnAnalysisVerdicts(_Case):
         )
 
     def test_size_mismatch(self) -> None:
+        # Behaviour change: a size mismatch was reported as ARTIFACT_MISSING.
         result_path, report = self._result()
         report.write_text("synthetic analysis report, extended\n", encoding="utf-8")
-        self.assertRejected(self._check(result_path), "ARTIFACT_MISSING", "missing report")
+        self.assertRejected(self._check(result_path), "ARTIFACT_MISMATCH", "changed report")
 
     def test_wrong_layout_attempt_and_target_identity(self) -> None:
         result_path, _ = self._result(layout=True)
