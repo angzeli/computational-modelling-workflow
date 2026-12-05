@@ -8,7 +8,6 @@ import math
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 
 ELEMENTS = frozenset(
@@ -168,9 +167,3 @@ def geometry_hash(geometry: XYZGeometry) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def geometry_from_rows(
-    rows: Iterable[tuple[str, float, float, float]], *, comment: str = ""
-) -> XYZGeometry:
-    """Build a validated geometry from ordered rows."""
-
-    return XYZGeometry(tuple(Atom(*row) for row in rows), comment)

@@ -642,13 +642,6 @@ def resolve_excited_state(
     )
 
 
-def resolve_excited_states(
-    states: Sequence[ExcitedStateRecord],
-    requests: Sequence[StateSelectionRequest],
-) -> tuple[StateSelectionResult, ...]:
-    return tuple(resolve_excited_state(states, request) for request in requests)
-
-
 def attach_selected_state_identities(
     artifact: ExcitedStateArtifact,
     selected_records: Sequence[ExcitedStateRecord | Mapping[str, object]],
@@ -1021,7 +1014,6 @@ __all__ = [
     "StateSelectionStatus",
     "TransitionFilterSummary",
     "resolve_excited_state",
-    "resolve_excited_states",
     "attach_selected_state_identities",
     "validate_excited_state_selection_contract",
 ]

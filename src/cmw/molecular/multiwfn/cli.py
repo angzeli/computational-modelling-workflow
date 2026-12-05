@@ -10,7 +10,6 @@ from cmw.core.execution_profiles import load_execution_profiles
 from cmw.core.process_health import format_status_line
 from cmw.core.provenance import atomic_write_json
 
-from .automation import Operation, menu_stream
 from .runtime import parallelism_warning, prepare_runtime, sample_health
 
 
@@ -33,14 +32,6 @@ def _prepare(args: argparse.Namespace) -> int:
     )
     atomic_write_json(args.metadata, {"schema_version": 1, "runtime": runtime.to_dict()})
     _print(runtime.to_dict())
-    return 0
-
-
-def _stream(args: argparse.Namespace) -> int:
-    parameters = json.loads(args.parameters)
-    if not isinstance(parameters, dict):
-        raise ValueError("automation parameters must be a JSON object")
-    print(menu_stream(Operation(args.operation), args.version, parameters), end="")
     return 0
 
 
@@ -78,11 +69,6 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--threads")
     prepare.add_argument("--execution-config", type=Path)
     prepare.set_defaults(handler=_prepare)
-    stream = sub.add_parser("stream")
-    stream.add_argument("--operation", choices=[item.value for item in Operation], required=True)
-    stream.add_argument("--version", required=True)
-    stream.add_argument("--parameters", required=True)
-    stream.set_defaults(handler=_stream)
     health = sub.add_parser("health")
     health.add_argument("--pid", type=int, required=True)
     health.add_argument("--state", type=Path, required=True)
