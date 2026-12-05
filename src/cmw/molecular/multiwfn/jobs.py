@@ -26,7 +26,7 @@ from cmw.structure.xyz import read_xyz
 from .adapter import RUNNER_EVENT_PREDECESSORS
 from .automation import Operation, menu_stream
 from .excited_states import Multiwfn2026IfctRenderer
-from .runtime import MENU_CONTRACT, MultiwfnRuntime, prepare_settings, render_settings, resolve_menu_contract, resolve_threads
+from .runtime import MENU_CONTRACT, MULTIWFN2026_7_15_VERSION, MultiwfnRuntime, prepare_settings, render_settings, resolve_menu_contract, resolve_threads
 
 PROFILES = {'FMO', 'ESP', 'IGMH', 'IFCT'}
 EVENTS = frozenset(RUNNER_EVENT_PREDECESSORS)
@@ -114,10 +114,10 @@ def _runtime(spec, dependencies):
 
 
 def _ifct(science, source, runtime, attempt, dependencies):
-    if runtime['version'] != '2026.7.15':
-        raise Unsupported('IFCT requires the exact Multiwfn 2026.7.15 grammar')
+    if runtime['version'] != MULTIWFN2026_7_15_VERSION:
+        raise Unsupported(f'IFCT requires the exact Multiwfn {MULTIWFN2026_7_15_VERSION} grammar')
     if science.get('spin_manifold') != 'singlet':
-        raise Unsupported('IFCT supports singlet states only; no native 2026.7.15 IFCT session evidences the triplet menu')
+        raise Unsupported(f'IFCT supports singlet states only; no native {MULTIWFN2026_7_15_VERSION} IFCT session evidences the triplet menu')
     if type(science.get('state_index')) is not int or science['state_index'] < 1:
         raise ValueError('IFCT state_index must be an exact positive integer')
     if type(science.get('atom_count')) is not int or science['atom_count'] < 1:

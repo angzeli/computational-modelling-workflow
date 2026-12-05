@@ -13,6 +13,7 @@ from cmw.core.execution_layout import ExecutionLayout
 from cmw.core.provenance import file_hash
 from cmw.molecular.multiwfn.adapter import runtime_provenance_with_alias_manifest
 from cmw.molecular.multiwfn.excited_states import (
+    MULTIWFN2026_NTO_GRAMMAR,
     DeferredFragmentAnalysisError,
     Multiwfn38HoleElectronRenderer,
     Multiwfn38NtoRenderer,
@@ -33,6 +34,7 @@ from cmw.molecular.multiwfn.excited_states import (
     parse_multiwfn2026_ifct_session,
     parse_multiwfn2026_nto_session,
     parse_multiwfn2026_nto_session_file,
+    parse_session,
 )
 from cmw.molecular.multiwfn.runtime import MENU_CONTRACT
 from cmw.molecular.orca.excited_states import parse_orca_tda_excited_states_file
@@ -600,6 +602,24 @@ class Multiwfn2026FixtureTests(MultiwfnFixtureMixin, unittest.TestCase):
                 expected_state=self.s1,
                 expected_grid_quality="medium",
             )
+
+    def test_parse_session_dispatches_grammar_for_text_and_files(self) -> None:
+        path = MULTIWFN_ROOT / "multiwfn_2026_7_15_s1_nto.session.log"
+        request = {"grammar_id": MULTIWFN2026_NTO_GRAMMAR, "expected_state": self.s1}
+        from_file = parse_session(path, **request)
+        self.assertEqual(
+            from_file.source_provenance["session_log_sha256"], file_hash(path)
+        )
+        self.assertEqual(
+            parse_session(
+                path.read_text(), source_provenance=from_file.source_provenance, **request
+            ),
+            from_file,
+        )
+        with self.assertRaises(TypeError):
+            parse_session(path, source_provenance={}, **request)
+        with self.assertRaises(UnsupportedMultiwfnFormatError):
+            parse_session(path, grammar_id="unknown", expected_state=self.s1)
 
 
 class Multiwfn2026RendererTests(MultiwfnFixtureMixin, unittest.TestCase):
