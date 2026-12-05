@@ -22,6 +22,7 @@ from cmw.core.execution_layout_migration import (
     resume_migration,
     rollback_migration,
 )
+from cmw.core.locks import acquire_lock, release_lock
 from cmw.core.mutable_metadata import MutableBackupPolicy, MutableBackupStrategy
 from cmw.core.provenance import file_hash
 
@@ -230,6 +231,47 @@ class ExecutionLayoutMigrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "ROLLED_BACK")
         self.assertTrue(self.target.is_dir())
         self.assertTrue((self.leaf / "calculation").is_dir())
+
+    def test_campaign_lock_excludes_concurrent_mutation(self) -> None:
+        plan = build_migration_plan(self.campaign)
+        transaction_id = plan.plan_sha256[:20]
+
+        def fail_before_metadata(state: MigrationState, target_id: str | None) -> None:
+            if state is MigrationState.METADATA_UPDATING:
+                raise RuntimeError("metadata crash")
+
+        with self.assertRaises(LayoutMigrationError):
+            apply_migration_plan(
+                plan,
+                confirm_plan=plan.plan_sha256,
+                evidence_directory=self.evidence,
+                _fault_hook=fail_before_metadata,
+            )
+        lock = self.campaign / ".cmw" / "cleanup.lock"
+        self.assertFalse(lock.exists())
+        owner = acquire_lock(lock, job_id="cleanup-attempts", owner_pid=os.getpid())
+        try:
+            for operation in (
+                lambda: apply_migration_plan(
+                    plan, confirm_plan=plan.plan_sha256, evidence_directory=self.evidence
+                ),
+                lambda: resume_migration(
+                    self.campaign, transaction_id=transaction_id, evidence_directory=self.evidence
+                ),
+                lambda: rollback_migration(
+                    self.campaign, transaction_id=transaction_id, evidence_directory=self.evidence
+                ),
+            ):
+                with self.assertRaises(LayoutMigrationError) as caught:
+                    operation()
+                self.assertEqual(caught.exception.code, "ACTIVE_CAMPAIGN")
+        finally:
+            release_lock(lock, token=owner.token)
+        result = rollback_migration(
+            self.campaign, transaction_id=transaction_id, evidence_directory=self.evidence
+        )
+        self.assertEqual(result["status"], "ROLLED_BACK")
+        self.assertFalse(lock.exists())
         self.assertEqual(
             json.loads(self.current.read_text())["attempt_path"],
             str(self.target / "attempts" / "attempt_001"),

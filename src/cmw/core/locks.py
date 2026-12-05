@@ -150,6 +150,14 @@ def _acquire_locked(path: Path, *, job_id: str, owner_pid: int | None, replace_s
     return owner
 
 
+def campaign_mutation_lock_path(campaign_root: Path | str) -> Path:
+    """Lock shared by every operation that renames or deletes campaign attempts."""
+
+    # Cleanup introduced this filename; layout migration reuses it so the two
+    # mutations exclude each other in campaigns that already hold the lock.
+    return Path(campaign_root) / ".cmw" / "cleanup.lock"
+
+
 def release_lock(path: Path, *, token: str) -> bool:
     """Release only when the caller proves ownership with the lock token."""
 

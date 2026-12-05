@@ -70,7 +70,9 @@ The plan is recomputed before mutation; changed state fails with
 `STAGING`, `MOVING`, `METADATA_UPDATING`, `VALIDATING`, and `COMMITTED`.
 Interrupted transactions enter `RESUME_PENDING` and can be continued with
 `--resume --transaction ID` or reversed with `--rollback --transaction ID`.
-Scientific payload is moved with same-filesystem atomic rename. Cross-filesystem
+Apply, resume, and rollback hold the campaign lock `.cmw/cleanup.lock`, the
+same lock attempt cleanup takes, and fail with `ACTIVE_CAMPAIGN` while another
+cleanup or migration holds it. Scientific payload is moved with same-filesystem atomic rename. Cross-filesystem
 migration fails closed. Mutable-record recovery uses an explicit strategy; a
 JSON filename or a location under `results/` does not by itself make a document
 control-plane metadata:

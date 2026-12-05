@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from .execution_layout import ATTEMPT_PATTERN, ExecutionLayout, resolve_recorded_layout
-from .locks import LockState, acquire_lock, inspect_lock, release_lock
+from .locks import LockState, acquire_lock, campaign_mutation_lock_path, inspect_lock, release_lock
 from .provenance import atomic_write_json, canonical_json_bytes, file_hash, read_json, stable_hash
 
 
@@ -1554,7 +1554,7 @@ def apply_cleanup_plan(
     """Apply a fresh plan as an exclusive, recoverable campaign transaction."""
 
     root = resolve_campaign(plan.campaign_root)
-    lock_path = root / ".cmw" / "cleanup.lock"
+    lock_path = campaign_mutation_lock_path(root)
     inspection = inspect_lock(lock_path)
     try:
         owner = acquire_lock(
