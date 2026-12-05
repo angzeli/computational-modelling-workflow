@@ -249,6 +249,35 @@ class EligibilityTests(unittest.TestCase):
                 plan = fixture.plan()
             self.assertEqual(cleanup_exit_code(plan), CleanupExitCode.ACTIVE_CAMPAIGN)
 
+    def test_08_recorded_identity_decides_attempt_process_state(self) -> None:
+        from cmw.core import process_identity
+
+        current = process_identity.capture()
+        reused = {**current, "start_token": current["start_token"] + 1}
+        unverifiable = process_identity.IdentityObservation(
+            process_identity.IdentityStatus.UNVERIFIABLE, "start_token", 2, None, {})
+        cases = (
+            ("identity", current, None, "ACTIVE"),
+            ("pid reuse", reused, None, "STALE"),
+            ("unverifiable", current, unverifiable, "UNCERTAIN"),
+            ("pid only", {"pid": os.getpid()}, None, "ACTIVE"),
+        )
+        for name, process, observation, state in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
+                fixture = SyntheticCampaign(Path(temporary))
+                old = read_json(fixture.old / "job.json")
+                old["process"] = process
+                atomic_write_json(fixture.old / "job.json", old)
+                with patch.object(process_identity, "observe", wraps=process_identity.observe,
+                                  **({"return_value": observation} if observation else {})) as observe:
+                    plan = fixture.plan()
+                states = [item["state"] for item in plan.process_lock_evidence
+                          if item["kind"] == "attempt_process" and item["pid"] == os.getpid()]
+                self.assertEqual(states, [state])
+                self.assertEqual(observe.called, name != "pid only")
+                self.assertEqual(cleanup_exit_code(plan) == CleanupExitCode.ACTIVE_CAMPAIGN,
+                                 state != "STALE")
+
     def test_09_finalization_failed_recoverable_attempt_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             fixture = SyntheticCampaign(Path(temporary))
@@ -704,7 +733,11 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = SyntheticCampaign(Path(temporary))
             lock = fixture.root / ".cmw" / "cleanup.lock"
-            acquire_lock(lock, job_id="stale", owner_pid=999_999_999)
+            owner = acquire_lock(lock, job_id="stale")
+            stale = json.loads(lock.read_text(encoding="utf-8"))
+            # The recorded PID now belongs to another process (PID reuse).
+            stale["identity"]["start_token"] = owner.identity["start_token"] + 1
+            lock.write_text(json.dumps(stale), encoding="utf-8")
             result = apply_cleanup_plan(fixture.plan(), open_writer_probe=_no_writer)
             self.assertEqual(result.status, "COMMITTED")
             self.assertFalse(lock.exists())

@@ -19,7 +19,7 @@ from tests.jobs.ownership_fault_sweep import MODULES, READ_NAMES
 # exclude it. A new function with a read needs an explicit classification.
 FAMILIES = {
     'cmw.jobs.ownership': {
-        'worker': ('identity', '_legacy_identity', 'identity_for', 'observe_owner',
+        'worker': ('identity', '_legacy_identity', 'identity_for', 'observe_owner', '_session_read',
                    'lock_held', 'group_members', '_snapshot_owned_session',
                    'signal_session', 'observe_group'),
         'contract': ('owner_alive', 'observed_group_members'),

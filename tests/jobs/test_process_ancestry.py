@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import psutil
 
-from cmw.jobs import process_identity as native
+from cmw.core import process_identity as native
 
 
 class ProcessAncestryTests(unittest.TestCase):

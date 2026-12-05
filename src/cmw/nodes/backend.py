@@ -114,7 +114,7 @@ class LocalBackend:
         self._custom_identity_checker = identity_checker is not None
         self.clock = clock
         self.session_id = uuid4().hex
-        from cmw.jobs.process_identity import boot_session_id
+        from cmw.core.process_identity import boot_session_id
         self._boot_provider = boot_provider or boot_session_id
         self.clock_id = None
         self.sequence = 0

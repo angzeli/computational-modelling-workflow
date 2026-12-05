@@ -71,6 +71,9 @@ The campaign as a whole is read-only while cleanup plans are applied. Active
 or uncertain campaign, target, attempt, watcher, or orchestrator ownership
 blocks all candidates. Local dead locks are diagnostic evidence and do not
 become proof of activity. Recorded live or unverifiable PIDs block cleanup.
+Where an attempt or watcher records a kernel process identity beside its PID,
+that identity decides instead: a reused PID or a new boot proves the process
+gone, while an identity that cannot be verified still blocks.
 On systems with `lsof`, each otherwise eligible candidate is checked for a
 writable open descriptor. If that optional probe is unavailable, the fact is
 reported; the canonical lock and PID gates remain authoritative.

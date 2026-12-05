@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import psutil
 
 from cmw.core.process_health import (
     FileMetric,
@@ -18,7 +26,6 @@ from cmw.core.process_health import (
     format_diagnostic,
     format_status_line,
     monitor_once,
-    parse_cpu_time,
     process_cpu_delta,
     process_tree_records,
     sample_files,
@@ -106,12 +113,65 @@ class ProcessHealthTests(unittest.TestCase):
         self.assertEqual(metric.size_bytes, 0)
 
     def test_unavailable_sampling_is_unknown(self) -> None:
-        def denied(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess(args=args[0], returncode=1, stdout="", stderr="denied")
-
-        snapshot = sample_process_tree(10, timestamp=100.0, runner=denied)
+        with patch.object(psutil, "Process", side_effect=psutil.AccessDenied(10)):
+            snapshot = sample_process_tree(10, timestamp=100.0)
         self.assertFalse(snapshot.sampling_available)
+        self.assertTrue(snapshot.error)
         self.assertEqual(assess_health(snapshot, None).state, HealthState.UNKNOWN)
+
+    def test_absent_root_is_sampled_but_not_alive(self) -> None:
+        with patch.object(psutil, "Process", side_effect=psutil.NoSuchProcess(10)):
+            snapshot = sample_process_tree(10, timestamp=100.0)
+        self.assertEqual((snapshot.alive, snapshot.sampling_available, snapshot.processes),
+                         (False, True, ()))
+
+    def test_psutil_tree_fills_the_same_record_fields(self) -> None:
+        def process(pid: int, ppid: int, *, user: float, system: float, rss: int,
+                    started: float, cmdline: list[str], status: str = psutil.STATUS_SLEEPING) -> MagicMock:
+            value = MagicMock(pid=pid)
+            value.oneshot.return_value = nullcontext()
+            value.status.return_value = status
+            value.ppid.return_value = ppid
+            value.cpu_times.return_value = SimpleNamespace(user=user, system=system)
+            value.memory_info.return_value = SimpleNamespace(rss=rss)
+            value.create_time.return_value = started
+            value.cmdline.return_value = cmdline
+            value.name.return_value = "named"
+            return value
+
+        root = process(10, 1, user=3.0, system=1.0, rss=2048, started=990.0, cmdline=["run", "-x"])
+        child = process(11, 10, user=1.5, system=0.5, rss=1024, started=995.0, cmdline=[])
+        denied = process(12, 11, user=0.0, system=0.0, rss=0, started=999.0, cmdline=["sub"])
+        denied.cpu_times.side_effect = psutil.AccessDenied(12)
+        zombie = process(13, 10, user=9.0, system=9.0, rss=0, started=999.0, cmdline=["z"],
+                         status=psutil.STATUS_ZOMBIE)
+        exited = process(14, 10, user=0.0, system=0.0, rss=0, started=999.0, cmdline=["x"])
+        exited.ppid.side_effect = psutil.NoSuchProcess(14)
+        root.children.return_value = [child, denied, zombie, exited]
+        with patch.object(psutil, "Process", return_value=root), \
+             patch("cmw.core.process_health.time.time", return_value=1000.0):
+            snapshot = sample_process_tree(10, timestamp=100.0)
+        self.assertEqual(snapshot, ProcessTreeSnapshot(10, 100.0, True, True, (
+            ProcessRecord(10, 1, 40.0, 2048, 4.0, "run -x"),
+            ProcessRecord(11, 10, 40.0, 1024, 2.0, "named"),
+            ProcessRecord(12, 11, None, 0, None, "sub"),
+        )))
+        root.children.assert_called_once_with(recursive=True)
+
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "live psutil")
+    def test_live_sample_follows_this_process_and_its_child(self) -> None:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            snapshot = sample_process_tree(os.getpid(), timestamp=time.time())
+        finally:
+            child.kill()
+            child.wait()
+        self.assertTrue(snapshot.alive and snapshot.sampling_available)
+        records = {record.pid: record for record in snapshot.processes}
+        self.assertEqual(snapshot.processes[0].pid, os.getpid())
+        self.assertEqual(records[child.pid].ppid, os.getpid())
+        self.assertGreater(records[os.getpid()].rss_bytes or 0, 0)
+        self.assertIsNotNone(snapshot.cumulative_cpu_seconds)
 
     def test_missing_root_is_unknown_not_completion(self) -> None:
         current = snapshot_from_records(10, (), timestamp=130.0)
@@ -174,12 +234,6 @@ class ProcessHealthTests(unittest.TestCase):
         diagnostic = format_diagnostic(report)
         self.assertIn("Health: ACTIVE", diagnostic)
         self.assertIn("operational evidence only", diagnostic)
-
-    def test_cpu_time_parser_supports_common_posix_forms(self) -> None:
-        self.assertEqual(parse_cpu_time("12:34.5"), 754.5)
-        self.assertEqual(parse_cpu_time("02:03:04"), 7384.0)
-        self.assertEqual(parse_cpu_time("1-02:03:04"), 93784.0)
-        self.assertIsNone(parse_cpu_time("?"))
 
     def test_monitor_never_calls_process_termination(self) -> None:
         source = Path(__import__("cmw.core.process_health", fromlist=["x"]).__file__).read_text(

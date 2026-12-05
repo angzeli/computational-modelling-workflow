@@ -150,7 +150,7 @@ def environment():
 def fixture_collect(store, state, deadline):
     from cmw.jobs import activity
     from cmw.jobs.ownership import identity
-    from cmw.jobs.process_identity import ConfirmedProcessAbsence
+    from cmw.core.process_identity import ConfirmedProcessAbsence
     import psutil
 
     fixtures = store.root / 'fixture-processes.json'
