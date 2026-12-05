@@ -186,9 +186,10 @@ while not (root/'release').exists() and time.monotonic()<deadline:
                 'if [[ ${CMW_TEST_QUERY_FAILURE:-0} == 1 && -f $CMW_TEST_ROOT/ready.json ]]; then return 1; fi; '
                 'if [[ $1 == "${CMW_TEST_INTERRUPT_QUERY:-}" && -f $CMW_TEST_ROOT/ready.json && ! -f $CMW_TEST_ROOT/query-entered ]]; then '
                 ': > "$CMW_TEST_ROOT/query-entered"; '
+                # Pause through `wait`: Bash 3.2 can drop INT while reaping a foreground sleep.
                 'for query_probe in {1..250}; do '
                 '[[ ! -f $CMW_TEST_ROOT/query-release && ! -f $CMW_TEST_ROOT/release ]] || break; '
-                'sleep 0.02; done; [[ -f $CMW_TEST_ROOT/query-release ]] || return 75; fi; '
+                'sleep 0.02 & wait $! || :; done; [[ -f $CMW_TEST_ROOT/query-release ]] || return 75; fi; '
                 'builtin jobs "$@"; }; fi; '
                 # Deliver TERM after $! is captured but before the first wait/poll.
                 'if [[ ${CMW_TEST_EARLY_INTERRUPT:-0} == 1 ]]; then set -T; '
