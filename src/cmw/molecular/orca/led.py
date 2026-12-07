@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
-from cmw.molecular.stacking.ground_state import HARTREE_TO_KJ_MOL
+from cmw.molecular.parsing import NUMBER, NumberFieldError, parse_number, single_number
+from cmw.molecular.units import HARTREE_TO_KJ_MOL
 
 from .status import parse_orca_output
 
@@ -22,7 +23,6 @@ ORCA_LED_FRAGMENT_REFERENCE_GRAMMAR = (
 )
 DEFAULT_LED_RECONSTRUCTION_TOLERANCE_HARTREE = 1.0e-6
 
-NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
 LED_HEADER_RE = re.compile(
     r"^\s*LOCAL ENERGY DECOMPOSITION FOR DLPNO-CC METHODS\s*$", re.M
 )
@@ -67,37 +67,23 @@ def _finite(value: object, *, name: str) -> float:
 
 
 def _number(value: str, *, name: str) -> float:
-    return _finite(value.replace("D", "E").replace("d", "e"), name=name)
+    return _finite(parse_number(value), name=name)
 
 
 def _single_number(
     pattern: str | re.Pattern[str], text: str, *, name: str
 ) -> float:
-    compiled = (
-        pattern
-        if isinstance(pattern, re.Pattern)
-        else re.compile(pattern, re.M | re.S)
-    )
-    matches = compiled.findall(text)
-    if len(matches) != 1:
-        qualifier = "missing" if not matches else "ambiguous"
-        raise OrcaLEDParseError(f"{name} is {qualifier}")
-    value = matches[0]
-    if isinstance(value, tuple):
-        if len(value) != 1:
-            raise OrcaLEDParseError(f"{name} parser returned an invalid row")
-        value = value[0]
-    return _number(str(value), name=name)
+    try:
+        return single_number(pattern, text, name=name, flags=re.M | re.S)
+    except NumberFieldError as exc:
+        raise OrcaLEDParseError(str(exc)) from exc
 
 
 def _unique_number(pattern: str, text: str, *, name: str) -> float:
-    matches = re.findall(pattern, text, re.M)
-    if not matches:
-        raise OrcaLEDParseError(f"{name} is missing")
-    values = tuple(_number(item, name=name) for item in matches)
-    if len(set(values)) != 1:
-        raise OrcaLEDParseError(f"{name} is ambiguous")
-    return values[0]
+    try:
+        return single_number(pattern, text, name=name, repeats="identical")
+    except NumberFieldError as exc:
+        raise OrcaLEDParseError(str(exc)) from exc
 
 
 def _source_identity(

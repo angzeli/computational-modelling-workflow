@@ -13,8 +13,9 @@ import re
 from cmw.molecular.orca.status import (
     NUMBER, VERSION_RE, SCF_CONVERGED_RE, SCF_FAILURE_RE, FINAL_ENERGY_RE,
     RUNTIME_RE, FATAL_PATTERNS, INPUT_ECHO_HEADER_RE, INPUT_ECHO_LINE_RE,
-    INPUT_ECHO_END_RE, _number, _keyword_payload,
+    INPUT_ECHO_END_RE, _keyword_payload,
 )
+from cmw.molecular.parsing import parse_number
 from .models import (
     CardCell, CardGroup, Criterion, HistoryColumn, HistoryEntry, IterationLevel, Metric, MetricSeries,
     ProgressEvent, ProgressSnapshot, Timing, comparable,
@@ -54,7 +55,7 @@ def _precision(token):
 
 
 def _finite(token):
-    value = _number(token)
+    value = parse_number(token)
     if not math.isfinite(value):
         raise ValueError('nonfinite number')
     return value

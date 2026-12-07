@@ -7,8 +7,9 @@ import math
 import re
 from typing import Mapping, Sequence
 
+from cmw.molecular.parsing import NUMBER, parse_number
 
-NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
+
 ORBITAL_ROW = re.compile(
     rf"^\s*(\d+)\s+({NUMBER})\s+({NUMBER})\s+({NUMBER})\s*$"
 )
@@ -33,7 +34,7 @@ FRAGMENT_MO_ROW = re.compile(
 
 
 def _number(value: str) -> float:
-    parsed = float(value.replace("D", "E").replace("d", "e"))
+    parsed = parse_number(value)
     if not math.isfinite(parsed):
         raise ValueError("ORCA property output contains a non-finite number")
     return parsed

@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from cmw.core.provenance import atomic_write_json, file_hash, read_json, stable_hash
 from cmw.molecular.orca.excited_states import parse_orca_tda_excited_states_file
-from cmw.molecular.stacking.hole_electron import FragmentDefinition
+from cmw.molecular.fragments import FragmentDefinition
 from cmw.molecular.workflows.source import validate_source_result, _validated_artifact
 from cmw.molecular.workflows.multiwfn_analysis import AnalysisOperation, plan_analysis, prepare_analysis, write_menu
 from cmw.structure.xyz import read_xyz

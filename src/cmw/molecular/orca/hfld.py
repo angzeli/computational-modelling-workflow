@@ -11,6 +11,8 @@ import math
 import re
 from typing import Sequence
 
+from cmw.molecular.parsing import NumberFieldError, single_number
+
 CONTRACT = "native_hfld_led_rhf_own_basis_v1"
 REFERENCE_SEMANTICS = "RHF_OWN_BASIS_AT_COMPLEX_GEOMETRY"
 NUMBER = r"([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)"
@@ -21,13 +23,12 @@ class HFLDError(ValueError):
 
 
 def _one(pattern: str, text: str) -> float:
-    matches = re.findall(pattern, text, re.M)
-    if len(matches) != 1:
-        raise HFLDError(f"expected one native field: {pattern}; found {len(matches)}")
-    value = float(matches[0].replace("D", "E").replace("d", "e"))
-    if not math.isfinite(value):
-        raise HFLDError("nonfinite native energy")
-    return value
+    try:
+        return single_number(pattern, text, name=pattern)
+    except NumberFieldError as exc:
+        if exc.reason == "not finite":
+            raise HFLDError("nonfinite native energy") from exc
+        raise HFLDError(f"expected one native field: {pattern}; found {exc.count}") from exc
 
 
 @dataclass(frozen=True)

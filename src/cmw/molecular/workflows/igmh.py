@@ -15,6 +15,7 @@ from cmw.core.artifacts import (
     validate_artifact_compatibility,
 )
 from cmw.core.provenance import read_json, stable_hash
+from cmw.molecular.fragments import BinaryPartitionError, validate_binary_partition
 from cmw.molecular.multiwfn.adapter import MultiwfnOutputSpec, validate_output_specs
 
 
@@ -49,7 +50,7 @@ def default_igmh_outputs() -> tuple[MultiwfnOutputSpec, ...]:
 
 
 @dataclass(frozen=True)
-class FragmentDefinition:
+class IgmhFragmentPair:
     fragment_a: tuple[int, ...]
     fragment_b: tuple[int, ...]
     indexing: str = "one_based"
@@ -203,7 +204,7 @@ def _outputs(value: object) -> tuple[MultiwfnOutputSpec, ...]:
     return tuple(items)
 
 
-def load_fragments(path: Path, atom_count: int) -> FragmentDefinition:
+def load_fragments(path: Path, atom_count: int) -> IgmhFragmentPair:
     record = read_json(path)
     if record.get("schema_version") != 1:
         raise ValueError("unsupported fragment schema")
@@ -234,17 +235,17 @@ def load_fragments(path: Path, atom_count: int) -> FragmentDefinition:
         if invalid:
             raise ValueError(f"fragment {name} has invalid atom index: {invalid[0]}")
         parsed[name] = tuple(sorted(values))
-    overlap = set(parsed["A"]) & set(parsed["B"])
-    if overlap:
-        raise ValueError(f"fragment definitions overlap at atom index {min(overlap)}")
-    expected = set(range(1, atom_count + 1))
-    supplied = set(parsed["A"]) | set(parsed["B"])
-    if supplied != expected:
-        missing = sorted(expected - supplied)
+    try:
+        validate_binary_partition((parsed["A"], parsed["B"]), atom_count, index_base=1)
+    except BinaryPartitionError as exc:
+        if exc.reason == "overlap":
+            raise ValueError(
+                f"fragment definitions overlap at atom index {exc.overlap[0]}"
+            ) from exc
         raise ValueError(
-            f"fragment definitions are an incomplete partition; missing {missing}"
-        )
-    return FragmentDefinition(parsed["A"], parsed["B"])
+            f"fragment definitions are an incomplete partition; missing {list(exc.missing)}"
+        ) from exc
+    return IgmhFragmentPair(parsed["A"], parsed["B"])
 
 
 def load_igmh_configuration(path: Path) -> IgmhConfiguration:
@@ -271,9 +272,9 @@ def load_igmh_configuration(path: Path) -> IgmhConfiguration:
 
 
 __all__ = [
-    "FragmentDefinition",
     "IgmhConfiguration",
     "IgmhExecutionContractError",
+    "IgmhFragmentPair",
     "REQUIRED_INTERFRAGMENT_ROLES",
     "default_igmh_outputs",
     "load_fragments",

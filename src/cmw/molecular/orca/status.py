@@ -9,8 +9,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from cmw.molecular.parsing import NUMBER, parse_number
 
-NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
+
 FINAL_ENERGY_RE = re.compile(rf"^\s*FINAL SINGLE POINT ENERGY\s+({NUMBER})\s*$", re.M)
 SCF_CONVERGED_RE = re.compile(r"SCF\s+CONVERGED\s+AFTER\s+(\d+)\s+CYCLES?", re.I)
 SCF_FAILURE_RE = re.compile(
@@ -167,10 +168,6 @@ class ScientificResult:
         return self.status is ScientificStatus.VALID
 
 
-def _number(value: str) -> float:
-    return float(value.replace("D", "E").replace("d", "e"))
-
-
 def _keyword_payload(line: str) -> str | None:
     match = INPUT_KEYWORD_LINE_RE.match(line)
     if match is None:
@@ -231,8 +228,8 @@ def parse_orca_output(text: str, *, stderr_text: str = "") -> OrcaEvidence:
     """Extract factual evidence from possibly partial or redacted ORCA text."""
 
     combined = "\n".join(part for part in (text, stderr_text) if part)
-    energies = tuple(_number(token) for token in FINAL_ENERGY_RE.findall(text))
-    frequencies = tuple(_number(token) for token in FREQUENCY_RE.findall(text))
+    energies = tuple(parse_number(token) for token in FINAL_ENERGY_RE.findall(text))
+    frequencies = tuple(parse_number(token) for token in FREQUENCY_RE.findall(text))
     if not all(math.isfinite(value) for value in (*energies, *frequencies)):
         raise ValueError("ORCA output contains non-finite numeric evidence")
     scf_cycles = tuple(int(value) for value in SCF_CONVERGED_RE.findall(text))
@@ -241,7 +238,7 @@ def parse_orca_output(text: str, *, stderr_text: str = "") -> OrcaEvidence:
     if runtime_matches:
         days, hours, minutes, seconds = runtime_matches[-1].groups()
         runtime_seconds = (
-            int(days) * 86_400 + int(hours) * 3_600 + int(minutes) * 60 + _number(seconds)
+            int(days) * 86_400 + int(hours) * 3_600 + int(minutes) * 60 + parse_number(seconds)
         )
     fatal = tuple(
         line.strip()
@@ -293,7 +290,7 @@ def parse_orca_output(text: str, *, stderr_text: str = "") -> OrcaEvidence:
         multiplicity=int(multiplicity[-1]) if multiplicity else None,
         orca_version=version.group(1) if version else None,
         runtime_seconds=runtime_seconds,
-        memory_available_mb=_number(memory[-1]) if memory else None,
+        memory_available_mb=parse_number(memory[-1]) if memory else None,
         warnings=warning_lines,
         fatal_evidence=fatal,
         input_keyword_tokens=keyword_tokens,

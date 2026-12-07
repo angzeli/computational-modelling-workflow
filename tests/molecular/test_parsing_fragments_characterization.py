@@ -546,10 +546,12 @@ EXPECTED: dict[str, str] = {
         'MultiwfnExcitedStateError: FAILED_MULTIWFN_EXCITED_STATE: IFCT fragments must cover the source structure exactly: invalid=[5]',
     'ifct_contract/first_invalid_second_unlabelled':
         'MultiwfnExcitedStateError: FAILED_MULTIWFN_EXCITED_STATE: fragment definitions require unique zero-based atom indices',
+    # Intended change: an invalid second fragment is now reported before its
+    # overlap with the first (both were, and are, rejected).
     'ifct_contract/second_overlaps_and_negative':
-        'MultiwfnExcitedStateError: FAILED_MULTIWFN_EXCITED_STATE: IFCT fragment atom mappings overlap',
+        'MultiwfnExcitedStateError: FAILED_MULTIWFN_EXCITED_STATE: fragment definitions require unique zero-based atom indices',
     'ifct_contract/second_overlaps_and_bool':
-        'MultiwfnExcitedStateError: FAILED_MULTIWFN_EXCITED_STATE: IFCT fragment atom mappings overlap',
+        'MultiwfnExcitedStateError: FAILED_MULTIWFN_EXCITED_STATE: fragment definitions require unique zero-based atom indices',
     'igmh_fragments/valid': '3924130965758498c9bbf3418bce869177c51997a1b51fc1cd9ba23022805303',
     'igmh_fragments/duplicate': 'ValueError: fragment A contains duplicate atom indices',
     'igmh_fragments/out_of_range': 'ValueError: fragment B has invalid atom index: 7',
@@ -560,14 +562,16 @@ EXPECTED: dict[str, str] = {
     'igmh_fragments/unsorted': '3924130965758498c9bbf3418bce869177c51997a1b51fc1cd9ba23022805303',
     'fragment_definition/valid':
         '279f166ffb091267177d000e4ef6c2e2201a31eb3bd87c192b5c580981befdf4',
+    # Intended change: the shared class raises FragmentContractError (a
+    # ValueError) instead of HoleElectronContractError; messages are unchanged.
     'fragment_definition/blank_label':
-        'HoleElectronContractError: fragment identifier is required',
+        'FragmentContractError: fragment identifier is required',
     'fragment_definition/negative':
-        'HoleElectronContractError: fragment definitions require unique zero-based atom indices',
+        'FragmentContractError: fragment definitions require unique zero-based atom indices',
     'fragment_definition/repeated':
-        'HoleElectronContractError: fragment definitions require unique zero-based atom indices',
+        'FragmentContractError: fragment definitions require unique zero-based atom indices',
     'fragment_definition/empty':
-        'HoleElectronContractError: fragment definitions require unique zero-based atom indices',
+        'FragmentContractError: fragment definitions require unique zero-based atom indices',
 }
 
 

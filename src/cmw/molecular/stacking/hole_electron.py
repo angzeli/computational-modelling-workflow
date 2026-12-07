@@ -18,6 +18,7 @@ from cmw.core.artifacts import (
     validate_artifact_compatibility,
 )
 from cmw.core.provenance import stable_hash
+from cmw.molecular.fragments import FragmentDefinition
 from cmw.molecular.multiwfn.adapter import (
     MultiwfnCommandSpec,
     MultiwfnOutputSpec,
@@ -38,32 +39,6 @@ class DeferredStateSelectionError(HoleElectronContractError):
     """Raised when state-resolved analysis is requested before state selection."""
 
     code = "DEFERRED_STATE_SELECTION"
-
-
-@dataclass(frozen=True)
-class FragmentDefinition:
-    """One generic zero-based atom partition used by an analysis."""
-
-    fragment_id: str
-    atom_indices: tuple[int, ...]
-
-    def __post_init__(self) -> None:
-        fragment_id = str(self.fragment_id).strip()
-        indices = tuple(int(item) for item in self.atom_indices)
-        if not fragment_id:
-            raise HoleElectronContractError("fragment identifier is required")
-        if not indices or min(indices) < 0 or len(set(indices)) != len(indices):
-            raise HoleElectronContractError(
-                "fragment definitions require unique zero-based atom indices"
-            )
-        object.__setattr__(self, "fragment_id", fragment_id)
-        object.__setattr__(self, "atom_indices", indices)
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "fragment_id": self.fragment_id,
-            "atom_indices": list(self.atom_indices),
-        }
 
 
 def _population(values: Mapping[str, float], *, name: str) -> dict[str, float]:
