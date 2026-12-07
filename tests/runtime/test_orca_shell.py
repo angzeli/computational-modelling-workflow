@@ -453,12 +453,15 @@ class OrcaShellTests(unittest.TestCase):
             self.assertEqual(
                 Path(invocation_record["working_directory"]), attempt.resolve()
             )
+            # The recorded prefixes go ahead of the runner's own values.
             self.assertEqual(
-                invocation_record["path"].split(os.pathsep)[0], str(runtime_bin)
+                invocation_record["path"], f"{runtime_bin}{os.pathsep}{os.environ['PATH']}"
             )
+            inherited_library = os.environ.get("LD_LIBRARY_PATH")
             self.assertEqual(
-                invocation_record["library_path"].split(os.pathsep)[0],
-                str(runtime_lib),
+                invocation_record["library_path"],
+                f"{runtime_lib}{os.pathsep}{inherited_library}"
+                if inherited_library else str(runtime_lib),
             )
             self.assertEqual(invocation_record["pmix_gds"], "hash")
             error_text = (attempt / "stage.err").read_text(encoding="utf-8")

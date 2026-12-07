@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from cmw.core.job import JobTarget
+from cmw.core.locks import acquire_lock, release_lock
 from cmw.core.provenance import ArtifactRecord, file_hash
 from cmw.structure.xyz import geometry_hash, read_xyz
 from tests.python_fixture import python_source, write_python_script
@@ -190,6 +191,18 @@ class FmoWorkflowTests(MultiwfnCubeHarness):
         self.assertEqual([event["before"] for event in events], [False, True, True, True])
         self.assertEqual([event["after"] for event in events], [True, True, True, False])
         self.assertEqual(events[-1]["caller_pid"], events[-1]["owner_pid"])
+
+    def test_held_stage_lock_refuses_with_status_73_before_launch(self) -> None:
+        plan = json.loads(self.run_workflow(FMO, extra=("--plan",)).stdout)
+        lock = Path(plan["target_path"] + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        held = acquire_lock(lock, job_id="held", owner_pid=os.getpid())
+        try:
+            result = self.run_workflow(FMO, check=False)
+        finally:
+            self.assertTrue(release_lock(lock, token=held.token))
+        self.assertEqual(result.returncode, 73, result.stderr)
+        self.assertFalse(self.log.exists())
 
     def test_validated_source_produces_homo_lumo_and_reuses(self) -> None:
         first = self.run_workflow(FMO)
