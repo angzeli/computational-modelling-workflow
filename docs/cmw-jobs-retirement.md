@@ -65,7 +65,7 @@ precondition. None is an endpoint protocol code.
 
 These are the PR #18 rules in [`observe_owner`](../src/cmw/jobs/ownership.py).
 A v1 wall-clock boot timestamp can change without a reboot, as the
-[J4.1 incident](incidents/2026-11-j4.1-clock-step.md) demonstrated. A timestamp
+[J4.1 incident](records/2026-11-j4.1-clock-step.md) demonstrated. A timestamp
 ordering, elapsed time, empty process listing or new owner at the same PID
 cannot distinguish that case from a reboot. Retrying may resolve a transient
 read error; it cannot turn a persistent legacy mismatch into GONE. Preserve the

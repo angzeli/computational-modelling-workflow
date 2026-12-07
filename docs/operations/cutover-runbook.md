@@ -29,7 +29,7 @@ step. Do not continue into later mutation steps after a failed prerequisite.
 
 **Precondition:** read D01–D03, D30–D34 in the
 [multi-host specification](../architecture/multi-host-nodes.md), the
-[J4.1 incident](../incidents/2026-11-j4.1-clock-step.md), and the
+[J4.1 incident](../records/2026-11-j4.1-clock-step.md), and the
 [shared unavailable-evidence rule](../periodic/vasp-result-evidence.md#unavailable-evidence).
 
 **Command/evidence:** inspect the explicitly selected original queue with its

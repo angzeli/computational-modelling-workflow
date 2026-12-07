@@ -74,7 +74,7 @@ protections at `fdeb853`.
 
 The replacement must use the candidate's tri-state ownership hold for
 unverifiable sends and preserve durable receipt publication. The
-[ownership incident](../incidents/2026-11-j4.1-clock-step.md) links these cutover
+[ownership incident](../records/2026-11-j4.1-clock-step.md) links these cutover
 findings to the original deployed revision. The deployed tag
 `deployed/31616be-j4-1` preserves its exact history.
 

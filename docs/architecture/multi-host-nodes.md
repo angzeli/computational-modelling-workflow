@@ -84,7 +84,7 @@ updates.
 | D31 | The canonical VASP port runner is commit `4fd6fa7e4df1032a97703ce18fc6c033273d46ed`, retaining the issue #19 ownership repair from R (`3c43819`) unchanged. The synthetic-qualified pairing is CMW `8d4cfc3f71ee51696f4783c579b256f05d2e16a0` with this runner; port PR #6 changes only its CMW CI pin. Production use still requires node qualification. Runners are deployed only from clean commits as immutable snapshots under `~/.local/share`, each with a source-commit record and a SHA-256 manifest of its binaries; profiles pin them. Registered endpoint executables use an `-I -B` wrapper. Freeze runtime snapshots after build/interface preflights, before enrollment and runtime qualification. The future D18 change is based on this canonical runner and deployed as a new snapshot. P1 owns the cutover; P3a owns D18. |
 | D32 | Benchmarks and experiments never use a production queue; they use a separate sandbox namespace. Each node has exactly one production configuration. Effective immediately. |
 | D33 | The Mini is consolidated in a single cutover after its current research job finishes; no new Mini submissions until then. P1 owns the cutover. |
-| D34 | Bind Jobs process ownership to host, boot session, PID and raw kernel start token. Suspend control on unverifiable evidence, use same-boot monotonic freshness, and retain job events independently of guard noise. [J4.1 incident](../incidents/2026-11-j4.1-clock-step.md) |
+| D34 | Bind Jobs process ownership to host, boot session, PID and raw kernel start token. Suspend control on unverifiable evidence, use same-boot monotonic freshness, and retain job events independently of guard noise. [J4.1 incident](../records/2026-11-j4.1-clock-step.md) |
 
 ## 3. Deltas
 

@@ -90,33 +90,61 @@ contracts are documented in
 ```text
 .
 ├── .github/
-│   └── workflows/
-│       └── pages.yml
+│   ├── ISSUE_TEMPLATE/
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/           # pages.yml, python-package.yml
 ├── docs/
-│   ├── architecture/
+│   ├── *.md                 # Jobs, nodes, doctor, layout and other guides
+│   ├── architecture/        # contracts and specifications
+│   ├── design/
+│   ├── development/
+│   ├── evaluations/
 │   ├── molecular/
+│   ├── operations/
+│   ├── periodic/
+│   ├── records/             # dated work records, not contracts
 │   ├── structure/
 │   └── website/
-├── examples/molecular/
-│   └── orca/
+├── examples/molecular/orca/
+├── schemas/                 # native job-manifest JSON Schemas
 ├── scripts/
+│   ├── ci/
+│   ├── multiwfn/
 │   ├── orca/
-│   └── workflows/
+│   ├── workflows/
+│   ├── cmw                  # installed console launcher
+│   └── runtime_python.sh    # shared shell helpers for the runners
 ├── src/
 │   └── cmw/
+│       ├── cli.py           # the cmw front door
+│       ├── analysis/
 │       ├── core/
-│       ├── molecular/
+│       ├── doctor/
+│       ├── jobs/
+│       ├── maintenance/     # one-time execution-layout migration
+│       ├── molecular/       # orca/, multiwfn/, stacking/, workflows/
+│       ├── nodes/
+│       ├── periodic/vasp/
+│       ├── progress/
 │       └── structure/
-├── tests/
-│   ├── fixtures/
-│   ├── runtime/
-│   └── workflows/
+├── tests/                   # mirrors src/, plus campaign/, fixtures/,
+│                            # runtime/ and workflows/
 ├── .gitignore
 ├── AGENTS.md
+├── CAPABILITY_MAP.md
 ├── LICENSE
 ├── README.md
-└── pyproject.toml
+├── pyproject.toml
+└── uv.lock
 ```
+
+The installed `cmw` command and `python -m cmw` are one front door. It runs
+`cmw jobs`, `nodes`, `vasp`, `structure`, `doctor` and the layout and cleanup
+commands, and forwards `cmw orca|multiwfn|workflows|scratch|storage …` and
+`cmw structure xyz-to-poscar` unchanged to the module bridges. The bridges'
+`python -m` forms, such as `python -m cmw.molecular.orca.cli`, stay supported
+for runner scripts and recorded job argv. The
+[capability map](CAPABILITY_MAP.md) lists the entry point for each task.
 
 ## Development philosophy
 

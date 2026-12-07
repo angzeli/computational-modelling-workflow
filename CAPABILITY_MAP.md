@@ -38,6 +38,7 @@ Tests live under `tests/`, mirroring `src/`. Supported platforms are listed in
 | Put an ordinary molecule in a periodic box | `cmw structure embed-molecule` | IMPLEMENTED; explicit cell, charge and vacuum intent | [Guide](docs/structure/xyz-to-poscar.md) |
 | Import an ordered periodic CIF | `cmw structure import-cif` | IMPLEMENTED; ordered, fully occupied CIF only | [Guide](docs/structure/cif-import.md) |
 | Validate molecular XYZ / keep geometry identity | `cmw.structure.xyz.read_xyz`, `geometry_hash`; `structure_artifact_from_file` | IMPLEMENTED (API) | [Contract](docs/architecture/orca-status-and-xyz.md) |
+| Find distance-based covalent bonds in an ordered XYZ geometry | `cmw.structure.connectivity.covalent_bonds`, `COVALENT_RADII_ANGSTROM` | IMPLEMENTED (API); scaled summed radii for a fixed element table; unknown elements fail; no bond orders | [Source](src/cmw/structure/connectivity.py) |
 | Consume imported periodic geometry | `PeriodicStructure`, `PeriodicAtom` | IMPLEMENTED (API) | [Model](docs/structure/periodic-model.md) |
 | Maintain an existing XYZ conversion integration | `scripts/workflows/xyz_to_poscar.sh`; `cmw structure xyz-to-poscar`; `cmw.structure.conversion.xyz_to_poscar` | IMPLEMENTED, **legacy publication** (overwrites, adjacent sidecars); new work uses `embed-molecule` | [Guide](docs/structure/xyz-to-poscar.md) |
 
@@ -58,7 +59,7 @@ Tests live under `tests/`, mirroring `src/`. Supported platforms are listed in
 | Execute prepared VASP inputs | Caller-supplied foreground runner, optionally through Jobs | EXTERNAL INTEGRATION; no native VASP launcher | [Runner integration](docs/cmw-jobs.md#integration-and-foreground-command-contract) |
 | Check the selected managed VASP port interface | `cmw vasp check-runner --runner … [--project-root …] -- <port arguments>` | IMPLEMENTED, read-only; exit 0 means argument compatibility only; warm restart from `--input` accepted, not finalizable | [Contract](docs/periodic/vasp-result-evidence.md#check-a-managed-runner-interface) |
 
-The [real-calculation acceptance study](docs/evaluations/real-zis-vasp-acceptance-2026-09.md)
+The [real-calculation acceptance study](docs/records/real-zis-vasp-acceptance-2026-09.md)
 records the bounded native corpus and remaining provenance gaps.
 
 ## Molecular workflows
@@ -71,13 +72,14 @@ execute.
 | Run OPT, OPT+SP, OPT+FREQ or OPT+FREQ+SP | `scripts/workflows/run_opt_freq_sp.sh`; state bridge `cmw workflows plan\|init\|next\|advance` | IMPLEMENTED, checkout workflow; `--plan` does not execute | [Guide](docs/molecular/orca-opt-freq-sp.md) |
 | Check and submit reviewed ORCA/Multiwfn Jobs | `cmw jobs check --spec … --json`; `cmw jobs submit --spec … [--preview]`; `--node` equivalents | IMPLEMENTED, bounded profiles; registers on Hold | [Jobs guide](docs/molecular-jobs.md) |
 | Suspend/continue a newly enrolled local managed attempt | `cmw jobs suspend JOB [--preview --json]`, `cmw jobs continue JOB`; portal `U` | IMPLEMENTED, bounded qualification; VASP port and ordinary ORCA SP/OPT only | [Jobs contract](docs/cmw-jobs.md#controlled-suspension-of-an-enrolled-local-attempt) |
-| Prepare/check/finalize/reuse one ORCA stage | `cmw orca` (`prepare`, `status`, `finalize`, `reuse`, `revalidate`); runner `scripts/orca/run_orca.sh` | IMPLEMENTED; `python -m cmw.molecular.orca.cli` is the same bridge | [Lifecycle](docs/architecture/orca-runtime.md) |
+| Prepare/check/finalize/reuse one ORCA stage | `cmw orca` (`prepare`, `status`, `finalize`, `reuse`, `revalidate`; `runtime-prepare`, `runtime-validate`, `runtime-env`, `runtime-materialize`); runner `scripts/orca/run_orca.sh` | IMPLEMENTED; `runtime-env` composes the launch environment from a `runtime-validate` result; `python -m cmw.molecular.orca.cli` is the same bridge | [Lifecycle](docs/architecture/orca-runtime.md) |
 | Convert a validated ORCA wavefunction | `scripts/orca/convert_orca_wavefunction.sh`; bridge `cmw orca convert plan\|prepare\|finalize` | IMPLEMENTED, checkout workflow; needs a finalized source and supplied converter | [Source contract](docs/molecular/multiwfn-cubes.md#validated-source-contract) |
 | Generate HOMO/LUMO, density/ESP or IGMH cubes | `scripts/workflows/generate_{homo_lumo,esp,igmh}_cubes.sh`; bridge `cmw workflows downstream` (`diagnose` re-evaluates a result) | IMPLEMENTED; validated source, explicit grids/fragments; ESP explicit common grid (Multiwfn 2026.7.15, direct workflow only) and advisory density diagnostics with optional gates; IGMH consumes validated density | [Guide](docs/molecular/multiwfn-cubes.md) |
-| Prepare/run a two-fragment IFCT revalidation | `scripts/multiwfn/run_ifct.sh SPEC.json NEW_ATTEMPT_DIRECTORY`; bridge `cmw multiwfn ifct prepare\|finalize` | IMPLEMENTED, checkout runner; Multiwfn 2026.7.15 grammar; singlet states only | [Spec and finalizer](src/cmw/molecular/multiwfn/ifct_job.py) |
+| Prepare/run a two-fragment IFCT revalidation | `scripts/multiwfn/run_ifct.sh SPEC.json NEW_ATTEMPT_DIRECTORY`; bridge `cmw multiwfn ifct prepare\|finalize` | IMPLEMENTED, checkout runner; Multiwfn 2026.7.15 grammar; singlet states only; protocol hash from input content, not paths | [Spec and finalizer](src/cmw/molecular/multiwfn/ifct_job.py) |
 | Render/parse NTO and non-fragment hole/electron analysis | `cmw.molecular.multiwfn.excited_states`; `cmw.molecular.stacking.hole_electron` | IMPLEMENTED (API); no automatic CT-like state choice | [Guide](docs/molecular/multiwfn-3.8-excited-state-analysis.md) |
 | Plan/assemble intermolecular LED | `cmw workflows intermolecular-led` (`plan`, `finalize`, `reuse`) | IMPLEMENTED; fixed geometry, two explicit fragments | [Guide](docs/molecular/orca-intermolecular-led.md) |
-| Extract a molecular registry / assemble a vertical dimer | `extract_stacking_template`, `assemble_vertical_dimer` | IMPLEMENTED (API); not slab/interface assembly | [Guide](docs/architecture/vertical-stacking-workflow.md) |
+| Plan native HFLD-LED and validate its ORCA outputs | `cmw.molecular.workflows.hfld_led.build_hfld_plan`, `hfld_spec`; `cmw orca finalize` validation via `cmw.molecular.orca.hfld` | PARTIAL; Python planner and finalize validation; no CLI or Jobs profile; final assembly untested; see [#114](https://github.com/angzeli/computational-modelling-workflow/issues/114) | [Status](docs/molecular/hfld-led.md) |
+| Extract a molecular registry / assemble a vertical dimer | `extract_stacking_template`, `assemble_vertical_dimer`; shared `stacking.models.measure_core_registry` | IMPLEMENTED (API); not slab/interface assembly | [Guide](docs/architecture/vertical-stacking-workflow.md) |
 
 ## Execution and operations
 
@@ -93,7 +95,7 @@ execute.
 | Backfill manifests for terminated legacy jobs | `cmw jobs backfill --manifest-project ROOT --inventory FILE [--json]`; `… --apply --report REPORT` | IMPLEMENTED, Phases 4b-4c (#76): owner-side dry-run with per-field evidence/missing/conflict (active or unresolved jobs deferred; parent only from a unique restart-digest match); apply replans the reviewed report and publishes no-clobber sidecars plus manifest and alias receipts, resumable; never run on a real project without an authorized window | [Contract](docs/cmw-jobs.md#native-job-manifests) |
 | Group verified manifest jobs by system in symlink views | `cmw jobs views --manifest-project ROOT [--dry-run]` | IMPLEMENTED, Phase 5 (#41): owner-side, explicit regeneration of disposable `views/system/<system>/<ID>` links from one integrity-check pass; never authoritative; refuses a `views/` it did not generate | [Contract](docs/cmw-jobs.md#native-job-manifests) |
 | Give a new job a permanent ID and read-only manifest | `cmw jobs manifest init` / `reserve`; `jobs add --manifest-project ROOT --cwd ROOT/jobs/J<n> [--restart-from J<p>]`; remote: `jobs --node N submit --spec … --manifest-project ROOT` | IMPLEMENTED, Phases 1a–1b, 2b: the owner frontend allocates, targets verify and register on Hold; the executing node projects `state.json` and hashes restart outputs asynchronously (`manifest hash-outputs` retries); native same-queue VASP parents only; no non-owner frontends, state.json or backfill | [Contract](docs/cmw-jobs.md#native-job-manifests) |
-| Discover managed job files / open a declared folder | `cmw jobs files JOB_ID [--json] [--open --role output]`; `watch` Files / F | IMPLEMENTED, read-only | [Guide](docs/cmw-jobs.md#file-locations-and-folder-navigation), [location API](docs/cmw-jobs-locations.md) |
+| Discover managed job files / open a declared folder | `cmw jobs files JOB_ID [--json] [--open --role output]`; `watch` Files / F | IMPLEMENTED, read-only; OPT/FREQ/SP state jobs are recognized in module-bridge and `cmw workflows` front-door argv | [Guide](docs/cmw-jobs.md#file-locations-and-folder-navigation), [location API](docs/cmw-jobs-locations.md) |
 | Observe selected-job live progress and history | `cmw jobs progress JOB_ID [--history --limit N --cursor …] [--json]`; `watch` card, G, S, Y | IMPLEMENTED, read-only; bounded VASP 6.6.1 and ORCA 6.1.x readers; no ETA or acceptance | [Contract](docs/cmw-jobs-progress.md), [ORCA scope](docs/molecular/orca-live-progress.md) |
 | Declare future scientific progress sources | `cmw jobs add --progress-source ROLE[@STAGE]=ABSOLUTE_PATH` | IMPLEMENTED, optional; user-declared, not verified provenance | [Contract](docs/cmw-jobs-progress.md#declarations-for-future-jobs) |
 | Bind staged POSCAR for new supported VASP attempts | `Store.add` / `cmw jobs add` with managed `run-vasp.sh` argv | IMPLEMENTED, bounded; new attempts only | [Contract](docs/cmw-jobs-progress.md#automatic-poscar-identity-for-future-vasp-attempts) |
@@ -103,7 +105,7 @@ execute.
 | Organize and query research attempts | `cmw jobs query`; `catalogue show/edit/relations/relate/retract`; `watch` Search, T | IMPLEMENTED, bounded; human metadata only | [Contract](docs/cmw-jobs-catalogue.md) |
 | Run one independent auxiliary beside a primary | `cmw jobs config --mode bounded-sharing`; `sharing` / `add` declarations | IMPLEMENTED; one primary and one auxiliary, explicit consent | [Guide](docs/cmw-jobs.md#bounded-sharing-one-primary-and-one-auxiliary) |
 | Permit coexistence with an external computation | `cmw jobs reserve OBSERVATION_ID`, `unreserve` | IMPLEMENTED; never starts jobs or adopts processes | [Guide](docs/cmw-jobs.md#external-vasp-plus-a-prepared-independent-analysis) |
-| Observe external VASP/ORCA/Multiwfn and the admission guard | `cmw jobs status`, `watch`, `show E…` | IMPLEMENTED, read-only; no adoption | [Guide](docs/cmw-jobs.md#external-activity-and-admission-guard) |
+| Observe external VASP/ORCA and the admission guard | `cmw jobs status`, `watch`, `show E…` | IMPLEMENTED, read-only; recognizes `vasp_std`/`vasp_gam`/`vasp_ncl`, `orca` or an explicit VASP/ORCA path map, not Multiwfn; no adoption | [Guide](docs/cmw-jobs.md#external-activity-and-admission-guard) |
 | Inspect current CPU/RAM and optional CPU temperature | `cmw jobs status --json`, `show`, `watch` | IMPLEMENTED; temperature is never an admission input | [Guide](docs/cmw-jobs.md#current-cpu-and-ram-usage) |
 | Observe active/offline managed execution | `cmw jobs observe JOB_ID [--json]` | IMPLEMENTED, read-only | [Contract](docs/cmw-jobs.md#offline-lifecycle-observations) |
 | Diagnose local process ownership | `cmw jobs ownership JOB [--role group\|worker\|controller] [--json]` | IMPLEMENTED, read-only; exit 0/2/75 = VERIFIED/GONE/UNVERIFIABLE | [Guide](docs/cmw-jobs.md) |
@@ -135,16 +137,19 @@ none of these.
 | Express task intent / execution resources | `ExecutionIntent`, `load_execution_profiles` | IMPLEMENTED (API); memory declaration is not enforcement | [Profiles](docs/architecture/execution-resource-profiles.md) |
 | Materialize dependency-ready workflow nodes | `WorkflowPlanMaterializer`; `cmw orca materialize-plan` | IMPLEMENTED; no launch, no universal VASP renderer | [Guide](docs/architecture/workflow-plan-materialization.md) |
 | Preserve identities, provenance and artifact lineage | `JobTarget`, `ExecutionAttempt`, `Artifact`; `finalize_artifact_bundle` | IMPLEMENTED (API) | [Graph/artifact contract](docs/architecture/composite-workflow-engine.md) |
+| Verify a recorded attempt before reuse | `cmw.core.attempt_records.verify_attempt_record`, `ReuseDecision` | IMPLEMENTED (API); layout, typed-artifact and artifact-integrity checks; callers keep their domain checks and order | [Source](src/cmw/core/attempt_records.py) |
 | Publish prepared inputs apart from provenance | `publication_plan`, `publish_preparation`, `inspect_publication`; `record_publication_plan`, `publish_record` | IMPLEMENTED (API); no-clobber staging | [Contract](docs/periodic/preparation-publication.md) |
-| Resolve/migrate execution layouts | `ExecutionLayout`, `resolve_attempt` (`cmw.core.execution_layout`); `cmw execution-layout-status`; `cmw migrate-execution-layout` (`cmw.maintenance.layout_migration`) | IMPLEMENTED; plan first, apply needs exact confirmation; damaged migration registry fails closed | [Guide](docs/execution-layout-v2.md) |
-| Clean provably superseded attempts | `cmw cleanup-attempts --campaign … --superseded-only` | IMPLEMENTED; dry run by default, purge needs `--confirm-plan` | [Guide](docs/architecture/attempt-cleanup.md) |
+| Resolve/migrate execution layouts | `ExecutionLayout`, `resolve_attempt` (`cmw.core.execution_layout`); `cmw execution-layout-status`; `cmw migrate-execution-layout` (`cmw.maintenance.layout_migration`) | IMPLEMENTED; plan first, apply needs exact confirmation and holds the campaign lock; damaged migration registry fails closed | [Guide](docs/execution-layout-v2.md) |
+| Clean provably superseded attempts | `cmw cleanup-attempts --campaign … --superseded-only` | IMPLEMENTED; dry run by default, purge needs `--confirm-plan`; recovery always resumes a purge once `deletion_started`; a damaged cleanup registry blocks new attempt numbers | [Guide](docs/architecture/attempt-cleanup.md) |
 | Stage execution on external Scratch | ORCA runner external-scratch options; `cmw scratch prepare\|running\|copy-back\|fail\|cleanup\|inspect\|process-environment`; `prepare_external_scratch`, `copy_back_external_scratch`, `cleanup_external_scratch` | IMPLEMENTED; no fallback when unavailable | [Runner lifecycle](docs/architecture/orca-runtime.md) |
-| Inspect process health / disk admission | `cmw.core.process_health`; `cmw storage --path … --minimum-free-gb …`; `check_storage_capacity`; Multiwfn `cmw multiwfn health` | IMPLEMENTED; advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
-| Prove a recorded local process alive or gone | `cmw.core.process_identity.capture`, `observe`; `cmw.core.locks` | IMPLEMENTED (API); kernel boot session and start token, macOS/Linux; only positive evidence is GONE | [Identity contract](docs/architecture/process-health.md#shared-process-identity) |
+| Inspect process health / disk admission | `cmw.core.process_health` (psutil); `cmw storage --path … --minimum-free-gb …`; `check_storage_capacity`; Multiwfn `cmw multiwfn health` | IMPLEMENTED; advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
+| Wait until a selected startup workload releases | `cmw.core.process_gate.ProcessGate`, `wait_for_release` | IMPLEMENTED (API), no CLI or runtime caller; read-only; sampling errors and an unpermitted empty selection fail closed | [Release gate](docs/architecture/process-health.md#startup-workload-release-gate) |
+| Prove a recorded local process alive or gone | `cmw.core.process_identity.capture`, `observe`; used by `cmw.core.locks` (owner schema 2), attempt cleanup, Jobs ownership and the release gate | IMPLEMENTED (API); kernel boot session and start token, macOS/Linux; only positive evidence is GONE | [Identity contract](docs/architecture/process-health.md#shared-process-identity) |
 | Hold a stage lock from shell | `cmw orca lock` / `cmw workflows downstream lock` (`inspect`, `acquire [--replace-stale]`, `release`); `cmw.core.lock_cli`; runner helpers `cmw_lock_acquire`, `cmw_lock_release` | IMPLEMENTED; one handler; `{"acquired": false}` and exit 5 when unavailable | [Lock helper](src/cmw/core/lock_cli.py), [shell helpers](scripts/runtime_python.sh) |
 | Read bridge JSON fields or exports from shell | runner helpers `cmw_json_fields`, `cmw_json_assign`, `cmw_export0`; `python -m cmw.core.json_fields` | IMPLEMENTED; one Python call per document, NUL-separated; a missing key fails unless its field ends in `?` | [Grammar](src/cmw/core/json_fields.py), [shell helpers](scripts/runtime_python.sh) |
 | Emit bridge JSON and the canonical failure document | `cmw.cli_output.print_json`, `fail` | IMPLEMENTED (API); failures are `{status: FAILED, code, reason, exit_code}` plus legacy keys such as `error` | [Helper](src/cmw/cli_output.py) |
 | Durable atomic writes, UTC timestamps, strict JSON | `cmw.core.fsio`: `atomic_write_bytes`/`_text`, `sync_directory`, `utc_now_iso`/`utc_now_z`, `loads_strict` | IMPLEMENTED (API); callers keep their own bytes, formats and errors | [Source](src/cmw/core/fsio.py) |
+| Parse ORCA/Multiwfn numbers, define two fragments, convert molecular units | `cmw.molecular.parsing` (`parse_number`, `single_number`); `cmw.molecular.fragments` (`FragmentDefinition`, `validate_binary_partition`); `cmw.molecular.units` | IMPLEMENTED (API); Fortran `D` exponents and exactly-one-value extraction; VASP readers keep their own grammar | [Parsing](src/cmw/molecular/parsing.py), [fragments](src/cmw/molecular/fragments.py) |
 
 ## Analysis and reporting
 
@@ -220,6 +225,7 @@ evidence. Preparation never starts the execution branch automatically.
 | Native VASP launch and general result validation | Not implemented beyond bounded static/fixed-cell evidence. [Scope](docs/periodic/vasp-result-evidence.md#native-dialect-and-modes) |
 | Cluster scheduling, cluster locks, backfill or generic retry ladders | Outside the local contracts. [Jobs limits](docs/cmw-jobs.md). A read-only `pbs` node kind for a PBS Pro cluster exists (#81 Phase 1); held submission through `qsub` is Phase 2. [Design and phase status](docs/architecture/scheduler-nodes.md) |
 | Automatic CT-like state choice or general fragment-resolved HEA | DEFERRED. [Analysis boundary](docs/molecular/multiwfn-3.8-excited-state-analysis.md#unsupported-and-deferred-analysis) |
+| HFLD-LED CLI, Jobs profile and validated final assembly | Not implemented; the planner and finalize validation exist. [Status](docs/molecular/hfld-led.md), [#114](https://github.com/angzeli/computational-modelling-workflow/issues/114) |
 
 ## Using CMW from another project
 
@@ -233,7 +239,7 @@ cmw --help
 # CMW_PYTHON is the interpreter belonging to that selected installation.
 "$CMW_PYTHON" -c 'import sys, cmw; from importlib.metadata import version; print(sys.executable); print(cmw.__file__); print(version("computational-modelling-workflow"))'
 # From a declared checkout whose dependencies are available:
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$CMW_CHECKOUT/src" "$CMW_PYTHON" -m cmw.cli structure import-cif --help
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$CMW_CHECKOUT/src" "$CMW_PYTHON" -m cmw structure import-cif --help
 ```
 
 A failed help command, stale installation or wrong environment does not prove a
@@ -257,3 +263,5 @@ Copyable consumer-project guidance (`CMW_CHECKOUT` is a placeholder to resolve):
 * Keep rows to one line: details belong in the linked contract, which stays
   authoritative.
 * Do not add test counts, test links or version-based maturity claims.
+* Rows link current contracts or source. Dated work records live in
+  [docs/records](docs/records/README.md) and are evidence, not contracts.
