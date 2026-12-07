@@ -23,7 +23,7 @@ from cmw.core.structure_artifacts import (
 )
 from cmw.structure.xyz import Atom, XYZGeometry, geometry_hash, read_xyz, write_xyz
 
-from .models import add, core_frame, cross, dot, scale, subtract
+from .models import add, core_frame, dot, measure_core_registry, scale, subtract
 from .registry import (
     template_core_indices,
     template_geometry,
@@ -111,36 +111,20 @@ def _observed_geometry(
     frame_b = core_frame(
         tuple(geometry.atoms[split + index].coordinates for index in core_b)
     )
-    normal_b = frame_b.normal
-    if dot(frame_a.normal, normal_b) < 0:
-        normal_b = scale(normal_b, -1.0)
-    displacement = subtract(frame_b.centroid, frame_a.centroid)
-    plane = abs(dot(displacement, frame_a.normal))
-    slip = (
-        dot(displacement, frame_a.x_axis),
-        dot(displacement, frame_a.y_axis),
-        0.0,
-    )
-    projected_x_b = subtract(
-        frame_b.x_axis,
-        scale(frame_a.normal, dot(frame_b.x_axis, frame_a.normal)),
-    )
-    length = math.sqrt(dot(projected_x_b, projected_x_b))
-    if length <= 1.0e-12:
-        raise StackingAssemblyError("assembled second core lacks an in-plane axis")
-    projected_x_b = scale(projected_x_b, 1.0 / length)
-    rotation = math.degrees(
-        math.atan2(
-            dot(cross(frame_a.x_axis, projected_x_b), frame_a.normal),
-            dot(frame_a.x_axis, projected_x_b),
+    try:
+        registry = measure_core_registry(
+            frame_a, frame_b, convention="first_core_normal"
         )
-    )
+    except ValueError as exc:
+        raise StackingAssemblyError(
+            "assembled second core lacks an in-plane axis"
+        ) from exc
     return {
-        "plane_separation_angstrom": plane,
-        "centroid_separation_angstrom": math.sqrt(dot(displacement, displacement)),
-        "slip_vector_angstrom": list(slip),
-        "rotation_degrees": rotation,
-        "interplane_alignment": abs(dot(frame_a.normal, normal_b)),
+        "plane_separation_angstrom": registry.plane_separation_angstrom,
+        "centroid_separation_angstrom": registry.centroid_separation_angstrom,
+        "slip_vector_angstrom": list(registry.slip_vector_angstrom),
+        "rotation_degrees": registry.rotation_degrees,
+        "interplane_alignment": abs(registry.normal_alignment),
     }
 
 

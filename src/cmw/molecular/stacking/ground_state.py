@@ -6,29 +6,13 @@ from dataclasses import asdict, dataclass
 import math
 from typing import Mapping, Sequence
 
+from cmw.structure.connectivity import COVALENT_RADII_ANGSTROM, covalent_bonds
 from cmw.structure.xyz import XYZGeometry
 
-from .models import core_frame, cross, dot, norm, scale, subtract
+from .models import core_frame, measure_core_registry, norm, subtract
 
 
 HARTREE_TO_KJ_MOL = 2625.4996394799
-
-# Pyykko-style single-bond covalent radii in angstrom for common molecular
-# elements. Unknown elements fail closed instead of receiving a guessed radius.
-COVALENT_RADII_ANGSTROM: Mapping[str, float] = {
-    "H": 0.31,
-    "B": 0.84,
-    "C": 0.76,
-    "N": 0.71,
-    "O": 0.66,
-    "F": 0.57,
-    "Si": 1.11,
-    "P": 1.07,
-    "S": 1.05,
-    "Cl": 1.02,
-    "Br": 1.20,
-    "I": 1.39,
-}
 
 
 @dataclass(frozen=True)
@@ -145,32 +129,10 @@ def stacking_geometry_metrics(
     frame_b = core_frame(
         tuple(geometry.atoms[index].coordinates for index in cores[1])
     )
-    normal_b = frame_b.normal
-    if dot(frame_a.normal, normal_b) < 0:
-        normal_b = scale(normal_b, -1.0)
-    displacement = subtract(frame_b.centroid, frame_a.centroid)
-    plane = abs(dot(displacement, frame_a.normal))
-    slip = (
-        dot(displacement, frame_a.x_axis),
-        dot(displacement, frame_a.y_axis),
-        0.0,
-    )
-    projected_b = subtract(
-        frame_b.x_axis,
-        scale(frame_a.normal, dot(frame_b.x_axis, frame_a.normal)),
-    )
-    projected_length = norm(projected_b)
-    if projected_length <= 1.0e-12:
-        raise ValueError("second core lacks a stable in-plane rotation axis")
-    projected_b = scale(projected_b, 1.0 / projected_length)
-    rotation = math.degrees(
-        math.atan2(
-            dot(cross(frame_a.x_axis, projected_b), frame_a.normal),
-            dot(frame_a.x_axis, projected_b),
-        )
-    )
+    registry = measure_core_registry(frame_a, frame_b, convention="first_core_normal")
+    slip = registry.slip_vector_angstrom
     tilt = math.degrees(
-        math.acos(max(-1.0, min(1.0, dot(frame_a.normal, normal_b))))
+        math.acos(max(-1.0, min(1.0, registry.normal_alignment)))
     )
     contacts = sorted(
         (
@@ -190,34 +152,14 @@ def stacking_geometry_metrics(
         key=lambda item: (item.distance_angstrom, item.atom_a, item.atom_b),
     )
     return StackingGeometryMetrics(
-        plane,
-        norm(displacement),
+        registry.plane_separation_angstrom,
+        registry.centroid_separation_angstrom,
         slip,
         math.hypot(slip[0], slip[1]),
-        rotation,
+        registry.rotation_degrees,
         tilt,
         tuple(contacts[: max(1, int(contact_count))]),
     )
-
-
-def _bonds(geometry: XYZGeometry, indices: Sequence[int]) -> set[tuple[int, int]]:
-    selected = tuple(int(index) for index in indices)
-    radii: dict[int, float] = {}
-    for index in selected:
-        element = geometry.atoms[index].element
-        if element not in COVALENT_RADII_ANGSTROM:
-            raise ValueError(f"no covalent radius is configured for element {element}")
-        radii[index] = COVALENT_RADII_ANGSTROM[element]
-    return {
-        (first, second)
-        for position, first in enumerate(selected)
-        for second in selected[position + 1 :]
-        if _distance(
-            geometry.atoms[first].coordinates,
-            geometry.atoms[second].coordinates,
-        )
-        <= 1.25 * (radii[first] + radii[second])
-    }
 
 
 def compare_stacking_geometries(
@@ -251,26 +193,21 @@ def compare_stacking_geometries(
         contact_count=contact_count,
     )
     initial_bonds = set().union(
-        *(_bonds(initial, fragment) for fragment in fragment_values)
+        *(covalent_bonds(initial, fragment, scale=1.25) for fragment in fragment_values)
     )
     final_bonds = set().union(
-        *(_bonds(final, fragment) for fragment in fragment_values)
+        *(covalent_bonds(final, fragment, scale=1.25) for fragment in fragment_values)
     )
     broken = tuple(sorted(initial_bonds - final_bonds))
     formed = tuple(sorted(final_bonds - initial_bonds))
+    # Bonds over both fragments, minus each fragment's own bonds, are exactly
+    # the pairs that cross between the fragments.
     interfragment_bonds = tuple(
         sorted(
-            (first, second)
-            for first in fragment_values[0]
-            for second in fragment_values[1]
-            if _distance(
-                final.atoms[first].coordinates, final.atoms[second].coordinates
+            covalent_bonds(
+                final, (*fragment_values[0], *fragment_values[1]), scale=1.25
             )
-            <= 1.25
-            * (
-                COVALENT_RADII_ANGSTROM[final.atoms[first].element]
-                + COVALENT_RADII_ANGSTROM[final.atoms[second].element]
-            )
+            - final_bonds
         )
     )
     clashes = tuple(
