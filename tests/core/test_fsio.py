@@ -12,19 +12,29 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from cmw.core import fsio
+from cmw.core import attempt_cleanup, fsio
 from cmw.core.external_scratch import _now as scratch_now
 from cmw.core.job import ExecutionAttempt
+from cmw.core.locks import acquire_lock, release_lock
+from cmw.core.process_health import FileMetric, MonitorState, ProcessTreeSnapshot, save_monitor_state
 from cmw.core.provenance import atomic_write_json
 from cmw.jobs import manifest_state, manifests, study_plan, thermal
 from cmw.jobs.manifests import ManifestError
 from cmw.jobs.retirement import _attempt_metadata
+from cmw.jobs.review_engines import _Sources
 from cmw.jobs.review_models import DOMAIN_NAMES, ReviewDomain, ReviewRecord
 from cmw.jobs.study_models import StudyResult
 from cmw.jobs.successor_models import SuccessorResult
+from cmw.maintenance.mutable_metadata import (
+    MutableBackupPolicy,
+    apply_structured_json_patch,
+    plan_structured_json_patch,
+)
+from cmw.nodes import identity as node_identity
 from cmw.nodes.protocol import NodeError, decode
 from cmw.periodic.vasp import backend_evidence
 from cmw.periodic.vasp.preparation import PreparationError, _decode
+from cmw.periodic.vasp.result_sources import SnapshotReader, SourceSnapshotError, read_json_source
 
 DUPLICATE = '{"a": 1, "a": 2}'
 NONFINITE = '{"a": NaN}'
@@ -74,6 +84,31 @@ class AtomicWriteCharacterizationTests(_TemporaryDirectory):
         self.assertEqual(path.read_bytes(), b"first\n")
         self.assertEqual([item.name for item in self.root.iterdir()], ["job.json"])
 
+    def test_monitor_state_bytes_and_mode_are_unchanged(self):
+        path = self.root / "new" / "health.json"
+        save_monitor_state(path, MonitorState(
+            ProcessTreeSnapshot(7, 1.5, True, True), (FileMetric("/xü", True, 3, 4),), 2))
+        self.assertEqual(path.read_bytes(), (
+            b'{\n  "files": [\n    {\n      "exists": true,\n      "mtime_ns": 4,\n'
+            b'      "path": "/x\\u00fc",\n      "size_bytes": 3\n    }\n  ],\n'
+            b'  "inactive_intervals": 2,\n  "schema_version": 1,\n  "snapshot": {\n'
+            b'    "alive": true,\n    "error": "",\n    "processes": [],\n    "root_pid": 7,\n'
+            b'    "sampling_available": true,\n    "timestamp": 1.5\n  }\n}\n'))
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual([item.name for item in path.parent.iterdir()], ["health.json"])
+
+    def test_structured_patch_keeps_bytes_and_copied_mode(self):
+        path = self.root / "record.json"
+        path.write_text('{\n  "path": "/old",\n  "schema_version": 1\n}\n', encoding="utf-8")
+        os.chmod(path, 0o640)
+        plan = plan_structured_json_patch(path, {"/old": "/new"},
+                                          policy=MutableBackupPolicy(full_copy_max_bytes=1))
+        apply_structured_json_patch(path, plan.patches, expected_source_sha256=plan.preimage_sha256,
+                                    expected_result_sha256=plan.postimage_sha256)
+        self.assertEqual(path.read_bytes(), b'{\n  "path": "/new",\n  "schema_version": 1\n}\n')
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        self.assertEqual([item.name for item in self.root.iterdir()], ["record.json"])
+
 
 class AtomicWriteTests(_TemporaryDirectory):
     def test_replaces_and_syncs_parent_directory(self):
@@ -115,11 +150,18 @@ class LoadsStrictTests(unittest.TestCase):
             fsio.loads_strict("{")
 
 
-class TimestampCharacterizationTests(unittest.TestCase):
+class TimestampCharacterizationTests(_TemporaryDirectory):
     def test_offset_isoformat_timestamps(self):
         attempt = ExecutionAttempt.create(target_id="t", resources={}, executable={},
                                           generated_input_sha256="0" * 64)
-        for value in (scratch_now(), attempt.created_at):
+        source = self.root / "source.txt"
+        source.write_text("x\n")
+        lock = self.root / "held.lock"
+        owner = acquire_lock(lock, job_id="t")
+        self.addCleanup(release_lock, lock, token=owner.token)
+        for value in (scratch_now(), attempt.created_at, attempt_cleanup._now(), owner.created_at,
+                      _Sources(1024, None).observe(source)["observed_at"],
+                      SnapshotReader(source, "role").record["observed_at"]):
             self.assertRegex(value, ISO_OFFSET)
             self.assertEqual(datetime.fromisoformat(value).utcoffset().total_seconds(), 0)
 
@@ -203,6 +245,19 @@ class StrictJsonCallerCharacterizationTests(_TemporaryDirectory):
 
     def test_backend_evidence(self):
         self.assert_error(lambda: _backend_summary(NONFINITE), ValueError, "non-finite JSON constant NaN")
+
+    def test_node_configuration(self):
+        self.assert_error(lambda: node_identity._decode(DUPLICATE.encode()), ValueError,
+                          "Duplicate node configuration key")
+        self.assert_error(lambda: node_identity._decode(b'[-Infinity]'), ValueError, "Nonfinite JSON value")
+
+    def test_vasp_result_json_source(self):
+        path = self.root / "receipt.json"
+        for text, message in ((DUPLICATE, "duplicate JSON key: a"), (NONFINITE, "nonfinite JSON number: NaN"),
+                              ('[1e999]', "nonfinite JSON number")):
+            path.write_text(text)
+            self.assert_error(lambda: read_json_source(path, "receipt"), SourceSnapshotError, message,
+                              "source.invalid_json")
 
     def test_retirement_metadata(self):
         os.chmod(self.root, 0o700)
