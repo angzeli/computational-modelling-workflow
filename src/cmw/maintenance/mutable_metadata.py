@@ -13,7 +13,7 @@ import shutil
 import tempfile
 from typing import Mapping, Sequence
 
-from .provenance import file_hash, stable_hash
+from cmw.core.provenance import file_hash, stable_hash
 
 
 DEFAULT_FULL_COPY_MAX_BYTES = 1024 * 1024

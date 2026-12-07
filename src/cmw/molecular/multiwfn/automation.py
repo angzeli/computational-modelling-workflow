@@ -9,12 +9,12 @@ from __future__ import annotations
 from enum import Enum
 from typing import Mapping
 
-from .runtime import require_supported_version
+from .runtime import MULTIWFN2026_7_15_VERSION, require_supported_version, version_fields
 
 
 # Grid option 5 (origin, spacings, point counts) was confirmed by a sandbox run
 # on these exact versions only; other versions are not natively qualified.
-EXPLICIT_GRID_VERSIONS = frozenset({(2026, 7, 15)})
+EXPLICIT_GRID_VERSIONS = frozenset({version_fields(MULTIWFN2026_7_15_VERSION)})
 
 
 def _explicit_grid_menu(version: str, parameters: Mapping[str, object]) -> str:

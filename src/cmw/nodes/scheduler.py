@@ -249,7 +249,7 @@ class SchedulerBackend:
         self._check_identity = identity_checker or check_node
         self._custom_identity_checker = identity_checker is not None
         if boot_provider is None:
-            from cmw.jobs.process_identity import boot_session_id
+            from cmw.core.process_identity import boot_session_id
             boot_provider = boot_session_id
         self._boot_provider = boot_provider
         self._run = run

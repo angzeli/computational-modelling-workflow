@@ -176,7 +176,12 @@ multiwfn_runtime_launch() {
     printf 'CMW runner launch evidence could not be recorded; child supervision continues\n' >&2
   # A signal just before a blocking wait would otherwise strand a resistant child.
   # Recorded intent also covers a trap between launch and assigning $!.
-  while multiwfn_child_active && ((interrupted == 0 && child_query_failed == 0)); do sleep 0.1 || true; done
+  # Poll through `wait`: Bash 3.2 can drop a trapped INT that arrives while it
+  # reaps a foreground command, but `wait` always hands INT to the trap.
+  while multiwfn_child_active && ((interrupted == 0 && child_query_failed == 0)); do
+    sleep 0.1 &
+    wait "$!" || true
+  done
   if ((interrupted != 0 || child_query_failed != 0)) && multiwfn_child_active; then
     if ((child_query_failed == 0)); then kill -"$interrupt_signal" "$child_pid" 2>/dev/null || true; fi
     # Give the direct child two seconds to cooperate, then bound KILL drainage.

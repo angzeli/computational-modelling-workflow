@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from cmw.core.attempt_records import record_artifact_path, recorded_layout
 from cmw.core.execution_layout import (
     ExecutionLayout,
     ExecutionLayoutVersion,
@@ -377,11 +378,6 @@ def build_state(
     }
 
 
-def _metadata_artifact_path(metadata_path: Path, artifact: Mapping[str, Any]) -> Path:
-    path = Path(str(artifact["path"]))
-    return path if path.is_absolute() else metadata_path.parent / path
-
-
 def _find_reusable(target_path: Path) -> tuple[Path, dict[str, Any]] | None:
     attempt_root = target_path.parent / "attempts"
     if not attempt_root.is_dir():
@@ -451,10 +447,15 @@ def _config_from_state(state: Mapping[str, Any]) -> WorkflowConfig:
 
 
 def _artifact_locations(metadata_path: Path, metadata: Mapping[str, Any]) -> dict[str, Any]:
+    layout = recorded_layout(metadata, metadata_path=metadata_path)
     locations = {
         role: {
             **artifact,
-            "path": str(_metadata_artifact_path(metadata_path, artifact).resolve()),
+            "path": str(
+                record_artifact_path(
+                    metadata, artifact, metadata_path=metadata_path, layout=layout
+                ).resolve()
+            ),
         }
         for role, artifact in metadata["artifacts"].items()
     }
@@ -737,7 +738,9 @@ def plan_summary(state: dict[str, Any]) -> dict[str, Any]:
         elif resolved_opt is not None:
             metadata_path, opt_metadata, opt_target_id = resolved_opt
             artifact = opt_metadata["artifacts"]["final_geometry"]
-            geometry_path = _metadata_artifact_path(metadata_path, artifact)
+            geometry_path = record_artifact_path(
+                opt_metadata, artifact, metadata_path=metadata_path
+            )
             geometry = read_xyz(geometry_path)
             geometry_sha = geometry_hash(geometry)
             lineage = GeometryLineage(

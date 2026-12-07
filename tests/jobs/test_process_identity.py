@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
 
-from cmw.jobs import process_identity as native
+from cmw.core import process_identity as native
 
 
 class KernelIdentityTests(unittest.TestCase):

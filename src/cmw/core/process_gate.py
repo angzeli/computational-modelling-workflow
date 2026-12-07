@@ -1,20 +1,22 @@
 """Read-only, startup-scoped local process release gate (no scientific verdict).
 
 Unlike advisory process_health, membership survives reparenting and is keyed by
-UID, PID and start time. New descendants of still-observed members are admitted;
-new independent matches are not. Polling cannot see a child born and orphaned
-entirely between samples. POSIX ps start times have one-second resolution.
+UID, PID and the kernel start token of cmw.core.process_identity. New
+descendants of still-observed members are admitted; new independent matches are
+not. Polling cannot see a child born and orphaned entirely between samples.
 """
 
 from __future__ import annotations
 
 import math
 import os
-import subprocess
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Callable, Iterable
+
+import psutil
+
+from . import process_identity
 
 
 class ProcessGateError(RuntimeError):
@@ -25,7 +27,7 @@ class ProcessGateError(RuntimeError):
 class ProcessIdentity:
     uid: int
     pid: int
-    started: str
+    started: int
 
 
 @dataclass(frozen=True)
@@ -34,8 +36,8 @@ class ProcessObservation:
     pid: int
     ppid: int
     pgid: int
-    started: str
-    state: str
+    started: int  # Kernel start token; ordered only within one boot.
+    state: str  # psutil status
     executable: str
 
     @property
@@ -45,45 +47,44 @@ class ProcessObservation:
     @property
     def running(self) -> bool:
         # Zombies have exited and cannot consume compute or spawn children.
-        return not self.state.startswith(("Z", "X"))
+        return self.state not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
 
 
-def parse_process_table(text: str) -> tuple[ProcessObservation, ...]:
-    """Parse headerless LC_ALL=C ps output; malformed rows fail closed."""
-    result = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        fields = line.split(None, 10)
-        try:
-            if len(fields) != 11:
-                raise ValueError("missing columns")
-            started = " ".join(fields[4:9])
-            datetime.strptime(started, "%a %b %d %H:%M:%S %Y")
-            result.append(ProcessObservation(
-                *map(int, fields[:4]), started, fields[9], fields[10]
-            ))
-        except ValueError as exc:
-            raise ProcessGateError(f"Unparseable process row: {line!r}") from exc
-    if len({p.pid for p in result}) != len(result):
-        raise ProcessGateError("Duplicate PIDs in process observation")
-    return tuple(result)
+def _observe(process: psutil.Process) -> ProcessObservation | None:
+    token, ended = process_identity.process_evidence(process.pid)
+    with process.oneshot():
+        uid, ppid = process.uids().effective, process.ppid()
+        state, executable = process.status(), process.name()
+    pgid = os.getpgid(process.pid)
+    # Separate reads describe one process only while its kernel identity holds.
+    if process_identity.process_evidence(process.pid)[0] != token:
+        return None
+    return ProcessObservation(uid, process.pid, ppid, pgid, token,
+                              psutil.STATUS_ZOMBIE if ended else state, executable)
 
 
 def sample_processes() -> tuple[ProcessObservation, ...]:
-    """One read-only macOS/Linux ps observation; no name scans in the waiter."""
+    """One read-only macOS/Linux census; no name scans in the waiter.
+
+    A process that exits during the census is omitted; any other unreadable
+    process fails closed.
+    """
+    records = []
     try:
-        completed = subprocess.run(
-            ["/bin/ps", "-ww", "-axo", "uid=,pid=,ppid=,pgid=,lstart=,stat=,comm="],
-            capture_output=True, text=True, check=True, timeout=10,
-            env={**os.environ, "LC_ALL": "C"},
-        )
-        records = parse_process_table(completed.stdout)
-    except (OSError, subprocess.SubprocessError) as exc:
+        for process in psutil.process_iter():
+            if process.pid <= 0:
+                continue  # The macOS kernel task has no process identity.
+            try:
+                record = _observe(process)
+            except (psutil.NoSuchProcess, ProcessLookupError):
+                continue
+            if record is not None:
+                records.append(record)
+    except (psutil.Error, OSError, ValueError) as exc:
         raise ProcessGateError(f"Process sampling failed: {exc}") from exc
     if not any(p.pid == os.getpid() and p.uid == os.getuid() for p in records):
         raise ProcessGateError("Process table does not contain this observer")
-    return records
+    return tuple(records)
 
 
 class ProcessGate:
@@ -118,11 +119,11 @@ class ProcessGate:
                 if key in live:
                     continue
                 parent = parents.get(p.ppid)
-                # The ps table is not atomic: do not attach a child older than
+                # The census is not atomic: do not attach a child older than
                 # its supposed parent (e.g. a PID changed during observation).
-                parent_ok = parent is not None and self._start(p) >= self._start(parent)
+                parent_ok = parent is not None and p.started >= parent.started
                 leader = parents.get(p.pgid)
-                group_ok = p.pgid in groups and leader is not None and self._start(p) >= self._start(leader)
+                group_ok = p.pgid in groups and leader is not None and p.started >= leader.started
                 if parent_ok or group_ok:
                     additions[key] = p
             if not additions:
@@ -130,10 +131,6 @@ class ProcessGate:
             live.update(additions)
         self.members.update(live)
         return tuple(sorted(live.values(), key=lambda p: p.pid))
-
-    @staticmethod
-    def _start(p: ProcessObservation) -> datetime:
-        return datetime.strptime(p.started, "%a %b %d %H:%M:%S %Y")
 
 
 def wait_for_release(

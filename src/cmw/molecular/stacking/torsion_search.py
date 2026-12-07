@@ -6,9 +6,8 @@ from dataclasses import asdict, dataclass
 import math
 from typing import Mapping, Sequence
 
+from cmw.structure.connectivity import COVALENT_RADII_ANGSTROM, covalent_bonds
 from cmw.structure.xyz import Atom, XYZGeometry
-
-from .ground_state import COVALENT_RADII_ANGSTROM
 
 
 VDW_RADII_ANGSTROM: Mapping[str, float] = {
@@ -179,27 +178,10 @@ def _distance(first: Sequence[float], second: Sequence[float]) -> float:
 def _bond_graph(
     geometry: XYZGeometry, *, covalent_scale: float
 ) -> tuple[tuple[int, ...], ...]:
-    neighbors = [set() for _ in geometry.atoms]
-    for first, atom_a in enumerate(geometry.atoms):
-        try:
-            radius_a = COVALENT_RADII_ANGSTROM[atom_a.element]
-        except KeyError as exc:
-            raise ValueError(
-                f"no covalent radius is configured for {atom_a.element}"
-            ) from exc
-        for second in range(first + 1, geometry.atom_count):
-            atom_b = geometry.atoms[second]
-            try:
-                radius_b = COVALENT_RADII_ANGSTROM[atom_b.element]
-            except KeyError as exc:
-                raise ValueError(
-                    f"no covalent radius is configured for {atom_b.element}"
-                ) from exc
-            if _distance(atom_a.coordinates, atom_b.coordinates) <= covalent_scale * (
-                radius_a + radius_b
-            ):
-                neighbors[first].add(second)
-                neighbors[second].add(first)
+    neighbors: list[set[int]] = [set() for _ in geometry.atoms]
+    for first, second in covalent_bonds(geometry, scale=covalent_scale):
+        neighbors[first].add(second)
+        neighbors[second].add(first)
     return tuple(tuple(sorted(items)) for items in neighbors)
 
 
@@ -573,26 +555,6 @@ def _evaluate_candidate(
     return contacts, guidance, score, 0
 
 
-def _fragment_bonds(
-    geometry: XYZGeometry,
-    indices: Sequence[int],
-    *,
-    covalent_scale: float,
-) -> set[tuple[int, int]]:
-    selected = tuple(int(index) for index in indices)
-    bonds: set[tuple[int, int]] = set()
-    for position, first in enumerate(selected):
-        atom_a = geometry.atoms[first]
-        for second in selected[position + 1 :]:
-            atom_b = geometry.atoms[second]
-            if _distance(atom_a.coordinates, atom_b.coordinates) <= covalent_scale * (
-                COVALENT_RADII_ANGSTROM[atom_a.element]
-                + COVALENT_RADII_ANGSTROM[atom_b.element]
-            ):
-                bonds.add((first, second))
-    return bonds
-
-
 def _fragment_connectivity_change_count(
     geometry: XYZGeometry,
     indices: Sequence[int],
@@ -610,23 +572,9 @@ def _fragment_connectivity_change_count(
     covalent-length range.
     """
 
-    selected = tuple(int(index) for index in indices)
-    changes = 0
-    for position, first in enumerate(selected):
-        atom_a = geometry.atoms[first]
-        for second in selected[position + 1 :]:
-            atom_b = geometry.atoms[second]
-            covalent_sum = (
-                COVALENT_RADII_ANGSTROM[atom_a.element]
-                + COVALENT_RADII_ANGSTROM[atom_b.element]
-            )
-            distance = _distance(atom_a.coordinates, atom_b.coordinates)
-            pair = (first, second)
-            if pair in reference_bonds:
-                changes += distance > preserved_bond_scale * covalent_sum
-            else:
-                changes += distance < new_bond_scale * covalent_sum
-    return changes
+    preserved = covalent_bonds(geometry, indices, scale=preserved_bond_scale)
+    close = covalent_bonds(geometry, indices, scale=new_bond_scale, inclusive=False)
+    return len(reference_bonds - preserved) + len(close - reference_bonds)
 
 
 def deterministic_torsion_search(
@@ -646,11 +594,7 @@ def deterministic_torsion_search(
         raise ValueError("rotatable atom sets must exclude every configured core atom")
     ordered = tuple(torsions)
     reference_fragment_bonds = tuple(
-        _fragment_bonds(
-            geometry,
-            tuple(int(index) for index in fragment),
-            covalent_scale=protocol.covalent_bond_scale,
-        )
+        covalent_bonds(geometry, fragment, scale=protocol.covalent_bond_scale)
         for fragment in fragments.values()
     )
     records: list[Mapping[str, object]] = []

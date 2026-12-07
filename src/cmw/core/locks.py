@@ -2,6 +2,8 @@
 
 These host/PID locks do not provide scheduler or shared-cluster coordination.
 Remote-host or unreadable ownership is uncertain and therefore fails closed.
+Schema 2 owners also record the kernel process identity, so PID reuse or a
+reboot proves the owner gone; schema 1 owners keep the bare PID probe.
 """
 
 from __future__ import annotations
@@ -10,11 +12,14 @@ import json
 import os
 import socket
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
+
+from . import process_identity
 
 class LockState(str, Enum):
     ABSENT = "ABSENT"
@@ -31,6 +36,7 @@ class LockOwner:
     pid: int
     job_id: str
     created_at: str
+    identity: dict[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,23 @@ def _pid_state(pid: int) -> LockState:
     return LockState.ACTIVE_LOCAL
 
 
+def _identity_state(owner: LockOwner) -> tuple[LockState, str]:
+    identity = owner.identity
+    if (
+        not isinstance(identity, dict)
+        or identity.get("version") != 2
+        or identity.get("pid") != owner.pid
+        or identity.get("host") != owner.hostname
+    ):
+        return LockState.UNCERTAIN, "recorded identity is incomplete or inconsistent"
+    observation = process_identity.observe(identity)
+    status = process_identity.IdentityStatus
+    state = {status.VERIFIED: LockState.ACTIVE_LOCAL, status.GONE: LockState.STALE_LOCAL}
+    # A VERIFIED result is decided by the whole record, not one named check.
+    check = observation.checks.get(observation.deciding_check, {"reason": "recorded identity matches"})
+    return state.get(observation.status, LockState.UNCERTAIN), str(check["reason"])
+
+
 def inspect_lock(path: Path, *, hostname: str | None = None) -> LockInspection:
     """Diagnose lock ownership without mutating it."""
 
@@ -64,6 +87,7 @@ def inspect_lock(path: Path, *, hostname: str | None = None) -> LockInspection:
             pid=int(data["pid"]),
             job_id=str(data.get("job_id", "")),
             created_at=str(data["created_at"]),
+            identity=data.get("identity"),
         )
     except (OSError, UnicodeError, ValueError, KeyError, TypeError):
         return LockInspection(LockState.UNCERTAIN, "lock ownership is unreadable")
@@ -74,13 +98,21 @@ def inspect_lock(path: Path, *, hostname: str | None = None) -> LockInspection:
             f"lock belongs to another or unknown host: {owner.hostname}",
             owner,
         )
-    state = _pid_state(owner.pid)
+    if owner.schema_version == 1:
+        state, detail = _pid_state(owner.pid), ""
+    elif owner.schema_version == 2:
+        state, detail = _identity_state(owner)
+        detail = f": {detail}"
+    else:
+        return LockInspection(
+            LockState.UNCERTAIN, f"unsupported lock schema {owner.schema_version}", owner
+        )
     reasons = {
         LockState.ACTIVE_LOCAL: f"local owner PID {owner.pid} is active",
         LockState.STALE_LOCAL: f"local owner PID {owner.pid} is absent",
         LockState.UNCERTAIN: f"local owner PID {owner.pid} cannot be verified",
     }
-    return LockInspection(state, reasons[state], owner)
+    return LockInspection(state, reasons[state] + detail, owner)
 
 
 @contextmanager
@@ -116,6 +148,12 @@ def acquire_lock(
 
 
 def _acquire_locked(path: Path, *, job_id: str, owner_pid: int | None, replace_stale: bool) -> LockOwner:
+    pid = os.getpid() if owner_pid is None else owner_pid
+    try:
+        identity = process_identity.capture(pid)
+    except (OSError, ValueError) as exc:
+        # Refuse rather than record an owner whose PID reuse would be undetectable.
+        raise RuntimeError(f"lock owner PID {pid} cannot be identified: {exc}") from exc
     inspection = inspect_lock(path)
     if inspection.state is LockState.STALE_LOCAL and replace_stale:
         try:
@@ -126,12 +164,13 @@ def _acquire_locked(path: Path, *, job_id: str, owner_pid: int | None, replace_s
         raise RuntimeError(f"{inspection.state.value}: {inspection.reason}")
 
     owner = LockOwner(
-        schema_version=1,
+        schema_version=2,
         token=uuid4().hex,
-        hostname=socket.gethostname(),
-        pid=os.getpid() if owner_pid is None else owner_pid,
+        hostname=identity["host"],
+        pid=pid,
         job_id=job_id,
         created_at=datetime.now(timezone.utc).isoformat(),
+        identity=identity,
     )
     descriptor: int | None = None
     try:

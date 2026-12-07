@@ -104,7 +104,7 @@ class BackendObservationTests(unittest.TestCase):
 
     def test_control_session_survives_wall_clock_step_and_refuses_changed_boot_session(self):
         job = self.job()
-        with patch('cmw.jobs.process_identity.boot_session_id', return_value=str(uuid4())) as boot, \
+        with patch('cmw.core.process_identity.boot_session_id', return_value=str(uuid4())) as boot, \
                 patch('psutil.boot_time', return_value=1793633892.) as adjusted_boot:
             backend = self.make_backend(boot_provider=None)
             target = backend.target(job)

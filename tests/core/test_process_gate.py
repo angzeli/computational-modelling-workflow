@@ -1,19 +1,33 @@
 """Synthetic, calculation-free startup workload gate tests."""
 
 from dataclasses import replace
-import subprocess
+import errno
+import os
+import sys
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+import psutil
+
+from cmw.core import process_identity
 from cmw.core.process_gate import (
     ProcessGate, ProcessGateError, ProcessObservation,
-    parse_process_table, sample_processes, wait_for_release,
+    sample_processes, wait_for_release,
 )
 
 
 def record(pid, ppid=1, pgid=1, second=0, uid=501, executable="worker"):
-    return ProcessObservation(uid, pid, ppid, pgid,
-                              f"Tue Sep 8 10:00:{second:02d} 2026", "S", executable)
+    return ProcessObservation(uid, pid, ppid, pgid, 1_000_000 + second, "sleeping", executable)
+
+
+def fake_process(pid, ppid=1, uid=501, executable="worker", status="sleeping"):
+    process = MagicMock(pid=pid)
+    process.uids.return_value = SimpleNamespace(real=uid, effective=uid)
+    process.ppid.return_value = ppid
+    process.status.return_value = status
+    process.name.return_value = executable
+    return process
 
 
 class ProcessGateTests(unittest.TestCase):
@@ -74,14 +88,7 @@ class ProcessGateTests(unittest.TestCase):
     def test_zombie_is_exited(self):
         root = record(10, executable="target")
         gate = self.gate([root])
-        self.assertEqual(gate.update([replace(root, state="Z")]), ())
-
-    def test_parse_spaces_and_malformed_fails_closed(self):
-        text = "501 10 1 10 Tue Sep  8 10:00:00 2026 S /a path/worker\n"
-        self.assertEqual(parse_process_table(text)[0].executable, "/a path/worker")
-        for bad in ("bad row", text + text):
-            with self.assertRaises(ProcessGateError):
-                parse_process_table(bad)
+        self.assertEqual(gate.update([replace(root, state=psutil.STATUS_ZOMBIE)]), ())
 
     def test_sampling_error_never_releases(self):
         gate = self.gate([record(10, executable="target")])
@@ -111,43 +118,56 @@ class ProcessGateTests(unittest.TestCase):
                          clock=lambda: 0., observe=events.append)
         self.assertEqual(events, [(root,), ()])
 
-    def test_sampler_wraps_command_errors(self):
-        errors = [
-            OSError("ps unavailable"),
-            subprocess.CalledProcessError(1, ["/bin/ps"]),
-            subprocess.TimeoutExpired(["/bin/ps"], 10),
-        ]
-        for error in errors:
-            with self.subTest(error=type(error).__name__):
-                with patch("cmw.core.process_gate.subprocess.run", side_effect=error):
-                    with self.assertRaisesRegex(ProcessGateError, "Process sampling failed") as caught:
-                        sample_processes()
-                self.assertIs(caught.exception.__cause__, error)
-
-    def test_sampler_parses_output_and_checks_observer(self):
-        text = "501 10 1 10 Tue Sep  8 10:00:00 2026 S /a path/worker\n"
-        completed = subprocess.CompletedProcess(["/bin/ps"], 0, stdout=text)
-        with patch("cmw.core.process_gate.subprocess.run", return_value=completed), \
+    def sample(self, processes, evidence=lambda pid: (1_000_000, False), pgid=lambda pid: 10):
+        with patch.object(psutil, "process_iter", return_value=processes), \
+             patch.object(process_identity, "process_evidence", side_effect=evidence), \
+             patch("cmw.core.process_gate.os.getpgid", side_effect=pgid), \
              patch("cmw.core.process_gate.os.getpid", return_value=10), \
              patch("cmw.core.process_gate.os.getuid", return_value=501):
-            self.assertEqual(sample_processes(), (record(10, pgid=10, executable="/a path/worker"),))
+            return sample_processes()
+
+    def test_sampler_wraps_read_errors(self):
+        errors = [psutil.AccessDenied(10), PermissionError(errno.EACCES, "denied"),
+                  OSError(errno.EIO, "Inconsistent kernel process record")]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                def evidence(pid):
+                    raise error
+                with self.assertRaisesRegex(ProcessGateError, "Process sampling failed") as caught:
+                    self.sample([fake_process(10)], evidence=evidence)
+                self.assertIs(caught.exception.__cause__, error)
+
+    def test_sampler_binds_kernel_start_token_and_checks_observer(self):
+        processes = [MagicMock(pid=0), fake_process(10, executable="/a path/worker")]
+        self.assertEqual(self.sample(processes), (record(10, pgid=10, executable="/a path/worker"),))
+        zombie = self.sample([fake_process(10)], evidence=lambda pid: (1_000_000, True))
+        self.assertEqual(zombie[0].state, psutil.STATUS_ZOMBIE)
+        self.assertFalse(zombie[0].running)
+
+    def test_sampler_omits_processes_that_exit_or_change_identity(self):
+        tokens = iter([1, 2])
+        def evidence(pid):
+            if pid == 11:
+                raise process_identity.ConfirmedProcessAbsence(errno.ESRCH, "PID is absent")
+            return (next(tokens), False) if pid == 12 else (1_000_000, False)
+        gone = fake_process(13)
+        gone.uids.side_effect = psutil.NoSuchProcess(13)
+        processes = [fake_process(10), fake_process(11), fake_process(12), gone]
+        self.assertEqual([p.pid for p in self.sample(processes, evidence=evidence)], [10])
 
     def test_sampler_rejects_missing_or_wrong_uid_observer(self):
-        for text in ("", "501 11 1 10 Tue Sep  8 10:00:00 2026 S worker\n",
-                     "502 10 1 10 Tue Sep  8 10:00:00 2026 S worker\n"):
-            with self.subTest(text=text):
-                completed = subprocess.CompletedProcess(["/bin/ps"], 0, stdout=text)
-                with patch("cmw.core.process_gate.subprocess.run", return_value=completed), \
-                     patch("cmw.core.process_gate.os.getpid", return_value=10), \
-                     patch("cmw.core.process_gate.os.getuid", return_value=501):
-                    with self.assertRaisesRegex(ProcessGateError, "does not contain this observer"):
-                        sample_processes()
+        for processes in ([], [fake_process(11)], [fake_process(10, uid=502)]):
+            with self.subTest(processes=[p.pid for p in processes]):
+                with self.assertRaisesRegex(ProcessGateError, "does not contain this observer"):
+                    self.sample(processes)
 
-    def test_sampler_rejects_malformed_output(self):
-        completed = subprocess.CompletedProcess(["/bin/ps"], 0, stdout="bad row\n")
-        with patch("cmw.core.process_gate.subprocess.run", return_value=completed):
-            with self.assertRaisesRegex(ProcessGateError, "Unparseable process row"):
-                sample_processes()
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "native kernel")
+    def test_live_census_contains_observer_with_its_kernel_identity(self):
+        observer = [p for p in sample_processes() if p.pid == os.getpid()]
+        self.assertEqual(len(observer), 1)
+        self.assertEqual(observer[0].started, process_identity.capture()["start_token"])
+        self.assertEqual(observer[0].uid, os.getuid())
+        self.assertTrue(observer[0].running)
 
     def test_heartbeat_boundary_and_timer_reset(self):
         root = record(10, executable="target")

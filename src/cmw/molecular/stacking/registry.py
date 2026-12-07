@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import math
 from pathlib import Path
 from typing import Mapping
 
@@ -24,12 +23,7 @@ from .models import (
     PeriodicPairDefinition,
     StackingGeometry,
     core_frame,
-    cross,
-    dot,
-    norm,
-    scale,
-    subtract,
-    unit,
+    measure_core_registry,
 )
 
 
@@ -204,33 +198,17 @@ def extract_stacking_template(
         )
         for component in COMPONENTS
     }
-    frame_a = core_frame(points["A"])
-    frame_b = core_frame(points["B"])
-    axis = frame_a.normal
-    displacement = subtract(frame_b.centroid, frame_a.centroid)
-    if dot(axis, displacement) < 0:
-        axis = scale(axis, -1.0)
-    plane_separation = dot(displacement, axis)
-    slip_global = subtract(displacement, scale(axis, plane_separation))
-    slip_local = (
-        dot(slip_global, frame_a.x_axis),
-        dot(slip_global, frame_a.y_axis),
-        0.0,
-    )
-    projected_x_b = subtract(frame_b.x_axis, scale(axis, dot(frame_b.x_axis, axis)))
-    projected_x_b = unit(projected_x_b, name="second core in-plane axis")
-    rotation = math.degrees(
-        math.atan2(
-            dot(cross(frame_a.x_axis, projected_x_b), axis),
-            dot(frame_a.x_axis, projected_x_b),
-        )
+    registry = measure_core_registry(
+        core_frame(points["A"]),
+        core_frame(points["B"]),
+        convention="displacement_oriented",
     )
     measured = StackingGeometry(
-        axis,
-        plane_separation,
-        norm(displacement),
-        slip_local,
-        rotation,
+        registry.stacking_axis,
+        registry.plane_separation_angstrom,
+        registry.centroid_separation_angstrom,
+        registry.slip_vector_angstrom,
+        registry.rotation_degrees,
     )
     metadata = {
         "source": {

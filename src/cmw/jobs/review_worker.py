@@ -87,7 +87,7 @@ def inspect(request):
     if settings.get('spec_path'):
         if not settings.get('policy_path'):
             raise JobsError('An explicit policy is required with a finalization specification')
-        from cmw.periodic.vasp.result_binding import _validate_spec, _resolved_spec
+        from cmw.periodic.vasp.result_execution import _validate_spec, _resolved_spec
         spec, source = read_json_source(settings['spec_path'], 'review_spec')
         spec_sources.append(source)
         selected = _resolved_spec(_validate_spec(spec), Path(settings['spec_path']).parent)['execution']
