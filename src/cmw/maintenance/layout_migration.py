@@ -1,8 +1,9 @@
-"""Transactional migration and version-aware resolution for execution layouts.
+"""One-time transactional migration of execution layouts from v1 to v2.
 
 The filesystem path is not scientific identity.  Migration moves target trees
 with same-filesystem renames, preserves v1 records byte-for-byte, and records an
-overlay that maps immutable historical paths to their v2 locations.
+overlay that maps immutable historical paths to their v2 locations.  Runtime
+resolution through that overlay lives in :mod:`cmw.core.execution_layout`.
 """
 
 from __future__ import annotations
@@ -17,19 +18,23 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import tempfile
 from typing import Any, Callable, Mapping, Sequence
 
-from .execution_layout import (
+from cmw.core.execution_layout import (
     DEFAULT_SHORT_TARGET_ID_WIDTH,
+    MIGRATION_REGISTRY_SCHEMA_VERSION,
     ExecutionLayout,
     ExecutionLayoutError,
     ExecutionLayoutVersion,
     TARGET_MANIFEST_FILENAME,
     build_target_manifest,
     execution_target_directory_v2,
+    load_migration_registry,
+    migration_registry_path,
     write_target_manifest,
 )
+from cmw.core.locks import LockState, acquire_lock, campaign_mutation_lock_path, inspect_lock, release_lock
+from cmw.core.provenance import atomic_write_json, file_hash, read_json, stable_hash
 from .mutable_metadata import (
     DEFAULT_FULL_COPY_MAX_BYTES,
     DEFAULT_STRUCTURED_PATCH_MAX_BACKUP_BYTES,
@@ -42,12 +47,12 @@ from .mutable_metadata import (
     apply_structured_json_patch,
     plan_structured_json_patch,
 )
-from .locks import LockState, acquire_lock, campaign_mutation_lock_path, inspect_lock, release_lock
-from .provenance import atomic_write_json, file_hash, read_json, stable_hash
 
 
 MIGRATION_SCHEMA_VERSION = 2
-MIGRATION_REGISTRY_SCHEMA_VERSION = 1
+# Journals before schema 3 embedded the whole plan in every progress write.
+MIGRATION_JOURNAL_SCHEMA_VERSION = 3
+MUTABLE_REFERENCE_CONTRACT_VERSION = 2
 MIGRATION_TOOL_VERSION = "cmw-execution-layout-migration/2"
 SCIENTIFIC_HASH_SUFFIXES = {
     ".out",
@@ -155,16 +160,8 @@ class MutableReference:
     changes: tuple[StructuredFieldPatch, ...] = ()
     projected_backup_bytes: int = 0
     unsafe_reason: str | None = None
-    contract_version: int = 2
 
     def to_dict(self) -> dict[str, object]:
-        if self.contract_version == 1:
-            return {
-                "path": self.path,
-                "sha256": self.sha256,
-                "replacements": self.replacements,
-                "update_mode": self.update_mode,
-            }
         return {
             "path": self.path,
             "sha256": self.sha256,
@@ -179,7 +176,7 @@ class MutableReference:
             "changes": [item.to_dict() for item in self.changes],
             "projected_backup_bytes": self.projected_backup_bytes,
             "unsafe_reason": self.unsafe_reason,
-            "contract_version": self.contract_version,
+            "contract_version": MUTABLE_REFERENCE_CONTRACT_VERSION,
         }
 
 
@@ -228,7 +225,7 @@ class MigrationPlan:
         return sum(item.physical_bytes for item in self.targets)
 
     def identity_payload(self) -> dict[str, object]:
-        payload = {
+        return {
             "schema_version": self.schema_version,
             "tool_version": self.tool_version,
             "campaign_id": self.campaign_id,
@@ -245,10 +242,8 @@ class MigrationPlan:
                 self.immutable_records_left_untouched
             ),
             "blockers": list(self.blockers),
+            "mutable_backup_policy": dict(self.mutable_backup_policy),
         }
-        if self.schema_version >= 2:
-            payload["mutable_backup_policy"] = dict(self.mutable_backup_policy)
-        return payload
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -899,89 +894,17 @@ def build_migration_plan(
     )
 
 
-def migration_registry_path(campaign_root: Path | str) -> Path:
-    return Path(campaign_root).resolve() / ".cmw" / "layout-migrations" / "registry.json"
+def _load_registry(campaign_root: Path | str) -> dict[str, Any]:
+    """Read the committed overlay, reporting damage with migration exit codes."""
 
-
-def load_migration_registry(campaign_root: Path | str) -> dict[str, Any]:
-    path = migration_registry_path(campaign_root)
-    if not path.is_file():
-        return {"schema_version": MIGRATION_REGISTRY_SCHEMA_VERSION, "migrations": [], "paths": {}}
-    value = read_json(path)
-    if value.get("schema_version") != MIGRATION_REGISTRY_SCHEMA_VERSION or not isinstance(value.get("paths"), Mapping):
+    try:
+        return load_migration_registry(campaign_root)
+    except ExecutionLayoutError as exc:
         raise LayoutMigrationError(
-            "INVALID_MIGRATION_REGISTRY",
-            str(path),
+            exc.code,
+            str(exc).removeprefix(f"{exc.code}: "),
             MigrationExitCode.BLOCKED,
-        )
-    return value
-
-
-def _registry_overlay(campaign_root: Path, old_path: Path) -> Path | None:
-    registry = load_migration_registry(campaign_root)
-    value = registry.get("paths", {}).get(str(old_path))
-    if isinstance(value, Mapping) and value.get("new_path"):
-        return Path(str(value["new_path"]))
-    return None
-
-
-def resolve_target(
-    campaign_root: Path | str,
-    *,
-    full_target_id: str,
-    scientific_leaf: Path | str | None = None,
-    operational_stage: str | None = None,
-    short_id_width: int = DEFAULT_SHORT_TARGET_ID_WIDTH,
-    legacy_path: Path | str | None = None,
-) -> Path:
-    """Resolve v2, native v1, or registry-migrated targets by full identity."""
-
-    root = Path(campaign_root).resolve()
-    if legacy_path is not None:
-        legacy = Path(legacy_path)
-        overlaid = _registry_overlay(root, legacy)
-        if overlaid is not None:
-            return overlaid
-        if legacy.is_dir():
-            return legacy.resolve()
-    if scientific_leaf is not None:
-        candidate = execution_target_directory_v2(
-            scientific_leaf,
-            target_identifier=full_target_id,
-            operational_stage=operational_stage,
-            short_id_width=short_id_width,
-        )
-        manifest = candidate / TARGET_MANIFEST_FILENAME
-        if manifest.is_file() and read_json(manifest).get("full_target_id") == full_target_id:
-            return candidate
-    for manifest in root.rglob(TARGET_MANIFEST_FILENAME):
-        if manifest.is_file() and read_json(manifest).get("full_target_id") == full_target_id:
-            return manifest.parent
-    for target_path in root.rglob("target.json"):
-        target = _target_payload(read_json(target_path))
-        if target.get("target_id") == full_target_id:
-            return target_path.parent
-    raise LayoutMigrationError(
-        "TARGET_NOT_FOUND", full_target_id, MigrationExitCode.INVALID_ARGUMENT
-    )
-
-
-def resolve_attempt(
-    campaign_root: Path | str,
-    *,
-    full_target_id: str,
-    attempt_id: str,
-    **target_arguments: object,
-) -> Path:
-    target = resolve_target(
-        campaign_root, full_target_id=full_target_id, **target_arguments
-    )
-    attempt = target / "attempts" / attempt_id
-    if not attempt.is_dir():
-        raise LayoutMigrationError(
-            "ATTEMPT_NOT_FOUND", str(attempt), MigrationExitCode.INVALID_ARGUMENT
-        )
-    return attempt
+        ) from exc
 
 
 def _replace_paths(value: object, replacements: Mapping[str, str]) -> object:
@@ -1000,38 +923,94 @@ def _journal_path(root: Path, transaction_id: str) -> Path:
     return root / ".cmw" / "layout-migrations" / "transactions" / f"{transaction_id}.json"
 
 
+def _journal_plan_path(root: Path, transaction_id: str) -> Path:
+    return _journal_path(root, transaction_id).with_suffix(".plan.json")
+
+
+# Per-record fields that change during a transaction; the rest derive from the plan.
+_MUTABLE_PROGRESS_FIELDS = (
+    "apply_status",
+    "rollback_status",
+    "backup_location",
+    "postimage_sha256",
+)
+
+
+def _write_journal_plan(plan: MigrationPlan) -> None:
+    """Store the authoritative plan once per transaction, beside its journal."""
+
+    path = _journal_plan_path(Path(plan.campaign_root), plan.plan_sha256[:20])
+    if not path.is_file():
+        atomic_write_json(path, plan.to_dict())
+
+
 def _write_journal(
     path: Path,
     *,
     state: MigrationState,
     plan: MigrationPlan,
     moved: Sequence[str],
+    mutable_records: Sequence[Mapping[str, object]],
     error: str | None = None,
-    mutable_records: Sequence[Mapping[str, object]] | None = None,
 ) -> None:
-    if mutable_records is None and path.is_file():
-        try:
-            existing = read_json(path).get("mutable_records")
-        except (OSError, ValueError, TypeError):
-            existing = None
-        if isinstance(existing, list):
-            mutable_records = [dict(item) for item in existing if isinstance(item, Mapping)]
-    if mutable_records is None:
-        mutable_records = _initial_mutable_record_states(plan)
     atomic_write_json(
         path,
         {
-            "schema_version": MIGRATION_SCHEMA_VERSION,
+            "schema_version": MIGRATION_JOURNAL_SCHEMA_VERSION,
             "transaction_id": plan.plan_sha256[:20],
             "state": state.value,
             "plan_sha256": plan.plan_sha256,
             "campaign_root": plan.campaign_root,
             "moved_target_ids": list(moved),
             "error": error,
-            "mutable_records": [dict(item) for item in mutable_records],
-            "plan": plan.to_dict(),
+            "mutable_records": [
+                {
+                    "path": item.get("path"),
+                    **{key: item.get(key) for key in _MUTABLE_PROGRESS_FIELDS},
+                }
+                for item in mutable_records
+            ],
         },
     )
+
+
+def _unsupported_schema(kind: str, version: object) -> LayoutMigrationError:
+    return LayoutMigrationError(
+        "UNSUPPORTED_PLAN_SCHEMA",
+        f"{kind} schema_version {version!r} is not supported; "
+        "re-plan with the current tool",
+        MigrationExitCode.STALE_PLAN,
+    )
+
+
+def _load_transaction(
+    root: Path, transaction_id: str
+) -> tuple[dict[str, Any], MigrationPlan, list[dict[str, object]]]:
+    """Return a journal, its authoritative plan and its mutable-record states."""
+
+    record = read_json(_journal_path(root, transaction_id))
+    version = record.get("schema_version")
+    if version == 2 and isinstance(record.get("plan"), Mapping):
+        # Schema-2 journals embed the plan and full mutable-record states.
+        plan = migration_plan_from_mapping(dict(record["plan"]))
+        stored = record.get("mutable_records")
+        if isinstance(stored, list) and len(stored) == len(plan.mutable_references):
+            return record, plan, [dict(item) for item in stored if isinstance(item, Mapping)]
+        return record, plan, _initial_mutable_record_states(plan)
+    if version != MIGRATION_JOURNAL_SCHEMA_VERSION:
+        raise _unsupported_schema("migration journal", version)
+    plan = migration_plan_from_mapping(read_json(_journal_plan_path(root, transaction_id)))
+    if plan.plan_sha256 != record.get("plan_sha256"):
+        raise StaleMigrationPlan("journaled plan does not match its transaction")
+    states = _initial_mutable_record_states(plan)
+    progress = record.get("mutable_records")
+    if isinstance(progress, list) and len(progress) == len(states):
+        for state, item in zip(states, progress):
+            if isinstance(item, Mapping):
+                state.update(
+                    {key: item[key] for key in _MUTABLE_PROGRESS_FIELDS if key in item}
+                )
+    return record, plan, states
 
 
 def _initial_mutable_record_states(plan: MigrationPlan) -> list[dict[str, object]]:
@@ -1062,15 +1041,6 @@ def _initial_mutable_record_states(plan: MigrationPlan) -> list[dict[str, object
             }
         )
     return records
-
-
-def _mutable_states_from_journal(
-    record: Mapping[str, object], plan: MigrationPlan
-) -> list[dict[str, object]]:
-    stored = record.get("mutable_records")
-    if isinstance(stored, list) and len(stored) == len(plan.mutable_references):
-        return [dict(item) for item in stored if isinstance(item, Mapping)]
-    return _initial_mutable_record_states(plan)
 
 
 def _backup_metadata(
@@ -1155,15 +1125,7 @@ def _update_mutable_metadata(
         path = Path(reference.path)
         current_sha256 = file_hash(path)
         strategy = MutableBackupStrategy(reference.backup_strategy)
-        if reference.contract_version == 1:
-            if current_sha256 == reference.sha256:
-                if reference.update_mode == "stream_text":
-                    _stream_replace_paths(path, replacements)
-                else:
-                    atomic_write_json(path, _replace_paths(read_json(path), replacements))
-            state["postimage_sha256"] = file_hash(path)
-            state["apply_status"] = "APPLIED"
-        elif current_sha256 == reference.postimage_sha256:
+        if current_sha256 == reference.postimage_sha256:
             state["apply_status"] = "APPLIED"
         elif current_sha256 != reference.sha256:
             raise LayoutMigrationError(
@@ -1206,35 +1168,8 @@ def _update_mutable_metadata(
             on_record(reference)
 
 
-def _stream_replace_paths(path: Path, replacements: Mapping[str, str]) -> None:
-    """Atomically replace literal JSON path strings without loading a large record."""
-
-    encoded = _encoded_replacements(replacements)
-    pattern = _replacement_pattern(encoded)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".migration.tmp", dir=path.parent
-    )
-    temporary = Path(temporary_name)
-    try:
-        with path.open("rb") as source, os.fdopen(descriptor, "wb") as destination:
-            for line in source:
-                updated = pattern.sub(lambda match: encoded[match.group(0)], line)
-                destination.write(updated)
-            destination.flush()
-            os.fsync(destination.fileno())
-        shutil.copystat(path, temporary, follow_symlinks=False)
-        os.replace(temporary, path)
-    except Exception:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-        raise
-
-
 def _registry_record(plan: MigrationPlan, transaction_id: str) -> dict[str, Any]:
-    path = migration_registry_path(plan.campaign_root)
-    registry = load_migration_registry(plan.campaign_root)
+    registry = _load_registry(plan.campaign_root)
     paths = dict(registry.get("paths", {}))
     for target in plan.targets:
         paths[target.source_path] = {
@@ -1402,12 +1337,62 @@ def _apply_migration_plan_locked(
             MigrationExitCode.INVALID_ARGUMENT,
         )
     evidence.mkdir(parents=True, exist_ok=True)
+    _execute_plan(
+        plan,
+        evidence_directory=evidence,
+        mutable_records=_initial_mutable_record_states(plan),
+        fault_hook=_fault_hook,
+        resuming=False,
+    )
+    transaction_id = plan.plan_sha256[:20]
+    return {
+        "status": MigrationState.COMMITTED.value,
+        "transaction_id": transaction_id,
+        "plan_sha256": plan.plan_sha256,
+        "target_count": len(plan.targets),
+        "attempt_count": plan.attempt_count,
+        "registry_path": str(migration_registry_path(root)),
+        "journal_path": str(_journal_path(root, transaction_id)),
+    }
+
+
+def _pending_move(target: TargetMigration) -> bool:
+    """Return whether a target still has to move; any other state fails closed."""
+
+    source = Path(target.source_path)
+    destination = Path(target.destination_path)
+    if source.is_dir() and not os.path.lexists(destination):
+        return True
+    if not source.exists() and destination.is_dir():
+        return False
+    raise LayoutMigrationError(
+        "AMBIGUOUS_MOVE_STATE",
+        f"cannot resume {source} -> {destination}",
+        MigrationExitCode.ROLLBACK_REQUIRED,
+    )
+
+
+def _execute_plan(
+    plan: MigrationPlan,
+    *,
+    evidence_directory: Path,
+    mutable_records: list[dict[str, object]],
+    fault_hook: FaultHook | None,
+    resuming: bool,
+) -> None:
+    """Run or continue one journaled transaction; apply and resume share it."""
+
+    # Every target must be exactly moved or not yet moved, and the overlay that
+    # will record them must be readable, before any mutation.
+    for target in plan.targets:
+        _pending_move(target)
+    root = Path(plan.campaign_root)
+    _load_registry(root)
     transaction_id = plan.plan_sha256[:20]
     journal = _journal_path(root, transaction_id)
     moved: list[str] = []
-    mutable_records = _initial_mutable_record_states(plan)
 
-    def transition(state: MigrationState, target_id: str | None = None) -> None:
+    def transition(state: MigrationState, selected: str | None = None) -> None:
         _write_journal(
             journal,
             state=state,
@@ -1415,58 +1400,35 @@ def _apply_migration_plan_locked(
             moved=moved,
             mutable_records=mutable_records,
         )
-        if _fault_hook is not None:
-            _fault_hook(state, target_id)
+        if fault_hook is not None:
+            fault_hook(state, selected)
 
+    _write_journal_plan(plan)
     try:
-        transition(MigrationState.PLANNED)
-        _backup_metadata(plan, evidence, transaction_id, mutable_records)
+        if not resuming:
+            transition(MigrationState.PLANNED)
+        _backup_metadata(plan, evidence_directory, transaction_id, mutable_records)
         transition(MigrationState.STAGING)
         for target in plan.targets:
             Path(target.destination_path).parent.mkdir(parents=True, exist_ok=True)
         transition(MigrationState.MOVING)
         for target in plan.targets:
-            source = Path(target.source_path)
-            destination = Path(target.destination_path)
-            if source.is_dir() and not os.path.lexists(destination):
-                os.replace(source, destination)
-            elif not source.exists() and destination.is_dir():
-                pass
-            else:
-                raise LayoutMigrationError(
-                    "AMBIGUOUS_MOVE_STATE",
-                    f"cannot resume {source} -> {destination}",
-                    MigrationExitCode.ROLLBACK_REQUIRED,
-                )
+            if _pending_move(target):
+                os.replace(target.source_path, target.destination_path)
             moved.append(target.full_target_id)
-            _write_journal(
-                journal,
-                state=MigrationState.MOVING,
-                plan=plan,
-                moved=moved,
-                mutable_records=mutable_records,
-            )
-            if _fault_hook is not None:
-                _fault_hook(MigrationState.MOVING, target.full_target_id)
+            transition(MigrationState.MOVING, target.full_target_id)
         transition(MigrationState.METADATA_UPDATING)
         for target in plan.targets:
             write_target_manifest(
                 Path(target.destination_path) / TARGET_MANIFEST_FILENAME,
                 target.target_manifest,
             )
-        def mutable_updated(reference: MutableReference) -> None:
-            _write_journal(
-                journal,
-                state=MigrationState.METADATA_UPDATING,
-                plan=plan,
-                moved=moved,
-                mutable_records=mutable_records,
-            )
-            if _fault_hook is not None:
-                _fault_hook(MigrationState.METADATA_UPDATING, reference.path)
-
         _update_mutable_metadata(
-            plan, mutable_records, on_record=mutable_updated
+            plan,
+            mutable_records,
+            on_record=lambda reference: transition(
+                MigrationState.METADATA_UPDATING, reference.path
+            ),
         )
         transition(MigrationState.VALIDATING)
         for target in plan.targets:
@@ -1490,15 +1452,6 @@ def _apply_migration_plan_locked(
         raise LayoutMigrationError(
             "MIGRATION_INTERRUPTED", str(exc), MigrationExitCode.ROLLBACK_REQUIRED
         ) from exc
-    return {
-        "status": MigrationState.COMMITTED.value,
-        "transaction_id": transaction_id,
-        "plan_sha256": plan.plan_sha256,
-        "target_count": len(plan.targets),
-        "attempt_count": plan.attempt_count,
-        "registry_path": str(migration_registry_path(root)),
-        "journal_path": str(journal),
-    }
 
 
 def rollback_migration(
@@ -1521,9 +1474,8 @@ def _rollback_migration_locked(
     evidence_directory: Path | str,
 ) -> Mapping[str, object]:
     journal_path = _journal_path(root, transaction_id)
-    record = read_json(journal_path)
-    plan = migration_plan_from_mapping(dict(record["plan"]))
-    mutable_records = _mutable_states_from_journal(record, plan)
+    _, plan, mutable_records = _load_transaction(root, transaction_id)
+    _write_journal_plan(plan)
     _write_journal(
         journal_path,
         state=MigrationState.ROLLING_BACK,
@@ -1538,16 +1490,7 @@ def _rollback_migration_locked(
         destination = Path(reference.path)
         current_sha256 = file_hash(destination)
         strategy = MutableBackupStrategy(reference.backup_strategy)
-        if reference.contract_version == 1:
-            backup = backup_root / destination.relative_to(root)
-            if not backup.is_file() or file_hash(backup) != reference.sha256:
-                raise LayoutMigrationError(
-                    "MUTABLE_RECORD_BACKUP_MISMATCH",
-                    str(destination),
-                    MigrationExitCode.ROLLBACK_REQUIRED,
-                )
-            shutil.copy2(backup, destination, follow_symlinks=False)
-        elif current_sha256 == reference.sha256:
+        if current_sha256 == reference.sha256:
             pass
         elif current_sha256 != reference.postimage_sha256:
             raise LayoutMigrationError(
@@ -1617,7 +1560,7 @@ def _rollback_migration_locked(
                 f"cannot rollback {destination} -> {source}",
                 MigrationExitCode.ROLLBACK_REQUIRED,
             )
-    registry = load_migration_registry(root)
+    registry = _load_registry(root)
     if migration_registry_path(root).is_file():
         paths = {
             key: value
@@ -1649,18 +1592,16 @@ def audit_migration(
     """Revalidate a committed transaction without mutating campaign state."""
 
     root, _ = _campaign_paths(campaign)
-    journal_path = _journal_path(root, transaction_id)
-    record = read_json(journal_path)
+    record, plan, _ = _load_transaction(root, transaction_id)
     if MigrationState(str(record.get("state"))) is not MigrationState.COMMITTED:
         raise LayoutMigrationError(
             "TRANSACTION_NOT_COMMITTED",
             str(record.get("state")),
             MigrationExitCode.BLOCKED,
         )
-    plan = migration_plan_from_mapping(dict(record["plan"]))
     for target in plan.targets:
         _validate_destination(target)
-    registry = load_migration_registry(root)
+    registry = _load_registry(root)
     paths = registry.get("paths", {})
     expected_registry_entries = len(plan.targets) + plan.attempt_count
     matching_entries = sum(
@@ -1681,7 +1622,7 @@ def audit_migration(
             if file_hash(path) != reference.sha256:
                 stale_mutable.append(str(path))
             continue
-        if reference.update_mode in {"stream_text", "structured_patch"}:
+        if reference.update_mode == "structured_patch":
             count = _stream_reference_count(path, replacements)
         else:
             count = _replacement_count(read_json(path), replacements)
@@ -1716,6 +1657,8 @@ def audit_migration(
 
 
 def migration_plan_from_mapping(value: Mapping[str, Any]) -> MigrationPlan:
+    if value.get("schema_version") != MIGRATION_SCHEMA_VERSION:
+        raise _unsupported_schema("migration plan", value.get("schema_version"))
     targets = tuple(
         TargetMigration(
             full_target_id=str(item["full_target_id"]),
@@ -1737,22 +1680,14 @@ def migration_plan_from_mapping(value: Mapping[str, Any]) -> MigrationPlan:
         )
         for item in value.get("targets", ())
     )
-    plan_schema_version = int(value.get("schema_version", 1))
     mutable_references: list[MutableReference] = []
     for item in value.get("mutable_references", ()):
         if not isinstance(item, Mapping):
             raise StaleMigrationPlan("invalid mutable-reference record")
-        if "backup_strategy" not in item:
-            mutable_references.append(
-                MutableReference(
-                    path=str(item["path"]),
-                    sha256=str(item["sha256"]),
-                    replacements=int(item["replacements"]),
-                    update_mode=str(item.get("update_mode", "json")),
-                    contract_version=1,
-                )
+        if item.get("contract_version") != MUTABLE_REFERENCE_CONTRACT_VERSION:
+            raise _unsupported_schema(
+                "mutable-reference contract", item.get("contract_version")
             )
-            continue
         mutable_references.append(
             MutableReference(
                 path=str(item["path"]),
@@ -1791,7 +1726,6 @@ def migration_plan_from_mapping(value: Mapping[str, Any]) -> MigrationPlan:
                     if item.get("unsafe_reason") is not None
                     else None
                 ),
-                contract_version=int(item.get("contract_version", 2)),
             )
         )
     plan = MigrationPlan(
@@ -1811,11 +1745,9 @@ def migration_plan_from_mapping(value: Mapping[str, Any]) -> MigrationPlan:
             str(item) for item in value.get("immutable_records_left_untouched", ())
         ),
         blockers=tuple(str(item) for item in value.get("blockers", ())),
-        mutable_backup_policy=dict(
-            value.get("mutable_backup_policy", MutableBackupPolicy().to_dict())
-        ),
-        tool_version=str(value.get("tool_version", "cmw-execution-layout-migration/1")),
-        schema_version=plan_schema_version,
+        mutable_backup_policy=dict(value["mutable_backup_policy"]),
+        tool_version=str(value["tool_version"]),
+        schema_version=MIGRATION_SCHEMA_VERSION,
     )
     stored = value.get("plan_sha256")
     if stored not in (None, plan.plan_sha256):
@@ -1847,8 +1779,7 @@ def _resume_migration_locked(
     evidence_directory: Path | str,
     _fault_hook: FaultHook | None,
 ) -> Mapping[str, object]:
-    record = read_json(_journal_path(root, transaction_id))
-    plan = migration_plan_from_mapping(dict(record["plan"]))
+    record, plan, mutable_records = _load_transaction(root, transaction_id)
     state = MigrationState(str(record["state"]))
     if state is MigrationState.COMMITTED:
         return {
@@ -1862,107 +1793,16 @@ def _resume_migration_locked(
         )
     # Reconstructing a fresh v1 plan is impossible after the first rename;
     # the journaled plan is authoritative and each move is checked explicitly.
-    return _resume_journaled_plan(
+    _execute_plan(
         plan,
         evidence_directory=Path(evidence_directory),
+        mutable_records=mutable_records,
         fault_hook=_fault_hook,
-        mutable_records=_mutable_states_from_journal(record, plan),
+        resuming=True,
     )
-
-
-def _resume_journaled_plan(
-    plan: MigrationPlan,
-    *,
-    evidence_directory: Path,
-    fault_hook: FaultHook | None,
-    mutable_records: list[dict[str, object]],
-) -> Mapping[str, object]:
-    # Verify every target is in exactly one of the source or destination states.
-    for target in plan.targets:
-        source_exists = Path(target.source_path).is_dir()
-        destination_exists = Path(target.destination_path).is_dir()
-        if source_exists == destination_exists:
-            raise LayoutMigrationError(
-                "AMBIGUOUS_MOVE_STATE",
-                target.full_target_id,
-                MigrationExitCode.ROLLBACK_REQUIRED,
-            )
-    root = Path(plan.campaign_root)
-    transaction_id = plan.plan_sha256[:20]
-    journal = _journal_path(root, transaction_id)
-    moved: list[str] = []
-    try:
-        _backup_metadata(plan, evidence_directory, transaction_id, mutable_records)
-        for target in plan.targets:
-            source = Path(target.source_path)
-            destination = Path(target.destination_path)
-            if source.is_dir():
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(source, destination)
-            moved.append(target.full_target_id)
-            _write_journal(
-                journal,
-                state=MigrationState.MOVING,
-                plan=plan,
-                moved=moved,
-                mutable_records=mutable_records,
-            )
-            if fault_hook:
-                fault_hook(MigrationState.MOVING, target.full_target_id)
-        _write_journal(
-            journal,
-            state=MigrationState.METADATA_UPDATING,
-            plan=plan,
-            moved=moved,
-            mutable_records=mutable_records,
-        )
-        for target in plan.targets:
-            write_target_manifest(Path(target.destination_path) / TARGET_MANIFEST_FILENAME, target.target_manifest)
-        def mutable_updated(reference: MutableReference) -> None:
-            _write_journal(
-                journal,
-                state=MigrationState.METADATA_UPDATING,
-                plan=plan,
-                moved=moved,
-                mutable_records=mutable_records,
-            )
-            if fault_hook:
-                fault_hook(MigrationState.METADATA_UPDATING, reference.path)
-
-        _update_mutable_metadata(plan, mutable_records, on_record=mutable_updated)
-        _write_journal(
-            journal,
-            state=MigrationState.VALIDATING,
-            plan=plan,
-            moved=moved,
-            mutable_records=mutable_records,
-        )
-        for target in plan.targets:
-            _validate_destination(target)
-        _prune_empty_legacy_parents(plan)
-        atomic_write_json(migration_registry_path(root), _registry_record(plan, transaction_id))
-        _write_journal(
-            journal,
-            state=MigrationState.COMMITTED,
-            plan=plan,
-            moved=moved,
-            mutable_records=mutable_records,
-        )
-    except Exception as exc:
-        _write_journal(
-            journal,
-            state=MigrationState.RESUME_PENDING,
-            plan=plan,
-            moved=moved,
-            error=str(exc),
-            mutable_records=mutable_records,
-        )
-        if isinstance(exc, LayoutMigrationError):
-            raise
-        raise LayoutMigrationError("MIGRATION_INTERRUPTED", str(exc), MigrationExitCode.ROLLBACK_REQUIRED) from exc
     return {
         "status": MigrationState.COMMITTED.value,
-        "transaction_id": transaction_id,
+        "transaction_id": plan.plan_sha256[:20],
         "plan_sha256": plan.plan_sha256,
         "registry_path": str(migration_registry_path(root)),
     }
@@ -2003,11 +1843,7 @@ __all__ = [
     "build_migration_plan",
     "format_migration_plan",
     "inventory_tree",
-    "load_migration_registry",
     "migration_plan_from_mapping",
-    "migration_registry_path",
-    "resolve_attempt",
-    "resolve_target",
     "resume_migration",
     "rollback_migration",
 ]

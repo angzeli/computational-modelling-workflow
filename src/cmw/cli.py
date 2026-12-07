@@ -25,23 +25,6 @@ from cmw.core.execution_layout import (
     format_layout_status,
     resolve_recorded_layout,
 )
-from cmw.core.execution_layout_migration import (
-    LayoutMigrationError,
-    apply_migration_plan,
-    audit_migration,
-    build_migration_plan,
-    format_migration_plan,
-    resume_migration,
-    rollback_migration,
-)
-from cmw.core.mutable_metadata import (
-    DEFAULT_FULL_COPY_MAX_BYTES,
-    DEFAULT_STRUCTURED_PATCH_MAX_BACKUP_BYTES,
-    DEFAULT_STRUCTURED_PATCH_MAX_CHANGED_FIELDS,
-    DEFAULT_STRUCTURED_PATCH_MAX_LINE_BYTES,
-    MutableBackupPolicy,
-    MutableBackupStrategy,
-)
 from cmw.core.provenance import atomic_write_json
 
 
@@ -49,11 +32,22 @@ from cmw.core.provenance import atomic_write_json
 # scientific providers merely to explain why one of them is missing.
 COMMAND_MODULES = {
     'cleanup-attempts': 'core/attempt_cleanup.py',
-    'migrate-execution-layout': 'core/execution_layout_migration.py',
+    'migrate-execution-layout': 'maintenance/layout_migration.py',
     'execution-layout-status': 'core/execution_layout.py',
     'jobs': 'jobs/cli.py', 'nodes': 'nodes/cli.py', 'vasp': 'periodic/vasp/cli.py',
     'structure': 'structure/embedding.py', 'doctor': 'doctor/cli.py',
 }
+# The one-time layout migration is imported only when its command runs, so the
+# parser spells out the patch-or-block MutableBackupStrategy values and leaves
+# the numeric limits to MutableBackupPolicy defaults.
+_LARGE_RECORD_POLICIES = ("STRUCTURED_INVERSE_PATCH", "BLOCK_UNSAFE_LARGE_RECORD")
+_MUTABLE_POLICY_OPTIONS = (
+    "full_copy_max_bytes",
+    "structured_patch_max_changed_fields",
+    "structured_patch_max_line_bytes",
+    "structured_patch_max_backup_bytes",
+    "large_record_policy",
+)
 
 
 def _cleanup_attempts(args: argparse.Namespace) -> int:
@@ -94,6 +88,17 @@ def _cleanup_attempts(args: argparse.Namespace) -> int:
 
 
 def _migrate_execution_layout(args: argparse.Namespace) -> int:
+    from cmw.maintenance.layout_migration import (
+        LayoutMigrationError,
+        apply_migration_plan,
+        audit_migration,
+        build_migration_plan,
+        format_migration_plan,
+        resume_migration,
+        rollback_migration,
+    )
+    from cmw.maintenance.mutable_metadata import MutableBackupPolicy
+
     if args.resume or args.rollback or args.audit:
         if not args.transaction:
             raise LayoutMigrationError(
@@ -134,11 +139,11 @@ def _migrate_execution_layout(args: argparse.Namespace) -> int:
         short_id_width=args.short_id_width,
         include_roots=args.include_root,
         mutable_backup_policy=MutableBackupPolicy(
-            full_copy_max_bytes=args.full_copy_max_bytes,
-            structured_patch_max_changed_fields=args.structured_patch_max_changed_fields,
-            structured_patch_max_line_bytes=args.structured_patch_max_line_bytes,
-            structured_patch_max_backup_bytes=args.structured_patch_max_backup_bytes,
-            large_record_policy=args.large_record_policy,
+            **{
+                name: getattr(args, name)
+                for name in _MUTABLE_POLICY_OPTIONS
+                if getattr(args, name) is not None
+            },
             overlay_only_records=tuple(
                 str(path.expanduser().resolve()) for path in args.overlay_only_record
             ),
@@ -281,32 +286,12 @@ def build_parser() -> argparse.ArgumentParser:
     migration.add_argument(
         "--full-copy-max-bytes",
         type=int,
-        default=DEFAULT_FULL_COPY_MAX_BYTES,
         help="maximum mutable-record size eligible for an exact full-copy backup",
     )
-    migration.add_argument(
-        "--structured-patch-max-changed-fields",
-        type=int,
-        default=DEFAULT_STRUCTURED_PATCH_MAX_CHANGED_FIELDS,
-    )
-    migration.add_argument(
-        "--structured-patch-max-line-bytes",
-        type=int,
-        default=DEFAULT_STRUCTURED_PATCH_MAX_LINE_BYTES,
-    )
-    migration.add_argument(
-        "--structured-patch-max-backup-bytes",
-        type=int,
-        default=DEFAULT_STRUCTURED_PATCH_MAX_BACKUP_BYTES,
-    )
-    migration.add_argument(
-        "--large-record-policy",
-        choices=(
-            MutableBackupStrategy.STRUCTURED_INVERSE_PATCH.value,
-            MutableBackupStrategy.BLOCK_UNSAFE_LARGE_RECORD.value,
-        ),
-        default=MutableBackupStrategy.STRUCTURED_INVERSE_PATCH.value,
-    )
+    migration.add_argument("--structured-patch-max-changed-fields", type=int)
+    migration.add_argument("--structured-patch-max-line-bytes", type=int)
+    migration.add_argument("--structured-patch-max-backup-bytes", type=int)
+    migration.add_argument("--large-record-policy", choices=_LARGE_RECORD_POLICIES)
     migration.add_argument(
         "--overlay-only-record",
         type=Path,
@@ -342,6 +327,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _layout_migration_errors() -> tuple[type[Exception], ...]:
+    """Match migration failures without importing the maintenance package."""
+
+    module = sys.modules.get("cmw.maintenance.layout_migration")
+    return (module.LayoutMigrationError,) if module is not None else ()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
     # Doctor/version remain usable when scientific command dependencies are broken.
@@ -366,7 +358,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"cmw cleanup-attempts: {exc.code}: {exc}", file=sys.stderr)
         return int(exc.exit_code)
-    except LayoutMigrationError as exc:
+    except _layout_migration_errors() as exc:
         json_requested = bool("--json" in (argv if argv is not None else sys.argv[1:]))
         payload = {
             "status": "FAILED",
