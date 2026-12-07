@@ -12,10 +12,9 @@ from cmw.core import artifact_finalization
 from cmw.core.artifacts import ArtifactValidation, EnergyArtifact, StructureArtifact, ValidationStatus, artifact_from_dict
 from cmw.core.preparation_publication import record_publication_plan, publish_record
 from cmw.core.provenance import stable_hash
-from .result_binding import inspect_binding
-from .result_differences import field_differences
+from .result_execution import inspect_binding
 from .result_policy import load_policy, assess_result
-from .result_sources import read_json_source, revalidate_sources, same_persistent_identity
+from .result_sources import field_differences, read_json_source, revalidate_sources, same_persistent_identity
 from .results import inspect_result, compare_geometry
 
 

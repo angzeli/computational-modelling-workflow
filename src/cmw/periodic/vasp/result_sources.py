@@ -17,8 +17,6 @@ from pathlib import Path
 import stat
 from typing import BinaryIO, Iterable, Iterator
 
-from .result_differences import field_differences
-
 MAX_LINE_BYTES = 1024 * 1024
 MAX_JSON_BYTES = 4 * 1024 * 1024
 # Persistent identity across observations. ctime_ns stays part of each read's
@@ -261,6 +259,30 @@ def read_json_source(path: str | os.PathLike[str], role: str,
     except (ValueError, RecursionError) as exc:
         raise reader._error("source.invalid_json", str(exc)) from exc
     return result, reader.record
+
+
+_MISSING = object()
+
+
+def field_differences(field, stored, observed):
+    """Compare JSON by type and value, distinguishing absent fields from null."""
+    if isinstance(stored, dict) and isinstance(observed, dict):
+        differences = []
+        for key in sorted(stored.keys() | observed.keys()):
+            differences.extend(field_differences(
+                f"{field}.{key}", stored.get(key, _MISSING), observed.get(key, _MISSING)))
+        return differences
+    if isinstance(stored, list) and isinstance(observed, list):
+        differences = []
+        for index in range(max(len(stored), len(observed))):
+            differences.extend(field_differences(
+                f"{field}[{index}]", stored[index] if index < len(stored) else _MISSING,
+                observed[index] if index < len(observed) else _MISSING))
+        return differences
+    if type(stored) is type(observed) and stored == observed:
+        return []
+    return [{"field": field, "stored": {"missing": True} if stored is _MISSING else stored,
+             "observed": {"missing": True} if observed is _MISSING else observed}]
 
 
 def revalidate_sources(source_records: Iterable[dict[str, object]]) -> dict[str, object]:
