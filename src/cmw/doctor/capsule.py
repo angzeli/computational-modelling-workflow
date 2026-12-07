@@ -72,7 +72,8 @@ _FIXED_CONTEXT = frozenset((
     'LAST_REPORTED'))
 
 _COMMANDS = frozenset(('cleanup-attempts', 'migrate-execution-layout', 'execution-layout-status',
-    'jobs', 'nodes', 'vasp', 'structure', 'doctor'))
+    'jobs', 'nodes', 'vasp', 'structure', 'doctor', 'orca', 'multiwfn', 'workflows', 'scratch',
+    'storage'))
 _GRAMMARS = {
     'VASP': ('6.6.1 ordinary static/fixed-cell; bounded DAV/RMM and force tables',),
     'ORCA': ('6.1.x demonstrated DIIS/SOSCF and labelled geometry tables',),
