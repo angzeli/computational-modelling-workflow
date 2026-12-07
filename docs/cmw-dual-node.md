@@ -348,7 +348,7 @@ The smallest supported portal is **77 columns by 24 rows**. A retained
 observation shows **Last reported** in the existing frame or status line. A
 record without a receipt shows **Last reported · receipt unknown** and cannot
 authorize a command. The full caption includes the node alias, UTC receipt time
-and monotonic age. At 77 columns ordinary aliases such as `mbp_m3max` fit with
+and monotonic age. At 77 columns ordinary aliases such as `node_a` fit with
 all three. With less room, the formatter shortens the descriptive title first,
 then drops the timestamp, then the age, and finally shortens the alias. The
 full marker fits at the supported minimum. A caption temporarily narrower

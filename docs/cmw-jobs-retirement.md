@@ -103,8 +103,7 @@ itself authorize Unknown or retirement. See the
 
 ## Mini J4.1 cutover step — procedure, not execution authorization
 
-This step preserves Mini node `702779636fc14335bcf71c1395549f43`, queue
-`2b975d09e4104933b7c1c146538fbc6b` and its existing storage identities. It must
+This step preserves the Mini's existing node, queue and storage identities. It must
 run locally on the Mini only in the separately authorized cutover window, after
 the research calculation has finished. This document does not authorize
 contacting the Mini or acting on a PID now.

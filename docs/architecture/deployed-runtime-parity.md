@@ -8,8 +8,8 @@ with its regression evidence. This check supplements the
 
 ## Recorded deployment inventory
 
-The following audit used the saved 4 November 2026 inventory in
-`~/cmw-archive/cutover-inventory-20261104/`, compared with CMW
+The following audit used the saved 4 November 2026 inventory, kept in a
+private archive outside the repository, compared with CMW
 `fdeb853e2b81bb432ed97a0736d0c9232a621ea3` on 7 November. It covers all 21 runtime
 directories listed in that inventory, representing 17 distinct CMW revisions.
 The source tables are `inventory.md` Mini item 5 and MacBook item 3, with
@@ -25,8 +25,8 @@ update the dated inventory or establish parity against a later deployment
 candidate. The fresh deployed-runtime comparison and the Mini's real-VASP
 runner smoke have not been run; both remain cutover qualification steps.
 
-The recorded Mini directories are under `~/.local/share/cmw-benchmarks/runtimes/`,
-except the observer directory under `~/.local/share/cmw-observer/`. MacBook
+The recorded Mini directories are under the `runtimes/` directory of a separate
+benchmark state root, except the observer directory, which has its own root. MacBook
 runtime directories are under `~/.local/share/cmw/runtimes/`. A short directory
 label is a candidate source identity until its deployment record and installed
 content establish the association.

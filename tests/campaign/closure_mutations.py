@@ -24,7 +24,8 @@ from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 DRIVER = Path(__file__).resolve()
-HISTORICAL = '/Volumes/Scratch/cmw/CMW-integrated-correctness-2026-10-26'
+# Provenance label only: the original evidence lives outside the repository.
+HISTORICAL = '<historical-evidence-root>/CMW-integrated-correctness-2026-10-26'
 CASES = [
     dict(name='wrong-attempt-review', file='src/cmw/jobs/review.py',
          before="        if expected_attempt_id is not None and job['attempt_id'] != expected_attempt_id:",

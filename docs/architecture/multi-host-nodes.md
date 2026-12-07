@@ -54,9 +54,9 @@ updates.
 
 | ID | Decision |
 |---|---|
-| D01 | Keep existing node, queue and storage UUIDs as durable identities. Aliases become `mbp_m3max` and `mm_m5pro`. |
+| D01 | Keep existing node, queue and storage UUIDs as durable identities. Aliases become short host-neutral display names, written here as `node_a` and `node_b`. |
 | D02 | Each machine's production configuration has exactly one node enrollment, one queue (alias `main`) and one storage (alias `scratch`, outside TCC-protected folders). Each machine has one default production registry at `~/.config/cmw/nodes/connections.json` listing every node, including itself. |
-| D03 | Mini reuses node `702779636fc14335bcf71c1395549f43` and queue `2b975d09e4104933b7c1c146538fbc6b`, which hold research jobs that must be preserved; only aliases change. MacBook is enrolled fresh as `mbp_m3max`. Test enrollments are archived after confirming they hold nothing to keep. |
+| D03 | Mini reuses its existing node and queue UUIDs, which hold research jobs that must be preserved; only aliases change. MacBook is enrolled fresh as `node_a`. Test enrollments are archived after confirming they hold nothing to keep. |
 | D04 | Keep the existing integer protocol plus `capabilities`. New protocol-1 error codes require a compatibility test showing that every earlier client handles an unknown code as a refusal without crashing. |
 | D05 | Keep the persistent SSH endpoint stream and host-key pinning; add a forced-command gate that dispatches by whitelist to the endpoint or to the binary transfer endpoint. It ships only after D06. |
 | D06 | All file transfer, upload and fetch, moves to one dedicated binary transfer endpoint replacing SFTP: 16 MiB chunks, byte-offset resumption, per-chunk and whole-file SHA-256, content-addressed deduplication on the target, background QoS, disk-space preflight. Reuse the existing stable-capture, hashing, receipt and non-overwriting publication logic. |
@@ -79,7 +79,7 @@ updates.
 | D23 | The generic `Command` profile accepts only locally originated submissions. Remote submissions may use only typed profiles. New software gets a new typed profile. |
 | D25 | Clock skew: amber at ≥ 5 s, red at ≥ 60 s; no logic depends on clocks agreeing. |
 | D26 | A node-wide permanent journal with node identity and durable per-node sequence numbers (Phase 4). |
-| D29 | On battery, `mbp_m3max` accepts submissions into Hold but refuses release and dispatch. While jobs run, the controller holds a `caffeinate` assertion against idle sleep. This cannot prevent lid-close sleep on battery. |
+| D29 | On battery, `node_a` accepts submissions into Hold but refuses release and dispatch. While jobs run, the controller holds a `caffeinate` assertion against idle sleep. This cannot prevent lid-close sleep on battery. |
 | D30 | The runner's Python interpreter is pinned by the runner profile; CMW sets `CMW_MANAGED_PYTHON` explicitly at launch. No reliance on inherited environment or PATH. P1 adds profile data; P3a implements the launch path. |
 | D31 | The canonical VASP port runner is commit `4fd6fa7e4df1032a97703ce18fc6c033273d46ed`, retaining the issue #19 ownership repair from R (`3c43819`) unchanged. The synthetic-qualified pairing is CMW `8d4cfc3f71ee51696f4783c579b256f05d2e16a0` with this runner; port PR #6 changes only its CMW CI pin. Production use still requires node qualification. Runners are deployed only from clean commits as immutable snapshots under `~/.local/share`, each with a source-commit record and a SHA-256 manifest of its binaries; profiles pin them. Registered endpoint executables use an `-I -B` wrapper. Freeze runtime snapshots after build/interface preflights, before enrollment and runtime qualification. The future D18 change is based on this canonical runner and deployed as a new snapshot. P1 owns the cutover; P3a owns D18. |
 | D32 | Benchmarks and experiments never use a production queue; they use a separate sandbox namespace. Each node has exactly one production configuration. Effective immediately. |
@@ -101,15 +101,14 @@ feature and preserve existing supported operations.
 ### 3.1 Enrollment, aliases and protocol: D01–D05, D32–D33
 
 Preserve node/queue/storage UUIDs, immutable job and attempt IDs, owner bindings,
-request receipts and existing state roots. Adopt node display aliases
-`mbp_m3max` / `mm_m5pro`, queue alias `main`, storage alias `scratch` and the one
+request receipts and existing state roots. Adopt host-neutral node display aliases
+(here `node_a` / `node_b`), queue alias `main`, storage alias `scratch` and the one
 registry per machine in D02. Each registry includes its own node through the
 local backend and the other node through the existing SSH backend. Paths remain
 local enrollment data; aliases are never substituted into scientific identity.
 
 P1 must inventory existing records before any alias or enrollment work. The
-Mini node `702779636fc14335bcf71c1395549f43` and queue
-`2b975d09e4104933b7c1c146538fbc6b` are retained with their research attempts and
+Mini's existing node and queue UUIDs are retained with their research attempts and
 receipts. The Mini storage UUID must be read from that enrollment and preserved,
 not invented here. Alias migration must keep UUID-bound selections valid, update
 references atomically or refuse, and leave a recovery record. Fresh MacBook
@@ -895,7 +894,7 @@ receipts for explicit fetch-and-open and replaces hand-written selection JSON
 with file-selection UI; P6 polishes that UI. Remote source paths remain remote
 until a verified local replica exists.
 
-D29 permits `mbp_m3max` to accept submissions into Hold on battery, but refuses
+D29 permits `node_a` to accept submissions into Hold on battery, but refuses
 release and dispatch while on battery. While jobs run, the controller holds a
 `caffeinate` assertion against idle sleep. This cannot prevent lid-close sleep
 on battery. This is a future runtime policy; Phase 0 adds no power checks or
@@ -1011,13 +1010,13 @@ It accepts a finite number from 0 through 60 seconds. Zero disables grouping.
 Invalid settings generate a controller warning event and select five seconds.
 The controller pins the effective value in `controller.guard_recovery_seconds`
 in the status snapshot and workers use that same value. Events 109–208 on
-`mm_m5pro` showed 1–2 second recoveries separated by 20–40 minutes. The
+`node_b` showed 1–2 second recoveries separated by 20–40 minutes. The
 default covers these short recoveries and the one-minute maximum keeps
 distinct outages on that cadence separate. Only the latest 100 guard events are retained.
 The status snapshot shows up to 30 recent guard and 30 recent non-guard events.
 
 **Deferred cutover measurement.** After J4.1 finishes, use the D32 sandbox on
-`mm_m5pro` during an exclusive qualification window. Run the base observer
+`node_b` during an exclusive qualification window. Run the base observer
 at `0e22fdc` with its normal one-second budget and controller cadence. Record
 ten minutes idle, then at least two hours with one synthetic busy child per
 physical core. Record the OS, interpreter, core count, cadence, process count
