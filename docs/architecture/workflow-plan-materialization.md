@@ -158,7 +158,7 @@ The existing ORCA CLI includes the prepare-only bridge; no second CLI or
 executor is introduced:
 
 ```text
-python -m cmw.molecular.orca.cli materialize-plan \
+cmw orca materialize-plan \
   --plan execution-plan.json \
   --node optimization \
   --project-root /absolute/project/root \
@@ -167,6 +167,9 @@ python -m cmw.molecular.orca.cli materialize-plan \
   --runtime-contract orca-runtime.json \
   --artifact-manifest finalized-artifacts.json
 ```
+
+`python -m cmw.molecular.orca.cli materialize-plan …` is the equivalent module
+form and remains supported.
 
 `--artifact-manifest` is optional when every required input is already embedded
 in the plan. When supplied, it is either a node-to-artifact mapping or an

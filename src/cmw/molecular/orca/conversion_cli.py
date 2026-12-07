@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
+from typing import Sequence
+
+from cmw.cli_output import fail, print_json
 
 from .conversion import (
     finalize_molden_conversion,
     plan_molden_conversion,
     prepare_molden_conversion,
 )
-
-
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
 def _plan(args: argparse.Namespace, *, prepare: bool) -> int:
@@ -24,12 +22,12 @@ def _plan(args: argparse.Namespace, *, prepare: bool) -> int:
         converter=args.converter,
         spin_mode=args.spin_mode,
     )
-    _print(prepare_molden_conversion(plan) if prepare else plan.to_dict())
+    print_json(prepare_molden_conversion(plan) if prepare else plan.to_dict())
     return 10 if plan.reusable else 0
 
 
 def _finalize(args: argparse.Namespace) -> int:
-    _print(
+    print_json(
         finalize_molden_conversion(
             plan_path=args.plan, process_exit_code=args.process_exit_code
         )
@@ -46,8 +44,8 @@ def _common(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     plan = sub.add_parser("plan")
     _common(plan)
@@ -62,13 +60,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    args = build_parser(prog).parse_args(argv)
     try:
         return int(args.handler(args))
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-        _print({"error": type(exc).__name__, "reason": str(exc)})
-        return 64
+        return fail(
+            getattr(exc, "code", "INVALID_ARGUMENT"), str(exc), exit_code=64,
+            error=type(exc).__name__,
+        )
 
 
 if __name__ == "__main__":

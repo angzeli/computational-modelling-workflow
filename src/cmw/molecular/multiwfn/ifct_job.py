@@ -102,8 +102,8 @@ def finalize(attempt: Path, exit_code: int) -> dict:
     return result
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, prog=None) -> None:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     sub = parser.add_subparsers(dest='operation', required=True)
     prep = sub.add_parser('prepare')
     prep.add_argument('--spec', type=Path, required=True)
@@ -111,7 +111,7 @@ def main() -> None:
     final = sub.add_parser('finalize')
     final.add_argument('--attempt', type=Path, required=True)
     final.add_argument('--exit-code', type=int, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.operation == 'prepare':
         result = prepare(args.spec, args.attempt)
     else:

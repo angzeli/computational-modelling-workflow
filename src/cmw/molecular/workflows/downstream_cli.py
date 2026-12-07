@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 from pathlib import Path
+from typing import Sequence
 
-from cmw.core.locks import acquire_lock, release_lock
+from cmw.cli_output import fail, print_json
+from cmw.core.lock_cli import add_lock_commands
 from cmw.molecular.multiwfn.adapter import MultiwfnAdapterError
 from cmw.molecular.multiwfn.runtime import resolve_threads
 
@@ -22,10 +22,6 @@ from .multiwfn_analysis import (
 )
 
 
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
-
-
 def _plan(args: argparse.Namespace) -> int:
     plan = plan_analysis(
         operation=AnalysisOperation(args.operation),
@@ -38,7 +34,7 @@ def _plan(args: argparse.Namespace) -> int:
         grid_origin_bohr=tuple(args.grid_origin_bohr) if args.grid_origin_bohr else None,
         grid_dimensions=tuple(args.grid_dimensions) if args.grid_dimensions else None,
     )
-    _print(plan)
+    print_json(plan)
     return 0
 
 
@@ -55,14 +51,14 @@ def _prepare(args: argparse.Namespace) -> int:
         grid_dimensions=tuple(args.grid_dimensions) if args.grid_dimensions else None,
     )
     if plan["reuse"]["reuse"]:
-        _print(plan)
+        print_json(plan)
         return 10
-    _print(prepare_analysis(plan))
+    print_json(prepare_analysis(plan))
     return 0
 
 
 def _menu(args: argparse.Namespace) -> int:
-    _print(
+    print_json(
         write_menu(
             target_path=args.target,
             runtime_path=args.runtime,
@@ -81,12 +77,12 @@ def _finalize(args: argparse.Namespace) -> int:
         process_exit_code=args.process_exit_code,
         repository=args.repository,
     )
-    _print(record)
+    print_json(record)
     return 0
 
 
 def _normalize(args: argparse.Namespace) -> int:
-    _print(
+    print_json(
         normalize_outputs(
             target_path=args.target, attempt_directory=args.attempt_directory
         )
@@ -100,18 +96,8 @@ def _diagnose(args: argparse.Namespace) -> int:
         max_boundary_density=args.max_boundary_density,
         max_electron_discrepancy=args.max_electron_discrepancy,
     )
-    _print(report)
+    print_json(report)
     return 3 if report["status"] == "FAIL" else 0
-
-
-def _lock(args: argparse.Namespace) -> int:
-    if args.lock_action == "acquire":
-        owner = acquire_lock(args.lock, job_id=args.job_id, owner_pid=args.owner_pid)
-        _print({"acquired": True, "owner": owner.__dict__})
-        return 0
-    released = release_lock(args.lock, token=args.token)
-    _print({"released": released})
-    return 0 if released else 5
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
@@ -128,8 +114,8 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--threads")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     plan = sub.add_parser("plan")
     _common(plan)
@@ -161,27 +147,16 @@ def build_parser() -> argparse.ArgumentParser:
     diagnose.add_argument("--max-boundary-density", type=float)
     diagnose.add_argument("--max-electron-discrepancy", type=float)
     diagnose.set_defaults(handler=_diagnose)
-    lock = sub.add_parser("lock")
-    lock_sub = lock.add_subparsers(dest="lock_action", required=True)
-    acquire = lock_sub.add_parser("acquire")
-    acquire.add_argument("--lock", type=Path, required=True)
-    acquire.add_argument("--job-id", required=True)
-    acquire.add_argument("--owner-pid", type=int, default=os.getpid())
-    acquire.set_defaults(handler=_lock)
-    release = lock_sub.add_parser("release")
-    release.add_argument("--lock", type=Path, required=True)
-    release.add_argument("--token", required=True)
-    release.set_defaults(handler=_lock)
+    add_lock_commands(sub, require_job_id=True)
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    args = build_parser(prog).parse_args(argv)
     try:
         return int(args.handler(args))
     except MultiwfnAdapterError as exc:
-        _print(exc.to_dict())
-        return 64
+        return fail(exc.code, exc.reason, exit_code=64, details=dict(exc.details))
     except (
         OSError,
         UnicodeError,
@@ -190,8 +165,10 @@ def main() -> int:
         TypeError,
         RuntimeError,
     ) as exc:
-        _print({"error": type(exc).__name__, "reason": str(exc)})
-        return 64
+        return fail(
+            getattr(exc, "code", "INVALID_ARGUMENT"), str(exc), exit_code=64,
+            error=type(exc).__name__,
+        )
 
 
 if __name__ == "__main__":

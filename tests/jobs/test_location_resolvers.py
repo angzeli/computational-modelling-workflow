@@ -235,6 +235,31 @@ class RunnerLocationTests(unittest.TestCase):
         self.assertIsNone(result.preferred_key)
         self.assertEqual(result.status, 'AMBIGUOUS')
 
+    def test_front_door_workflow_forms_resolve_like_the_module_bridge(self):
+        _state, path, job = self.workflow_state()
+        expected = orca_workflow_state_locations(job)
+        self.assertEqual({item.stage for item in expected if item.role == 'output' and item.path}, {'OPT', 'SP'})
+        tail = ['next', '--state', str(path)]
+        for argv in (['/synthetic/bin/cmw', 'workflows', *tail],
+                     ['/synthetic/python3', '-B', '-m', 'cmw', 'workflows', *tail],
+                     ['/synthetic/python3', '-I', '-B', '-m', 'cmw.cli', 'workflows', *tail],
+                     ['/synthetic/python3', '-B', '/synthetic/bin/cmw', 'workflows', *tail]):
+            with self.subTest(argv=argv[:-1]):
+                front_door = self.job(argv)
+                self.assertEqual(orca_workflow_state_locations(front_door), expected)
+                # Jobs' own per-attempt locations differ; the resolved workflow ones must not.
+                resolved = [discover(self.store, identifier) for identifier in (front_door['id'], job['id'])]
+                self.assertEqual(*([(item.role, item.path, item.stage, item.origin, item.qualification)
+                                    for item in result.locations
+                                    if item.origin in {'recognized-runner-argv', 'workflow-metadata'}]
+                                   for result in resolved))
+                self.assertEqual(*((result.status, result.preferred_key) for result in resolved))
+        for argv in (['/synthetic/bin/cmw', 'workflows', 'downstream', 'plan', '--state', str(path)],
+                     ['/synthetic/bin/cmw', 'orca', *tail],
+                     ['/synthetic/python3', '-m', 'cmw', 'workflows', 'plan', '--state', str(path)]):
+            with self.subTest(argv=argv):
+                self.assertEqual(orca_workflow_state_locations({**job, 'argv': argv}), ())
+
     def test_workflow_state_rejects_mismatched_runner_identity(self):
         state, path, job = self.workflow_state()
         state['stages']['OPT']['runner']['attempt_id'] = 'attempt_002'

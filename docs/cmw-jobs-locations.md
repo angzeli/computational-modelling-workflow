@@ -36,7 +36,7 @@ process association is unknown.
 | `run-vasp.sh` argv | Explicit `--input` and `--output`; managed scientific `vasp-stdout` at `<output>/stdout.log` | Known argv grammar only; stdout requires `--managed-foreground` without `--dry-run` and cannot escape the output directory through a symlink. No script execution, restart inference or finalized receipt required |
 | `run_orca.sh` argv | Explicit input/output/stderr, target, finalization metadata, layout, geometry/runtime records and declared artifacts | Output files navigate through their containing directory; target metadata may identify the stage |
 | `run_opt_freq_sp.sh` argv | Explicit workflow root, structure and configuration | Individual hashed stage paths remain unknown without exact recorded metadata |
-| `python -m cmw.molecular.workflows.cli next/advance --state …` | Recorded stage runner/artifact locations and metadata | Only the explicit v1 OPT/FREQ/SP state record is read; stage/target/attempt relationships are checked |
+| `python -m cmw.molecular.workflows.cli next/advance --state …`, or the same through `cmw workflows`, `python -m cmw workflows` or `python -m cmw.cli workflows` | Recorded stage runner/artifact locations and metadata | Only the explicit v1 OPT/FREQ/SP state record is read; stage/target/attempt relationships are checked |
 | Explicit caller descriptors / registered resolvers | Caller-declared roles and exact paths | Session-local API below; no storage schema or registry is added |
 
 The VASP grammar includes `--managed-foreground`, `--controlled-suspension`

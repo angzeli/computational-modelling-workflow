@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 from pathlib import Path
 import sys
@@ -36,6 +37,32 @@ COMMAND_MODULES = {
     'execution-layout-status': 'core/execution_layout.py',
     'jobs': 'jobs/cli.py', 'nodes': 'nodes/cli.py', 'vasp': 'periodic/vasp/cli.py',
     'structure': 'structure/embedding.py', 'doctor': 'doctor/cli.py',
+    'orca': 'molecular/orca/cli.py', 'multiwfn': 'molecular/multiwfn/cli.py',
+    'workflows': 'molecular/workflows/cli.py', 'scratch': 'core/external_scratch_cli.py',
+    'storage': 'core/storage_cli.py',
+}
+# Runner scripts and recorded job argv invoke these bridges as `python -m
+# MODULE`; `cmw GROUP [OPERATION] ARGS…` forwards ARGS to the same main(argv)
+# before any cmw parsing, so output, errors and exit codes are the module's own.
+DELEGATED_COMMANDS = {
+    ('orca',): 'cmw.molecular.orca.cli',
+    ('orca', 'convert'): 'cmw.molecular.orca.conversion_cli',
+    ('multiwfn',): 'cmw.molecular.multiwfn.cli',
+    ('multiwfn', 'ifct'): 'cmw.molecular.multiwfn.ifct_job',
+    ('workflows',): 'cmw.molecular.workflows.cli',
+    ('workflows', 'downstream'): 'cmw.molecular.workflows.downstream_cli',
+    ('workflows', 'intermolecular-led'): 'cmw.molecular.workflows.intermolecular_led_cli',
+    ('structure', 'xyz-to-poscar'): 'cmw.structure.cli',
+    ('scratch',): 'cmw.core.external_scratch_cli',
+    ('storage',): 'cmw.core.storage_cli',
+}
+_DELEGATED_GROUP_HELP = {
+    'orca': "ORCA stage bridge (prepare, status, finalize, reuse, lock, …); 'orca convert' converts wavefunctions",
+    'multiwfn': "Multiwfn runtime bridge (prepare, health); 'multiwfn ifct' prepares/finalizes IFCT",
+    'workflows': "OPT/FREQ/SP workflow state (plan, init, next, advance); 'workflows downstream' and "
+                 "'workflows intermolecular-led' for cube and LED bridges",
+    'scratch': 'external scratch transactions (prepare, running, copy-back, fail, cleanup, inspect)',
+    'storage': 'check immediately allocatable filesystem capacity before a launch',
 }
 # The one-time layout migration is imported only when its command runs, so the
 # parser spells out the patch-or-block MutableBackupStrategy values and leaves
@@ -324,7 +351,28 @@ def build_parser() -> argparse.ArgumentParser:
     register_structure(subcommands)
     from cmw.doctor.cli import register as register_doctor
     register_doctor(subcommands)
+    for name, text in _DELEGATED_GROUP_HELP.items():
+        group = subcommands.add_parser(name, help=text, add_help=False)
+        group.add_argument("arguments", nargs=argparse.REMAINDER)
+        group.set_defaults(handler=lambda args, name=name: run_delegated([name, *args.arguments]))
     return parser
+
+
+def _delegated_command(values: Sequence[str]) -> tuple[str, list[str]] | None:
+    for length in (2, 1):
+        prefix = tuple(values[:length])
+        if len(prefix) == length and prefix in DELEGATED_COMMANDS:
+            return DELEGATED_COMMANDS[prefix], list(values[length:])
+    return None
+
+
+def run_delegated(values: Sequence[str]) -> int:
+    """Run `cmw GROUP …` through the module bridge that owns GROUP."""
+
+    module_name, arguments = _delegated_command(values)
+    prog = " ".join(("cmw", *values[:len(values) - len(arguments)]))
+    result = importlib.import_module(module_name).main(arguments, prog=prog)
+    return 0 if result is None else int(result)
 
 
 def _layout_migration_errors() -> tuple[type[Exception], ...]:
@@ -336,6 +384,8 @@ def _layout_migration_errors() -> tuple[type[Exception], ...]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     values = list(sys.argv[1:] if argv is None else argv)
+    if _delegated_command(values) is not None:
+        return run_delegated(values)
     # Doctor/version remain usable when scientific command dependencies are broken.
     if values and values[0] == 'doctor':
         parser = argparse.ArgumentParser(prog='cmw', description=__doc__)

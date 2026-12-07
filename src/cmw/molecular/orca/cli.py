@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
+from typing import Sequence
 
+from cmw.cli_output import fail, print_json
 from cmw.core.artifacts import Artifact, artifact_from_dict
 from cmw.core.execution_layout import ExecutionLayout, resolve_recorded_layout
 from cmw.core.execution_profiles import load_execution_profiles
 from cmw.core.job import GeometryLineage
-from cmw.core.locks import acquire_lock, inspect_lock, release_lock
+from cmw.core.lock_cli import add_lock_commands
 from cmw.core.plan_materialization import ExecutionPlan, WorkflowPlanMaterializer
 from cmw.core.provenance import atomic_write_json
 from cmw.core.structure_artifacts import structure_artifact_from_file
@@ -33,10 +34,6 @@ from .runtime import (
 )
 from .renderer import ORCA_RENDERER_ID, OrcaExecutionRenderer
 from .status import FrequencyPolicy, StageType, classify_execution, read_orca_output, validate_stage
-
-
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
 def _prepare(args: argparse.Namespace) -> int:
@@ -106,7 +103,7 @@ def _prepare(args: argparse.Namespace) -> int:
     }
     if execution is not None:
         result["execution"] = execution
-    _print(result)
+    print_json(result)
     return 0
 
 
@@ -121,7 +118,7 @@ def _status(args: argparse.Namespace) -> int:
         execution=execution,
         frequency_policy=FrequencyPolicy(args.require_minimum, args.imaginary_tolerance),
     )
-    _print(
+    print_json(
         {
             "schema_version": 1,
             "execution": {**execution.__dict__, "status": execution.status.value},
@@ -171,13 +168,13 @@ def _finalize(args: argparse.Namespace) -> int:
             Path(args.geometry_contract) if args.geometry_contract else None
         ),
     )
-    _print(record)
+    print_json(record)
     return 0 if record["reusable"] else 70
 
 
 def _reuse(args: argparse.Namespace) -> int:
     result = check_reuse(Path(args.target), Path(args.metadata))
-    _print(result)
+    print_json(result)
     return 0 if result["reuse"] else 3
 
 
@@ -191,7 +188,7 @@ def _revalidate(args: argparse.Namespace) -> int:
             args.require_minimum, args.imaginary_tolerance
         ),
     )
-    _print(record)
+    print_json(record)
     return 0 if record["reusable"] else 70
 
 
@@ -201,7 +198,7 @@ def _runtime_prepare(args: argparse.Namespace) -> int:
         profile, orca_executable=Path(args.orca_exe)
     )
     atomic_write_json(Path(args.output), record)
-    _print(record)
+    print_json(record)
     return 0
 
 
@@ -212,7 +209,7 @@ def _runtime_validate(args: argparse.Namespace) -> int:
     record = validate_orca_runtime_contract(
         value, orca_executable=Path(args.orca_exe)
     )
-    _print(
+    print_json(
         {
             "runtime_id": record["runtime_id"],
             "environment": runtime_environment(record),
@@ -234,7 +231,7 @@ def _runtime_materialize(args: argparse.Namespace) -> int:
         copy_working_directory_overlay=args.copy_working_directory_overlay,
     )
     atomic_write_json(Path(args.output), record)
-    _print(record)
+    print_json(record)
     return 0
 
 
@@ -281,33 +278,12 @@ def _materialize_plan(args: argparse.Namespace) -> int:
         runtime_identity=raw_runtime,
         artifacts_by_node=_artifact_manifest(args.artifact_manifest),
     )
-    _print(result.to_dict())
+    print_json(result.to_dict())
     return 0
 
 
-def _lock(args: argparse.Namespace) -> int:
-    path = Path(args.lock)
-    if args.lock_action == "inspect":
-        result = inspect_lock(path)
-        _print({"state": result.state.value, "reason": result.reason, "owner": result.owner.__dict__ if result.owner else None})
-        return 0
-    if args.lock_action == "acquire":
-        try:
-            owner = acquire_lock(
-                path, job_id=args.job_id, owner_pid=args.owner_pid, replace_stale=args.replace_stale
-            )
-        except RuntimeError as exc:
-            _print({"acquired": False, "reason": str(exc)})
-            return 5
-        _print({"acquired": True, "owner": owner.__dict__})
-        return 0
-    released = release_lock(path, token=args.token)
-    _print({"released": released})
-    return 0 if released else 5
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     prepare = sub.add_parser("prepare")
@@ -409,31 +385,19 @@ def build_parser() -> argparse.ArgumentParser:
     materialize_plan.add_argument("--artifact-manifest", default="")
     materialize_plan.set_defaults(handler=_materialize_plan)
 
-    lock = sub.add_parser("lock")
-    lock_sub = lock.add_subparsers(dest="lock_action", required=True)
-    inspect = lock_sub.add_parser("inspect")
-    inspect.add_argument("--lock", required=True)
-    inspect.set_defaults(handler=_lock)
-    acquire = lock_sub.add_parser("acquire")
-    acquire.add_argument("--lock", required=True)
-    acquire.add_argument("--job-id", default="")
-    acquire.add_argument("--owner-pid", type=int, default=os.getpid())
-    acquire.add_argument("--replace-stale", action="store_true")
-    acquire.set_defaults(handler=_lock)
-    release = lock_sub.add_parser("release")
-    release.add_argument("--lock", required=True)
-    release.add_argument("--token", required=True)
-    release.set_defaults(handler=_lock)
+    add_lock_commands(sub)
     return parser
 
 
-def main() -> int:
-    arguments = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    arguments = build_parser(prog).parse_args(argv)
     try:
         return int(arguments.handler(arguments))
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-        _print({"error": type(exc).__name__, "reason": str(exc)})
-        return 64
+        return fail(
+            getattr(exc, "code", "INVALID_ARGUMENT"), str(exc), exit_code=64,
+            error=type(exc).__name__,
+        )
 
 
 if __name__ == "__main__":

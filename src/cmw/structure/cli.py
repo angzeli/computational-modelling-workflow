@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
+from typing import Sequence
+
+from cmw.cli_output import fail, print_json
 
 from .conversion import CELL_MODES, inspect_xyz_to_poscar, xyz_to_poscar
 
 
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("input_xyz", type=Path)
     parser.add_argument("--output", type=Path, default=Path("POSCAR"))
     parser.add_argument("--vacuum", type=float, default=10.0, metavar="ANGSTROM")
@@ -34,8 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    args = build_parser(prog).parse_args(argv)
     try:
         if args.dry_run:
             result = inspect_xyz_to_poscar(
@@ -54,11 +52,13 @@ def main() -> int:
                 net_charge=args.net_charge,
                 species_order=args.species_order,
             )
-        _print(result)
+        print_json(result)
         return 0
     except (OSError, UnicodeError, ValueError, TypeError, RuntimeError) as exc:
-        _print({"error": type(exc).__name__, "reason": str(exc)})
-        return 64
+        return fail(
+            getattr(exc, "code", "INVALID_ARGUMENT"), str(exc), exit_code=64,
+            error=type(exc).__name__,
+        )
 
 
 if __name__ == "__main__":
