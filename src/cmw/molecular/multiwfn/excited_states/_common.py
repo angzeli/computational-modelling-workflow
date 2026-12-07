@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 
 from cmw.core.provenance import file_hash
 from cmw.molecular.excited_states import ExcitedStateIdentity, ExcitedStateRecord
+from cmw.molecular.parsing import NUMBER, parse_number as _number
 
 from ..runtime import (
     MULTIWFN2026_7_15_VERSION, SUPPORTED_VERSION_SERIES, parse_version, version_fields,
@@ -35,7 +36,7 @@ GRAMMARS: dict[str, tuple[str | None, str]] = {
 }
 LABELS = {"nto": "NTO", "hole_electron": "HEA", "ifct": "IFCT"}
 
-FLOAT = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?"
+FLOAT = NUMBER
 ANSI_ESCAPE = r"(?:\x1b\[[0-9;]*m)*"
 VERSION_RE = re.compile(rf"^{ANSI_ESCAPE}\s*Version\s+([^,\s]+)", re.I | re.M)
 THREAD_RE = re.compile(r"Number of parallel threads:\s*(\d+)", re.I)
@@ -77,10 +78,6 @@ class MultiwfnFinalizationError(MultiwfnExcitedStateError):
 
 class DeferredFragmentAnalysisError(MultiwfnExcitedStateError):
     code = "DEFERRED_FRAGMENT_RESOLVED_HEA"
-
-
-def _number(value: str) -> float:
-    return float(value.replace("D", "E").replace("d", "e"))
 
 
 def _decimal_places(value: str) -> int:

@@ -9,6 +9,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from cmw.molecular.excited_states import ExcitedStateRecord
+from cmw.molecular.fragments import BinaryPartitionError, validate_binary_partition
 
 from ._common import (
     FLOAT, MULTIWFN2026_7_15_VERSION, MULTIWFN2026_IFCT_GRAMMAR,
@@ -55,7 +56,6 @@ def _ifct_fragment_contract(
         )
     result: list[dict[str, object]] = []
     labels: list[str] = []
-    covered: set[int] = set()
     for fragment in fragments:
         label = str(getattr(fragment, "fragment_id", "")).strip()
         indices = tuple(getattr(fragment, "atom_indices", ()))
@@ -63,10 +63,7 @@ def _ifct_fragment_contract(
             raise MultiwfnExcitedStateError("IFCT fragment labels are required")
         if label in labels:
             raise MultiwfnExcitedStateError("IFCT fragment labels must be unique")
-        if covered.intersection(indices):
-            raise MultiwfnExcitedStateError("IFCT fragment atom mappings overlap")
         selection = _multiwfn_atom_selection(indices)
-        covered.update(indices)
         labels.append(label)
         result.append(
             {
@@ -75,14 +72,17 @@ def _ifct_fragment_contract(
                 "multiwfn_atom_selection_one_based": selection,
             }
         )
-    expected = set(range(atom_count))
-    if covered != expected:
-        missing = sorted(expected - covered)
-        invalid = sorted(covered - expected)
-        detail = f"missing={missing}" if missing else f"invalid={invalid}"
+    try:
+        validate_binary_partition(
+            (item["atom_indices_zero_based"] for item in result), atom_count
+        )
+    except BinaryPartitionError as exc:
+        if exc.reason == "overlap":
+            raise MultiwfnExcitedStateError("IFCT fragment atom mappings overlap") from exc
+        detail = f"missing={list(exc.missing)}" if exc.missing else f"invalid={list(exc.invalid)}"
         raise MultiwfnExcitedStateError(
             "IFCT fragments must cover the source structure exactly: " + detail
-        )
+        ) from exc
     return tuple(result)
 
 

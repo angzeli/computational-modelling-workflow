@@ -9,11 +9,15 @@ from cmw.core.plan_materialization import ExecutionPlan
 from cmw.core.provenance import stable_hash
 from cmw.core.structure_artifacts import structure_artifact_path, validate_structure_artifact
 from cmw.core.workflow_graph import CalculationNode, ArtifactRequirement, WorkflowGraph
+from cmw.molecular.fragments import (
+    BinaryPartitionError,
+    FragmentDefinition,
+    validate_binary_partition,
+)
 from cmw.molecular.orca.hfld import CONTRACT, REFERENCE_SEMANTICS, HFLDError
 from cmw.molecular.orca.input import OrcaStageSpec
 from cmw.molecular.orca.renderer import orca_execution_plan_node
 from cmw.molecular.orca.status import StageType
-from cmw.molecular.stacking.hole_electron import FragmentDefinition
 from cmw.structure.xyz import read_xyz
 
 
@@ -56,11 +60,12 @@ def build_hfld_plan(structure: StructureArtifact, fragments: Sequence[FragmentDe
         raise HFLDError("unsupported HFLD* protocol")
     if structure.multiplicity != 1:
         raise HFLDError("this native HFLD contract is closed shell")
-    if len(fragments) != 2 or len({f.fragment_id for f in fragments}) != 2:
-        raise HFLDError("two distinct physical fragments required")
-    flat = [i for f in fragments for i in f.atom_indices]
-    if len(flat) != len(set(flat)) or set(flat) != set(range(structure.atom_count)):
-        raise HFLDError("fragments must cover every atom exactly once")
+    try:
+        validate_binary_partition((f.atom_indices for f in fragments), structure.atom_count,
+                                  labels=[f.fragment_id for f in fragments])
+    except BinaryPartitionError as exc:
+        raise HFLDError("two distinct physical fragments required" if exc.reason in {"count", "labels"}
+                        else "fragments must cover every atom exactly once") from exc
     if len(states) != 2 or {s.fragment_id for s in states} != {f.fragment_id for f in fragments}:
         raise HFLDError("fragment electronic states do not match partition")
     if any(type(s.charge) is not int or s.multiplicity != 1 for s in states) or sum(s.charge for s in states) != structure.charge:

@@ -75,8 +75,8 @@ from .esp_cubes import EspConfiguration, estimated_cube_bytes, explicit_grid_fro
 from .density_diagnostics import DEFAULT_ISOVALUE, diagnose
 from .fmo_cubes import FmoConfiguration, frontier_orbitals
 from .igmh import (
-    FragmentDefinition,
     IgmhConfiguration,
+    IgmhFragmentPair,
     load_fragments,
     load_igmh_configuration,
     validate_igmh_execution_contract,
@@ -193,7 +193,7 @@ def build_target(
     source: ValidatedSource,
     *,
     grid_spacing_bohr: float,
-    fragments: FragmentDefinition | None = None,
+    fragments: IgmhFragmentPair | None = None,
     igmh_configuration: IgmhConfiguration | None = None,
     grid_origin_bohr: tuple[float, float, float] | None = None,
     grid_dimensions: tuple[int, int, int] | None = None,

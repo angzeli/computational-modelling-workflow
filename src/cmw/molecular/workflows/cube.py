@@ -7,10 +7,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
+from cmw.molecular.units import BOHR_TO_ANGSTROM
 from cmw.structure.xyz import ELEMENTS, XYZGeometry
 
 
-BOHR_TO_ANGSTROM = 0.529177210903
 ELEMENT_ORDER = tuple(
     "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni "
     "Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe "

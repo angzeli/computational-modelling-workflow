@@ -30,6 +30,11 @@ from cmw.core.workflow_graph import (
     CalculationNode,
     WorkflowGraph,
 )
+from cmw.molecular.fragments import (
+    BinaryPartitionError,
+    FragmentDefinition,
+    validate_binary_partition,
+)
 from cmw.molecular.orca.input import OrcaStageSpec
 from cmw.molecular.orca.led import (
     DEFAULT_LED_RECONSTRUCTION_TOLERANCE_HARTREE,
@@ -42,7 +47,6 @@ from cmw.molecular.orca.led import (
 )
 from cmw.molecular.orca.renderer import orca_execution_plan_node
 from cmw.molecular.orca.status import StageType
-from cmw.molecular.stacking.hole_electron import FragmentDefinition
 from cmw.structure.xyz import read_xyz
 
 
@@ -88,26 +92,30 @@ class LEDFragmentElectronicState:
         }
 
 
+_PARTITION_ERRORS = {
+    "count": "standard intermolecular LED requires exactly two fragments",
+    "labels": "fragment identifiers must be unique",
+    "atom_count": "structure atom count is required",
+    "overlap": "fragment definitions overlap",
+    "coverage": "fragment definitions must cover every structure atom",
+}
+
+
 def _validated_partition(
     structure: StructureArtifact,
     fragments: Sequence[FragmentDefinition],
 ) -> tuple[FragmentDefinition, FragmentDefinition]:
     selected = tuple(fragments)
-    if len(selected) != 2:
-        raise IntermolecularLEDWorkflowError(
-            "standard intermolecular LED requires exactly two fragments"
+    try:
+        validate_binary_partition(
+            (item.atom_indices for item in selected),
+            structure.atom_count,
+            labels=[item.fragment_id for item in selected],
         )
-    if len({item.fragment_id for item in selected}) != 2:
-        raise IntermolecularLEDWorkflowError("fragment identifiers must be unique")
-    if structure.atom_count is None:
-        raise IntermolecularLEDWorkflowError("structure atom count is required")
-    atom_sets = [set(item.atom_indices) for item in selected]
-    if atom_sets[0].intersection(atom_sets[1]):
-        raise IntermolecularLEDWorkflowError("fragment definitions overlap")
-    if atom_sets[0].union(atom_sets[1]) != set(range(structure.atom_count)):
+    except BinaryPartitionError as exc:
         raise IntermolecularLEDWorkflowError(
-            "fragment definitions must cover every structure atom"
-        )
+            _PARTITION_ERRORS.get(exc.reason, str(exc))
+        ) from exc
     return selected[0], selected[1]
 
 

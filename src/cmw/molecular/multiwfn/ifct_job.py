@@ -9,7 +9,7 @@ from pathlib import Path
 from cmw.core.provenance import file_hash, stable_hash
 from cmw.molecular.excited_states import ExcitedStateRecord
 from cmw.molecular.orca.excited_states import parse_orca_tda_excited_states_file
-from cmw.molecular.stacking.hole_electron import FragmentDefinition
+from cmw.molecular.fragments import FragmentDefinition
 from cmw.molecular.multiwfn.adapter import MultiwfnOutputSpec, normalize_output_paths
 from cmw.molecular.multiwfn.excited_states import (
     Multiwfn2026IfctRenderer, build_excited_state_command_spec,

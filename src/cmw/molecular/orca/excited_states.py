@@ -14,6 +14,7 @@ from cmw.molecular.excited_states import (
     OrbitalTransitionRecord,
     TransitionFilterSummary,
 )
+from cmw.molecular.parsing import NUMBER, parse_number
 
 from .status import parse_orca_input_echo, parse_orca_output
 
@@ -22,7 +23,6 @@ ORCA_EXCITED_STATE_PARSER_VERSION = "1.0.1"
 ORCA_EXCITED_STATE_GRAMMAR = "orca_6_1_tda_v1"
 DEFAULT_ENERGY_JOIN_TOLERANCE_EV = 0.002
 
-NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
 STATE_SECTION_RE = re.compile(
     r"^TD-DFT/TDA EXCITED STATES \((SINGLETS|TRIPLETS)\)\s*$", re.M
 )
@@ -664,7 +664,7 @@ def _source_provenance(
 
 
 def _number(value: str) -> float:
-    parsed = float(value.replace("D", "E").replace("d", "e"))
+    parsed = parse_number(value)
     if not math.isfinite(parsed):
         raise ExcitedStateParseError("ORCA output contains a non-finite number")
     return parsed

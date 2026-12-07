@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 import math
 from typing import Mapping, Sequence
 
+from cmw.molecular.fragments import BinaryPartitionError, validate_binary_partition
 from cmw.structure.connectivity import COVALENT_RADII_ANGSTROM, covalent_bonds
 from cmw.structure.xyz import Atom, XYZGeometry
 
@@ -345,16 +346,12 @@ def classify_interfragment_contacts(
 ) -> tuple[ContactRecord, ...]:
     """Classify every interfragment contact using element-aware thresholds."""
 
-    if len(fragments) != 2:
-        raise ValueError("contact analysis requires exactly two fragments")
-    values = tuple(tuple(int(index) for index in item) for item in fragments.values())
-    flattened = [index for fragment in values for index in fragment]
-    if (
-        any(not fragment for fragment in values)
-        or len(flattened) != len(set(flattened))
-        or set(flattened) != set(range(geometry.atom_count))
-    ):
-        raise ValueError("fragment definitions must partition every atom exactly once")
+    try:
+        values = validate_binary_partition(fragments.values(), geometry.atom_count)
+    except BinaryPartitionError as exc:
+        if exc.reason == "count":
+            raise ValueError("contact analysis requires exactly two fragments") from exc
+        raise ValueError("fragment definitions must partition every atom exactly once") from exc
     records: list[ContactRecord] = []
     for atom_a in values[0]:
         first = geometry.atoms[atom_a]
