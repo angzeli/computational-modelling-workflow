@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
 from .execution_contract import canonical_stage_type
+from .fsio import utc_now_iso
 from .provenance import stable_hash
 
 
@@ -82,7 +82,7 @@ class ExecutionAttempt:
         return cls(
             attempt_id=attempt_id or uuid4().hex,
             target_id=target_id,
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=utc_now_iso(),
             resources=dict(resources),
             executable=dict(executable),
             generated_input_sha256=generated_input_sha256,

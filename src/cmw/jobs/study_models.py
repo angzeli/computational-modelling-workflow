@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass
 import json
 import re
 
+from cmw.core.fsio import StrictJSONError, loads_strict
+
 
 @dataclass(frozen=True)
 class StudyResult:
@@ -37,16 +39,10 @@ class StudyResult:
             raise ValueError('Invalid study plan digest')
         if type(self.payload_json) is not str or len(self.payload_json.encode()) > 256 * 1024:
             raise ValueError('Study response exceeds 256 KiB')
-        def pairs(items):
-            result = {}
-            for key, value in items:
-                if key in result:
-                    raise ValueError('Duplicate study response field')
-                result[key] = value
-            return result
         try:
-            value = json.loads(self.payload_json, object_pairs_hook=pairs,
-                               parse_constant=lambda text: (_ for _ in ()).throw(ValueError(text)))
+            value = loads_strict(self.payload_json)
+        except StrictJSONError as exc:
+            raise ValueError('Duplicate study response field' if exc.kind == 'duplicate' else exc.token) from None
         except RecursionError as exc:
             raise ValueError('Study response nesting exceeds the protocol limit') from exc
         if type(value) is not dict:

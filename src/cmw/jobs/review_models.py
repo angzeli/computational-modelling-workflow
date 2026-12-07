@@ -5,6 +5,8 @@ import json
 import math
 import re
 
+from cmw.core.fsio import StrictJSONError, loads_strict
+
 DOMAIN_NAMES = ('operational', 'source_binding', 'electronic', 'ionic_analysis', 'endpoint', 'policy', 'finalization')
 STATUSES = {'PASS', 'FAIL', 'UNKNOWN', 'UNSUPPORTED', 'NOT ASSESSED', 'N/A'}
 
@@ -54,7 +56,10 @@ class ReviewRecord:
         for value in (self.sources_json, self.evidence_json, self.provenance_json):
             if len(value.encode()) > 128*1024:
                 raise ValueError('Review evidence exceeds bounded wire limit')
-            json.loads(value, parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
+            try:
+                loads_strict(value, reject_duplicates=False)
+            except StrictJSONError as exc:
+                raise ValueError(exc.token) from None
         if not isinstance(json.loads(self.sources_json), list):
             raise ValueError('Review sources must be an array')
 

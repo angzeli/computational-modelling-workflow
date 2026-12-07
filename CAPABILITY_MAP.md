@@ -139,6 +139,7 @@ none of these.
 | Stage execution on external Scratch | ORCA runner external-scratch options; `prepare_external_scratch`, `copy_back_external_scratch`, `cleanup_external_scratch` | IMPLEMENTED; no fallback when unavailable | [Runner lifecycle](docs/architecture/orca-runtime.md) |
 | Inspect process health / disk admission | `cmw.core.process_health`; `check_storage_capacity` | IMPLEMENTED (API); advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
 | Prove a recorded local process alive or gone | `cmw.core.process_identity.capture`, `observe`; `cmw.core.locks` | IMPLEMENTED (API); kernel boot session and start token, macOS/Linux; only positive evidence is GONE | [Identity contract](docs/architecture/process-health.md#shared-process-identity) |
+| Durable atomic writes, UTC timestamps, strict JSON | `cmw.core.fsio`: `atomic_write_bytes`/`_text`, `sync_directory`, `utc_now_iso`/`utc_now_z`, `loads_strict` | IMPLEMENTED (API); callers keep their own bytes, formats and errors | [Source](src/cmw/core/fsio.py) |
 
 ## Analysis and reporting
 

@@ -9,11 +9,11 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import itertools
-import json
 import math
 from pathlib import Path
 import re
 
+from cmw.core.fsio import StrictJSONError, loads_strict
 from cmw.core.preparation_publication import content_identity, publication_plan, publish_preparation
 from cmw.core.provenance import stable_hash
 from cmw.core.workflow_graph import CalculationNode, WorkflowGraph
@@ -86,16 +86,11 @@ def _read(path, sources, role, *, limit=MAX_SOURCE_BYTES):
 
 
 def _json(data):
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            _require(key not in result, f'Duplicate JSON field: {key}')
-            result[key] = value
-        return result
-    def nonfinite(value):
-        raise StudyPlanError(f'Nonfinite JSON value: {value}')
     try:
-        return json.loads(data, object_pairs_hook=unique, parse_constant=nonfinite)
+        return loads_strict(data)
+    except StrictJSONError as exc:
+        label = 'Duplicate JSON field' if exc.kind == 'duplicate' else 'Nonfinite JSON value'
+        raise StudyPlanError(f'{label}: {exc.token}') from None
     except RecursionError as exc:
         raise StudyPlanError('Study JSON nesting exceeds the supported parser depth') from exc
 

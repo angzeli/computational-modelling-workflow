@@ -6,6 +6,8 @@ import math
 import re
 from uuid import uuid4
 
+from cmw.core.fsio import StrictJSONError, loads_strict
+
 PROTOCOL = 1
 MAX_FRAME = 2 * 1024 * 1024
 MAX_DEPTH = 24
@@ -86,25 +88,17 @@ def bounded_value(value, depth=0):
     raise NodeError('INVALID_FRAME', 'Only JSON data is supported')
 
 
-def _pairs(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise NodeError('INVALID_FRAME', 'Duplicate JSON object key')
-        result[key] = value
-    return result
-
-
 def decode(data):
     if not isinstance(data, bytes) or not data.endswith(b'\n') or len(data) > MAX_FRAME:
         raise NodeError('INVALID_FRAME', 'Missing newline or oversized protocol frame')
     try:
-        value = json.loads(data, object_pairs_hook=_pairs,
-                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite')))
+        value = loads_strict(data)
         bounded_value(value)
     except (UnicodeError, ValueError, RecursionError) as exc:
         if isinstance(exc, NodeError):
             raise
+        if isinstance(exc, StrictJSONError) and exc.kind == 'duplicate':
+            raise NodeError('INVALID_FRAME', 'Duplicate JSON object key') from None
         raise NodeError('INVALID_FRAME', 'Malformed JSON protocol frame') from exc
     if not isinstance(value, dict):
         raise NodeError('INVALID_FRAME', 'Frame must be an object')

@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from cmw.core.fsio import atomic_write_text
 
 
 ELEMENTS = frozenset(
@@ -130,18 +131,7 @@ def write_xyz(path: Path, geometry: XYZGeometry, *, comment: str | None = None) 
     """Write an XYZ geometry atomically."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-    ) as handle:
-        temporary = Path(handle.name)
-        handle.write(format_xyz(geometry, comment=comment))
-    try:
-        temporary.replace(path)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+    atomic_write_text(path, format_xyz(geometry, comment=comment))
 
 
 def geometry_identity_data(geometry: XYZGeometry) -> dict[str, object]:

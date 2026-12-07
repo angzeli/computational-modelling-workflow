@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any, Mapping, Sequence
 
 from cmw.core.artifacts import StructureArtifact, artifact_from_dict
+from cmw.core.fsio import atomic_write_text
 from cmw.core.structure_artifacts import (
     structure_artifact_path,
     validate_structure_artifact,
@@ -102,21 +101,7 @@ def _write_orca_xyzfile(
         for label, atom in zip(labels, geometry.atoms, strict=True)
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", dir=path.parent
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(rows) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+    atomic_write_text(path, "\n".join(rows) + "\n")
 
 
 @dataclass(frozen=True)

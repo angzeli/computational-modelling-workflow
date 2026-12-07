@@ -151,7 +151,6 @@ def _write_json(path, value):
     if os.path.lexists(path):
         _private(path)
     atomic_write_json(path, value)
-    _sync_directory(path.parent)
 
 
 def _scan_file(path, *, destination=None, expected=None, mode=0o600):

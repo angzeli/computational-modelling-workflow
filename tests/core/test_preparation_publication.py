@@ -135,7 +135,7 @@ class PreparationPublicationTests(unittest.TestCase):
         self.assertEqual(inspect_publication(record_path)["exit_code"], 1)
 
     def test_final_record_sync_failure_stays_incomplete_when_secondary_sync_fails(self):
-        from cmw.core.preparation_publication import _sync_directory
+        from cmw.core.fsio import sync_directory
         record_path = self.scratch / "case/preparation.json"
         failed_states = []
 
@@ -145,9 +145,9 @@ class PreparationPublicationTests(unittest.TestCase):
                 if state in {"complete", "incomplete"}:
                     failed_states.append(state)
                     raise OSError("injected post-replacement directory sync failure")
-            _sync_directory(path)
+            sync_directory(path)
 
-        with patch("cmw.core.preparation_publication._sync_directory", side_effect=fail_after_record_replacement):
+        with patch("cmw.core.fsio.sync_directory", side_effect=fail_after_record_replacement):
             with self.assertRaises(PublicationError) as raised:
                 publish_preparation(self.files, {}, self.plan())
         self.assertEqual(failed_states, ["complete", "incomplete"])

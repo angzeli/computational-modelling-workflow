@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
-import json
 import math
 from pathlib import Path
 from typing import Mapping
 
+from cmw.core.fsio import StrictJSONError, loads_strict
 from cmw.core.preparation_publication import (
     content_identity, inspect_publication, publication_plan,
     publish_preparation,
@@ -53,19 +53,12 @@ def _object(value: object, allowed: set[str], context: str, required: set[str] =
     return value
 
 
-def _unique(pairs: list[tuple[str, object]]) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise PreparationError(f"Duplicate JSON definition: {key}")
-        result[key] = value
-    return result
-
-
 def _decode(data: bytes) -> dict:
-    def nonfinite(value: str) -> None:
-        raise PreparationError(f"Nonfinite JSON value: {value}")
-    value = json.loads(data, object_pairs_hook=_unique, parse_constant=nonfinite)
+    try:
+        value = loads_strict(data)
+    except StrictJSONError as exc:
+        label = "Duplicate JSON definition" if exc.kind == "duplicate" else "Nonfinite JSON value"
+        raise PreparationError(f"{label}: {exc.token}") from None
     if not isinstance(value, dict):
         raise PreparationError("JSON root must be an object")
     return value
