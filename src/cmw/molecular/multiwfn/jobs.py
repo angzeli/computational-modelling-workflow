@@ -6,7 +6,6 @@ A prepared plan fixes their scientific attempt before Jobs registers observation
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import fcntl
 import json
@@ -17,6 +16,7 @@ import sys
 import stat
 from uuid import uuid4
 
+from cmw.core.fsio import utc_now_iso
 from cmw.core.provenance import atomic_write_json, file_hash, read_json, stable_hash
 from cmw.molecular.orca.excited_states import parse_orca_tda_excited_states_file
 from cmw.molecular.fragments import FragmentDefinition
@@ -291,7 +291,7 @@ def prepare(spec, checked):
         version=reviewed['version'], menu_contract=reviewed['menu_contract'], requested_nthreads=reviewed['requested_nthreads'],
         settings_mechanism='run_local_multiwfnpath', settings_source=reviewed['settings_source'],
         settings_source_sha256=reviewed['settings_source_sha256'], settings_path=str(settings),
-        settings_sha256=file_hash(settings), openmp_capability='UNKNOWN', prepared_at=datetime.now(timezone.utc).isoformat()).to_dict()
+        settings_sha256=file_hash(settings), openmp_capability='UNKNOWN', prepared_at=utc_now_iso()).to_dict()
     atomic_write_json(attempt / 'runtime.json', {'schema_version': 1, 'runtime': runtime})
     if profile == 'IFCT':
         from .ifct_job import prepare as prepare_ifct
@@ -473,7 +473,7 @@ def event(attempt, kind, value=None):
             raise ValueError('Runner event stream is already terminal')
         sequence = len(records) + 1
         record = {**association, 'sequence': sequence, 'event_source_identity': identity,
-                  'kind': kind, 'time': datetime.now(timezone.utc).isoformat(), 'value': value}
+                  'kind': kind, 'time': utc_now_iso(), 'value': value}
         encoded = (json.dumps(record, sort_keys=True) + '\n').encode()
         if len(data) + len(encoded) > MAX_EVENT_BYTES:
             raise ValueError('Runner event stream exceeds its bound')

@@ -8,14 +8,14 @@ A complete stable observation is not an atomic snapshot across multiple files.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
 import stat
 from typing import BinaryIO, Iterable, Iterator
+
+from cmw.core.fsio import StrictJSONError, loads_strict, utc_now_iso
 
 MAX_LINE_BYTES = 1024 * 1024
 MAX_JSON_BYTES = 4 * 1024 * 1024
@@ -99,7 +99,7 @@ class SnapshotReader(Iterator[SourceLine]):
             "eof_reached": False, "coverage": "incomplete", "stable": False,
             "changes": [], "status": "unread", "error": None,
             "max_bytes": max_bytes, "max_line_bytes": MAX_LINE_BYTES,
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": utc_now_iso(),
         }
 
     def _error(self, code: str, message: str) -> SourceSnapshotError:
@@ -234,19 +234,8 @@ def read_json_source(path: str | os.PathLike[str], role: str,
     if not reader.record["stable"] or reader.record["coverage"] != "complete":
         raise reader._error("source.incomplete", "JSON source changed or was incompletely read")
 
-    def unique(pairs):
-        value = {}
-        for key, item in pairs:
-            if key in value:
-                raise ValueError(f"duplicate JSON key: {key}")
-            value[key] = item
-        return value
-
-    def nonfinite(value):
-        raise ValueError(f"nonfinite JSON number: {value}")
-
     try:
-        result = json.loads(text, object_pairs_hook=unique, parse_constant=nonfinite)
+        result = loads_strict(text)
         pending = [result]
         while pending:
             value = pending.pop()
@@ -256,6 +245,9 @@ def read_json_source(path: str | os.PathLike[str], role: str,
                 pending.extend(value.values())
             elif isinstance(value, list):
                 pending.extend(value)
+    except StrictJSONError as exc:
+        label = "duplicate JSON key" if exc.kind == "duplicate" else "nonfinite JSON number"
+        raise reader._error("source.invalid_json", f"{label}: {exc.token}") from exc
     except (ValueError, RecursionError) as exc:
         raise reader._error("source.invalid_json", str(exc)) from exc
     return result, reader.record

@@ -13,6 +13,7 @@ import shutil
 import tempfile
 from typing import Mapping, Sequence
 
+from cmw.core.fsio import sync_directory
 from cmw.core.provenance import file_hash, stable_hash
 
 
@@ -664,6 +665,7 @@ def apply_structured_json_patch(
             )
         shutil.copystat(path, temporary, follow_symlinks=False)
         os.replace(temporary, path)
+        sync_directory(path.parent)
     finally:
         try:
             temporary.unlink()

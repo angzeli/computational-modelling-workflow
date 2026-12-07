@@ -10,6 +10,8 @@ import unittest
 from cmw.molecular.multiwfn.jobs import check, event, prepare
 from tests.molecular.multiwfn.jobs_fixtures import make_spec
 
+ISO_OFFSET = r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{6})?\+00:00$'
+
 
 class RunnerEventTests(unittest.TestCase):
     def setUp(self):
@@ -38,6 +40,8 @@ class RunnerEventTests(unittest.TestCase):
         records = [json.loads(line) for line in (attempt_one / 'jobs-events.jsonl').read_text().splitlines()]
         self.assertEqual([r['sequence'] for r in records], [1, 2])
         self.assertTrue(all(r['events_identity'] == r['event_source_identity'] == a['events_identity'] for r in records))
+        for value in [r['time'] for r in records] + [json.loads((attempt_one / 'runtime.json').read_text())['runtime']['prepared_at']]:
+            self.assertRegex(value, ISO_OFFSET)
         with self.assertRaisesRegex(ValueError, 'already recorded'):
             event(attempt_one, 'launch_requested')
 

@@ -7,13 +7,13 @@ observer cancellation and exact Jobs/node identity checks.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 import hashlib
 import os
 import stat
 
+from cmw.core.fsio import utc_now_iso
 from cmw.core.provenance import stable_hash
 from cmw.periodic.vasp.result_sources import read_json_source
 
@@ -91,7 +91,7 @@ class _Sources:
                   'stat_before': _stat(before), 'stat_after': _stat(after),
                   'path_stat_after': _stat(after), 'sha256': digest.hexdigest(),
                   'bytes_read': count, 'coverage': 'complete', 'stable': True, 'eof_reached': True,
-                  'observed_at': datetime.now(timezone.utc).isoformat(), 'error': None,
+                  'observed_at': utc_now_iso(), 'error': None,
                   'scientific_input': scientific_input}
         self.records[key] = record
         return record

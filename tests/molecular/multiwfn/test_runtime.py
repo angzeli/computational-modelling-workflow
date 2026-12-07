@@ -34,6 +34,7 @@ from tests.python_fixture import python_source
 
 ROOT = Path(__file__).resolve().parents[3]
 SHELL = ROOT / "scripts" / "multiwfn" / "multiwfn_runtime.sh"
+ISO_OFFSET = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{6})?\+00:00$"
 
 
 def _execution_profile():
@@ -123,6 +124,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIn("nthreads= 4", Path(four.settings_path).read_text())
             self.assertNotEqual(Path(one.settings_path), Path(four.settings_path))
             self.assertEqual(Path(one.settings_path).stat().st_mode & 0o222, 0)
+            self.assertRegex(one.prepared_at, ISO_OFFSET)
             self.assertEqual(one.version, "3.8")
             self.assertEqual(one.menu_contract, MENU_CONTRACT)
             self.assertEqual(one.executable_sha256, four.executable_sha256)
@@ -204,6 +206,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(record["menu_contract"], MENU_CONTRACT)
             self.assertEqual(record["requested_nthreads"], 8)
             self.assertEqual(record["validation"]["status"], "PASSED")
+            self.assertRegex(record["checked_at"], ISO_OFFSET)
 
     def test_operation_stream_forwards_semantic_values(self) -> None:
         text = menu_stream(

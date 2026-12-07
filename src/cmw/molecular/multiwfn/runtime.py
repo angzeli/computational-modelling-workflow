@@ -14,12 +14,12 @@ import re
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from cmw.core.execution_profiles import ExecutionProfile
+from cmw.core.fsio import utc_now_iso
 from cmw.core.process_health import HealthReport, monitor_once
 from cmw.core.provenance import file_hash
 
@@ -332,7 +332,7 @@ def inspect_runtime_compatibility(
         "settings_source": str(source),
         "settings_source_sha256": file_hash(source),
         "openmp_capability": openmp.value,
-        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "checked_at": utc_now_iso(),
         "validation": {
             "status": "PASSED",
             "code": "VALID_MULTIWFN_RUNTIME_CONTRACT",
@@ -395,7 +395,7 @@ def prepare_runtime(
         settings_path=str(settings),
         settings_sha256=file_hash(settings),
         openmp_capability=detect_openmp(resolved_executable).value,
-        prepared_at=datetime.now(timezone.utc).isoformat(),
+        prepared_at=utc_now_iso(),
         execution_profile=(
             execution_profile.name if execution_profile is not None else None
         ),

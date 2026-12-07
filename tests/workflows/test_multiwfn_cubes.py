@@ -20,6 +20,7 @@ FAKE = ROOT / "tests" / "fixtures" / "fake_multiwfn.py"
 STRUCTURE = ROOT / "tests" / "fixtures" / "xyz" / "synthetic.xyz"
 FMO = ROOT / "scripts" / "workflows" / "generate_homo_lumo_cubes.sh"
 ESP = ROOT / "scripts" / "workflows" / "generate_esp_cubes.sh"
+ISO_OFFSET = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{6})?\+00:00$"
 
 
 class MultiwfnCubeHarness(unittest.TestCase):
@@ -202,6 +203,7 @@ class FmoWorkflowTests(MultiwfnCubeHarness):
         )
         self.assertEqual(result["target"]["calculation"]["homo_index"], 5)
         self.assertEqual(result["target"]["calculation"]["lumo_index"], 6)
+        self.assertRegex(result["execution"]["completed_at"], ISO_OFFSET)
         self.run_workflow(FMO)
         self.assertEqual(self.log.read_text().splitlines().count("FMO"), 1)
 
