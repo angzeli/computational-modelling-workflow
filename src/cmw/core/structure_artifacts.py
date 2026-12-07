@@ -87,10 +87,6 @@ def register_structure_format(handler: StructureFormatHandler) -> None:
     _FORMAT_HANDLERS[handler.name] = handler
 
 
-def registered_structure_formats() -> tuple[str, ...]:
-    return tuple(_FORMAT_HANDLERS)
-
-
 def _read_xyz_summary(path: Path) -> StructureSummary:
     geometry = read_xyz(path)
     return StructureSummary(
@@ -288,7 +284,6 @@ __all__ = [
     "StructureSummary",
     "StructureValidationError",
     "register_structure_format",
-    "registered_structure_formats",
     "structure_artifact_from_file",
     "structure_artifact_path",
     "validate_structure_artifact",
