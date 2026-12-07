@@ -89,6 +89,15 @@ def _disjoint(first: Path, second: Path) -> bool:
     return False
 
 
+def _environment_entry_valid(name: object, value: object) -> bool:
+    return (
+        isinstance(name, str)
+        and isinstance(value, str)
+        and ENVIRONMENT_NAME_PATTERN.fullmatch(name) is not None
+        and not any(character in value for character in "\x00\n\r")
+    )
+
+
 def _identity(path: Path) -> dict[str, object]:
     return {
         "size_bytes": path.stat().st_size,
@@ -357,12 +366,7 @@ def prepare_external_scratch(
             value = str(raw_value)
             if value == "{execution_directory}":
                 value = str(execution)
-            if (
-                ENVIRONMENT_NAME_PATTERN.fullmatch(name) is None
-                or "\x00" in value
-                or "\n" in value
-                or "\r" in value
-            ):
+            if not _environment_entry_valid(name, value):
                 raise ExternalScratchError("process environment is malformed")
             environment[name] = value
 
@@ -400,6 +404,17 @@ def prepare_external_scratch(
             else:
                 shutil.rmtree(execution)
         raise
+
+
+def scratch_process_environment(record: Mapping[str, object]) -> list[tuple[str, str]]:
+    """Return a session record's process environment, validated, in name order."""
+
+    environment = record.get("process_environment", {})
+    if not isinstance(environment, Mapping) or not all(
+        _environment_entry_valid(name, value) for name, value in environment.items()
+    ):
+        raise ExternalScratchError("process environment is malformed")
+    return sorted(environment.items())
 
 
 def mark_external_scratch_running(record_path: Path | str) -> dict[str, object]:
@@ -685,4 +700,5 @@ __all__ = [
     "mark_external_scratch_running",
     "mounted_filesystem_type",
     "prepare_external_scratch",
+    "scratch_process_environment",
 ]

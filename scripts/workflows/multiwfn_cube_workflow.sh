@@ -28,6 +28,7 @@ multiwfn_cube_main() {
   local source_result="" output_root="" grid_spacing="" settings_source=""
   local fragment_path="" igmh_config="" grid_args=() diagnostic_args=()
   local cli_threads="" plan_only=0 plan_json prepare_json prepared_plan="" prepared_json=""
+  local prepared_profile=""
   while (($#)); do
     case "$1" in
       --prepared-plan) prepared_plan=${2:?}; shift 2 ;;
@@ -56,9 +57,10 @@ multiwfn_cube_main() {
   fi
   if [[ -n "$prepared_plan" ]]; then
     prepared_json=$("$PYTHON_BIN" -m cmw.molecular.multiwfn.jobs verify-prepared "$prepared_plan") || return 64
-    source_result=$(printf '%s' "$prepared_json" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["source_result"])')
-    output_root=$(printf '%s' "$prepared_json" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["scientific_plan"]["output_root"])')
-    [[ $(printf '%s' "$prepared_json" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["profile"])') == "$operation" ]] || return 64
+    # A missing profile is a mismatch (64); the other fields are required.
+    cmw_json_assign - source_result=source_result output_root=scientific_plan.output_root \
+      'prepared_profile=profile?' plan_json=json:scientific_plan <<<"$prepared_json"
+    [[ $prepared_profile == "$operation" ]] || return 64
   fi
   if [[ -z "$source_result" || -z "$output_root" ]]; then
     multiwfn_cube_usage
@@ -86,9 +88,8 @@ multiwfn_cube_main() {
     plan_command+=(--grid-spacing-bohr "$grid_spacing" ${grid_args[@]+"${grid_args[@]}"})
   fi
   [[ -z "$cli_threads" ]] || plan_command+=(--threads "$cli_threads")
-  if [[ -n "$prepared_plan" ]]; then
-    plan_json=$(printf '%s' "$prepared_json" | "$PYTHON_BIN" -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["scientific_plan"]))')
-  elif ! plan_json=$("${plan_command[@]}"); then
+  # A prepared plan already supplied plan_json, its compact scientific plan.
+  if [[ -z "$prepared_plan" ]] && ! plan_json=$("${plan_command[@]}"); then
     printf '%s\n' "$plan_json"
     return 64
   fi
@@ -97,37 +98,30 @@ multiwfn_cube_main() {
     return 0
   fi
 
-  local target_path result_path lock_json
+  local target_path result_path plan_reuse reused_result lock_output
   # Global, not local: the EXIT trap runs after this function returns and must
   # still see them to stop the child/monitor and release the target lock.
   lock_path="" lock_token="" child_pid="" monitor_pid=""
-  target_path=$(printf '%s' "$plan_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["target_path"])')
-  result_path=$(printf '%s' "$plan_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["result_path"])')
+  # A plan without a reuse decision is not reused, as before.
+  cmw_json_assign - target_path=target_path result_path=result_path \
+    'plan_reuse=reuse.reuse?' <<<"$plan_json"
   # Advisory density diagnostics beside an ESP result; exit 3 only for a failed explicit gate.
   multiwfn_density_diagnostics() {
     [[ "$operation" == ESP ]] || return 0
     local diagnostics status=0
     diagnostics=$("$PYTHON_BIN" -m cmw.molecular.workflows.downstream_cli diagnose \
-      --result "$result_path" ${diagnostic_args[@]+"${diagnostic_args[@]}"}) || status=$?
+      --result "$result_path" --stderr-summary \
+      ${diagnostic_args[@]+"${diagnostic_args[@]}"}) || status=$?
     if ((status != 0 && status != 3)); then
       printf 'Density diagnostics failed: %s\n' "$diagnostics" >&2
       return 70
     fi
-    printf '%s' "$diagnostics" | "$PYTHON_BIN" -c 'import json,sys; d=json.load(sys.stdin); m=d["metrics"]
-print("[DIAGNOSTICS] %s: boundary max %.3e (%s), integral %.4f, electron discrepancy %s; %s" % (
-    d["status"], m["max_boundary_density"], m["max_boundary_face"], m["trapezoidal_integral"],
-    "n/a" if d["electron_discrepancy"] is None else "%+.4f" % d["electron_discrepancy"],
-    d["diagnostics_path"]), file=sys.stderr)
-for reason in d["reasons"]: print("[DIAGNOSTICS] " + reason, file=sys.stderr)'
     return "$status"
   }
-  if printf '%s' "$plan_json" | "$PYTHON_BIN" -c \
-    'import json,sys; raise SystemExit(not json.load(sys.stdin)["reuse"]["reuse"])'
-  then
+  if [[ $plan_reuse == True ]]; then
     printf '[REUSED] %s\n' "$result_path" >&2
-    "$PYTHON_BIN" -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), indent=2, sort_keys=True))' "$result_path"
+    cmw_json_assign "$result_path" reused_result=pretty:
+    printf '%s\n' "$reused_result"
     multiwfn_density_diagnostics
     return
   fi
@@ -145,8 +139,8 @@ for reason in d["reasons"]: print("[DIAGNOSTICS] " + reason, file=sys.stderr)'
       wait "$monitor_pid" 2>/dev/null || true
     fi
     if [[ -n "${lock_token:-}" ]]; then
-      "$PYTHON_BIN" -m cmw.molecular.workflows.downstream_cli lock release \
-        --lock "$lock_path" --token "$lock_token" >/dev/null 2>&1 || true
+      cmw_lock_release cmw.molecular.workflows.downstream_cli \
+        "$lock_path" "$lock_token" 2>/dev/null || true
     fi
     return "$status"
   }
@@ -154,10 +148,9 @@ for reason in d["reasons"]: print("[DIAGNOSTICS] " + reason, file=sys.stderr)'
   trap 'return 130' INT
   trap 'return 143' TERM
 
-  lock_json=$("$PYTHON_BIN" -m cmw.molecular.workflows.downstream_cli lock acquire \
+  lock_output=$(cmw_lock_acquire cmw.molecular.workflows.downstream_cli \
     --lock "$lock_path" --job-id "$target_path" --owner-pid "$$") || return 73
-  lock_token=$(printf '%s' "$lock_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["owner"]["token"])')
+  lock_token=$lock_output
 
   local prepare_command=(
     "$PYTHON_BIN" -m cmw.molecular.workflows.downstream_cli prepare
@@ -176,12 +169,17 @@ for reason in d["reasons"]: print("[DIAGNOSTICS] " + reason, file=sys.stderr)'
     return 64
   fi
   local attempt_directory runtime_path menu_path source_wavefunction source_geometry
-  attempt_directory=$(printf '%s' "$prepare_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["attempt_directory"])')
-  source_wavefunction=$(printf '%s' "$prepare_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["source"]["wavefunction_path"])')
-  source_geometry=$(printf '%s' "$prepare_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["source"]["geometry_path"])')
+  local prepared_field prepared_fields=()
+  # Read here, not through cmw_json_assign: the INT/TERM traps `return`, and a
+  # helper's frame would absorb that return and let this function continue.
+  while IFS= read -r -d '' prepared_field; do
+    prepared_fields+=("$prepared_field")
+  done < <(cmw_json_fields - attempt_directory source.wavefunction_path \
+    source.geometry_path <<<"$prepare_json")
+  ((${#prepared_fields[@]} == 4)) && [[ ${prepared_fields[3]} == cmw:complete ]] || exit 1
+  attempt_directory=${prepared_fields[0]}
+  source_wavefunction=${prepared_fields[1]}
+  source_geometry=${prepared_fields[2]}
   runtime_path=$attempt_directory/runtime.json
   menu_path=$attempt_directory/menu.in
   if [[ -n "$cli_threads" ]]; then
@@ -274,8 +272,7 @@ for reason in d["reasons"]: print("[DIAGNOSTICS] " + reason, file=sys.stderr)'
       return 70
     }
   multiwfn_jobs_event "$attempt_directory" validation_passed
-  "$PYTHON_BIN" -m cmw.molecular.workflows.downstream_cli lock release \
-    --lock "$lock_path" --token "$lock_token" >/dev/null
+  cmw_lock_release cmw.molecular.workflows.downstream_cli "$lock_path" "$lock_token"
   lock_token=""
   trap - EXIT INT TERM
   printf '%s\n' "$final_json"

@@ -11,9 +11,8 @@ if (($# != 2)); then
 fi
 if [[ $1 == --prepared-plan ]]; then
     prepared=$("$PYTHON_BIN" -m cmw.molecular.multiwfn.jobs verify-prepared "$2")
-    attempt=$(printf '%s' "$prepared" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["attempt_directory"])')
-    wavefunction=$(printf '%s' "$prepared" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["source_wavefunction"])')
-    native_log=$(printf '%s' "$prepared" | "$PYTHON_BIN" -c 'import json,sys; print(json.load(sys.stdin)["native_log"])')
+    cmw_json_assign - attempt=attempt_directory wavefunction=source_wavefunction \
+        native_log=native_log <<<"$prepared"
     multiwfn_runtime_load "$attempt/runtime.json"
 else
     spec=$1
@@ -25,7 +24,8 @@ else
     "$PYTHON_BIN" -m cmw.molecular.multiwfn.ifct_job prepare --spec "$spec" --attempt "$attempt" > "$attempt/prepare.json"
     native_log=$attempt/multiwfn.session.log
     # prepare resolved a relative spec path from the caller's directory; reuse it after cd.
-    wavefunction=$("$PYTHON_BIN" -c 'import json,sys; print(json.load(open(sys.argv[1]))["rendered"]["source_wavefunction_identity"]["path"])' "$attempt/prepare.json")
+    cmw_json_assign "$attempt/prepare.json" \
+        wavefunction=rendered.source_wavefunction_identity.path
 fi
 cd "$attempt"
 code=0

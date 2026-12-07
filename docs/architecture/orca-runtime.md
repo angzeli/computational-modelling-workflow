@@ -43,9 +43,11 @@ executable and library search roots, ORCA executable, and the transitive
 dynamic libraries used by ORCA's parallel helpers. The contract also records
 verified OpenMPI Fortran datatype capabilities so an ABI-incomplete MPI build
 cannot pass based on version and library names alone. The runner revalidates this
-identity before acquiring execution state, prepends the recorded `PATH` and
-platform library-path variable, and fails before launching ORCA if the contract
-is missing, stale, or incomplete.
+identity before acquiring execution state and exports what
+`cmw orca runtime-env` composes from it: the contract variables, then the
+recorded `PATH` and platform library-path prefixes ahead of the runner's current
+values. It fails before launching ORCA if the contract is missing, stale, or
+incomplete.
 
 On macOS, `DYLD_*` variables can be removed when ORCA launches MPI through a
 protected system shell. CMW therefore does not treat `DYLD_LIBRARY_PATH` as

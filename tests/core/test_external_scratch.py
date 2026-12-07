@@ -14,6 +14,7 @@ from cmw.core.external_scratch import (
     mark_external_scratch_running,
     mounted_filesystem_type,
     prepare_external_scratch,
+    scratch_process_environment,
 )
 from cmw.core.job import JobTarget
 from cmw.core.provenance import atomic_write_json
@@ -315,6 +316,17 @@ class ExternalScratchTests(unittest.TestCase):
                 mount_checker=lambda path: path == self.mount,
             )
         self.assertTrue(sibling.is_dir())
+
+    def test_recorded_process_environment_is_revalidated_in_name_order(self) -> None:
+        record = {"process_environment": {"B_VAR": "two", "A_VAR": "x=y z"}}
+        self.assertEqual(
+            scratch_process_environment(record), [("A_VAR", "x=y z"), ("B_VAR", "two")]
+        )
+        self.assertEqual(scratch_process_environment({}), [])
+        for environment in ({"bad name": "x"}, {"X": "a\nb"}, {"X": 1}, ["X=1"]):
+            with self.subTest(environment=environment):
+                with self.assertRaisesRegex(ExternalScratchError, "malformed"):
+                    scratch_process_environment({"process_environment": environment})
 
 
 if __name__ == "__main__":

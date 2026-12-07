@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 from cmw.cli_output import fail, print_json
 from cmw.core.lock_cli import add_lock_commands
@@ -90,13 +91,31 @@ def _normalize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _diagnostics_summary(report: Mapping[str, Any]) -> str:
+    metrics = report["metrics"]
+    discrepancy = report["electron_discrepancy"]
+    lines = [
+        "[DIAGNOSTICS] %s: boundary max %.3e (%s), integral %.4f, electron discrepancy %s; %s" % (
+            report["status"], metrics["max_boundary_density"], metrics["max_boundary_face"],
+            metrics["trapezoidal_integral"],
+            "n/a" if discrepancy is None else "%+.4f" % discrepancy,
+            report["diagnostics_path"],
+        )
+    ]
+    lines.extend("[DIAGNOSTICS] " + reason for reason in report["reasons"])
+    return "\n".join(lines)
+
+
 def _diagnose(args: argparse.Namespace) -> int:
     report = diagnose_density(
         args.result, output_path=args.diagnostics_output, isovalue=args.isovalue,
         max_boundary_density=args.max_boundary_density,
         max_electron_discrepancy=args.max_electron_discrepancy,
     )
+    summary = _diagnostics_summary(report) if args.stderr_summary else None
     print_json(report)
+    if summary is not None:
+        print(summary, file=sys.stderr)
     return 3 if report["status"] == "FAIL" else 0
 
 
@@ -146,6 +165,10 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     diagnose.add_argument("--isovalue", type=float, default=0.001)
     diagnose.add_argument("--max-boundary-density", type=float)
     diagnose.add_argument("--max-electron-discrepancy", type=float)
+    diagnose.add_argument(
+        "--stderr-summary", action="store_true",
+        help="also print the human-readable summary to stderr",
+    )
     diagnose.set_defaults(handler=_diagnose)
     add_lock_commands(sub, require_job_id=True)
     return parser

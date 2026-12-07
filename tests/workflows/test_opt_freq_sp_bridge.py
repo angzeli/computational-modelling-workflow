@@ -36,7 +36,7 @@ class ActionBridgeTests(unittest.TestCase):
         quote = shlex.quote
         self.python = self.root/'selected python'
         self.python.write_text(f'''#!/bin/bash
-if [[ "$1" == -m ]]; then
+if [[ "$1" == -m && "$2" != cmw.core.json_fields ]]; then
   if [[ "$3" == next ]]; then
     if [[ -e {quote(str(self.phase))} ]]; then
       printf '%s' '{{"action":"COMPLETE","result_path":"result.json"}}'

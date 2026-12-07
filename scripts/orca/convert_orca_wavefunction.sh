@@ -38,37 +38,36 @@ plan_json=$("$PYTHON_BIN" -m cmw.molecular.orca.conversion_cli plan \
   --converter "$converter" --spin-mode "$spin_mode")
 plan_status=$?
 set -e
+# A reused plan prints its result path; a missing one prints empty, as before.
 if ((plan_status == 10)); then
-  printf '[REUSED] %s\n' "$(printf '%s' "$plan_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["result_path"])')"
+  cmw_json_assign - 'reused_path=result_path?' <<<"$plan_json"
+  printf '[REUSED] %s\n' "$reused_path"
   exit 0
 fi
 if ((plan_status != 0)); then
   printf '%s\n' "$plan_json" >&2
   exit "$plan_status"
 fi
-target_path=$(printf '%s' "$plan_json" | "$PYTHON_BIN" -c \
-  'import json,sys; print(json.load(sys.stdin)["target_path"])')
+cmw_json_assign - target_path=target_path <<<"$plan_json"
 mkdir -p "$(dirname "$target_path")"
 lock_path=${target_path}.lock
-lock_json=""
+lock_output=""
 lock_token=""
 
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
   if [[ -n "$lock_token" ]]; then
-    "$PYTHON_BIN" -m cmw.molecular.orca.cli lock release \
-      --lock "$lock_path" --token "$lock_token" >/dev/null 2>&1 || true
+    cmw_lock_release cmw.molecular.orca.cli "$lock_path" "$lock_token" 2>/dev/null || true
   fi
   exit "$status"
 }
 trap cleanup EXIT
 
-lock_json=$("$PYTHON_BIN" -m cmw.molecular.orca.cli lock acquire \
+# A held lock ends the script with the lock command's status (5).
+lock_output=$(cmw_lock_acquire cmw.molecular.orca.cli \
   --lock "$lock_path" --job-id "$target_path" --owner-pid "$$")
-lock_token=$(printf '%s' "$lock_json" | "$PYTHON_BIN" -c \
-  'import json,sys; print(json.load(sys.stdin)["owner"]["token"])')
+lock_token=$lock_output
 
 set +e
 prepare_json=$("$PYTHON_BIN" -m cmw.molecular.orca.conversion_cli prepare \
@@ -77,8 +76,8 @@ prepare_json=$("$PYTHON_BIN" -m cmw.molecular.orca.conversion_cli prepare \
 prepare_status=$?
 set -e
 if ((prepare_status == 10)); then
-  printf '[REUSED] %s\n' "$(printf '%s' "$prepare_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["result_path"])')"
+  cmw_json_assign - 'reused_path=result_path?' <<<"$prepare_json"
+  printf '[REUSED] %s\n' "$reused_path"
   exit 0
 fi
 if ((prepare_status != 0)); then
@@ -86,17 +85,8 @@ if ((prepare_status != 0)); then
   exit "$prepare_status"
 fi
 
-value() {
-  local key=$1
-  printf '%s' "$prepare_json" | "$PYTHON_BIN" -c \
-    'import json,sys; value=json.load(sys.stdin); print(value[sys.argv[1]])' "$key"
-}
-
-plan_path=$(value plan_path)
-working_directory=$(printf '%s' "$prepare_json" | "$PYTHON_BIN" -c \
-  'import json,sys; print(json.load(sys.stdin)["command"]["working_directory"])')
-stdout_path=$(value stdout)
-stderr_path=$(value stderr)
+cmw_json_assign - plan_path=plan_path working_directory=command.working_directory \
+  stdout_path=stdout stderr_path=stderr <<<"$prepare_json"
 
 set +e
 (
@@ -111,9 +101,8 @@ final_json=$("$PYTHON_BIN" -m cmw.molecular.orca.conversion_cli finalize \
     printf '%s\n' "$final_json" >&2
     exit 70
   }
-"$PYTHON_BIN" -m cmw.molecular.orca.cli lock release \
-  --lock "$lock_path" --token "$lock_token" >/dev/null
+cmw_lock_release cmw.molecular.orca.cli "$lock_path" "$lock_token"
 lock_token=""
 trap - EXIT
-printf '[COMPLETE] %s\n' "$(printf '%s' "$final_json" | "$PYTHON_BIN" -c \
-  'import json,sys; print(json.load(sys.stdin)["provenance"]["conversion_plan_sha256"])')"
+cmw_json_assign - 'plan_sha256=provenance.conversion_plan_sha256?' <<<"$final_json"
+printf '[COMPLETE] %s\n' "$plan_sha256"
