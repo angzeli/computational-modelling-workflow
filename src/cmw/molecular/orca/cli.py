@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Sequence
 
@@ -30,6 +31,7 @@ from .runtime import (
     materialize_orca_runtime_contract,
     prepare_orca_runtime,
     runtime_environment,
+    runtime_environment_exports,
     validate_orca_runtime_contract,
 )
 from .renderer import ORCA_RENDERER_ID, OrcaExecutionRenderer
@@ -220,6 +222,29 @@ def _runtime_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _runtime_env(args: argparse.Namespace) -> int:
+    if args.validated == "-":
+        value = json.load(sys.stdin)
+    else:
+        value = json.loads(Path(args.validated).read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("validated ORCA runtime must be a mapping")
+    inherited: dict[str, str] = {}
+    for item in args.inherit:
+        name, separator, current = item.partition("=")
+        if not separator or not name:
+            raise ValueError(f"invalid inherited variable: {item!r}")
+        inherited[name] = current
+    exports = runtime_environment_exports(value, inherited=inherited)
+    if args.emit0:
+        if any("\0" in item for _, item in exports):
+            raise ValueError("ORCA runtime environment value contains NUL")
+        sys.stdout.write("".join(f"{name}={item}\0" for name, item in exports))
+    else:
+        print_json({"exports": [{"name": name, "value": item} for name, item in exports]})
+    return 0
+
+
 def _runtime_materialize(args: argparse.Namespace) -> int:
     value = json.loads(Path(args.runtime).read_text(encoding="utf-8"))
     if not isinstance(value, dict):
@@ -361,6 +386,22 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     runtime_validate.add_argument("--runtime", required=True)
     runtime_validate.add_argument("--orca-exe", required=True)
     runtime_validate.set_defaults(handler=_runtime_validate)
+
+    runtime_env = sub.add_parser(
+        "runtime-env",
+        help="compose the ORCA launch environment from a runtime-validate result",
+    )
+    runtime_env.add_argument(
+        "--validated", required=True, help="runtime-validate JSON file, or - for stdin"
+    )
+    runtime_env.add_argument(
+        "--inherit", action="append", default=[], metavar="NAME=VALUE",
+        help="the caller's current value; omitted names count as unset",
+    )
+    runtime_env.add_argument(
+        "--emit0", action="store_true", help="print NUL-terminated NAME=value exports"
+    )
+    runtime_env.set_defaults(handler=_runtime_env)
 
     runtime_materialize = sub.add_parser("runtime-materialize")
     runtime_materialize.add_argument("--runtime", required=True)

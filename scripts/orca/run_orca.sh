@@ -207,30 +207,18 @@ if [[ -n "$runtime_contract" ]]; then
     printf 'ORCA runtime contract validation failed: %s\n' "$runtime_json" >&2
     exit 69
   fi
-  runtime_path_prefix=$(printf '%s' "$runtime_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(":".join(json.load(sys.stdin)["environment"]["path_prepend"]))')
-  runtime_library_variable=$(printf '%s' "$runtime_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["environment"]["library_path_variable"])')
-  runtime_library_prefix=$(printf '%s' "$runtime_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(":".join(json.load(sys.stdin)["environment"]["library_path_prepend"]))')
-  runtime_assignments=$(printf '%s' "$runtime_json" | "$PYTHON_BIN" -c \
-    'import json,sys; value=json.load(sys.stdin)["environment"].get("variables", {}); [print(f"{name}={value[name]}") for name in sorted(value)]')
-  while IFS= read -r runtime_assignment; do
-    [[ -z "$runtime_assignment" ]] || export "$runtime_assignment"
-  done <<<"$runtime_assignments"
-  export PATH="$runtime_path_prefix${PATH:+:$PATH}"
-  case "$runtime_library_variable" in
-    DYLD_LIBRARY_PATH)
-      export DYLD_LIBRARY_PATH="$runtime_library_prefix${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-      ;;
-    LD_LIBRARY_PATH)
-      export LD_LIBRARY_PATH="$runtime_library_prefix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-      ;;
-    *)
-      printf 'Unsupported runtime library-path variable: %s\n' "$runtime_library_variable" >&2
-      exit 69
-      ;;
-  esac
+  # BEGIN runtime environment (tests/runtime/test_orca_runtime_env.py runs this block)
+  # Python composes the exports from this shell's own values: an interpreter
+  # protected by the platform would not inherit DYLD_* to read them itself.
+  if ! cmw_export0 "$PYTHON_BIN" -m cmw.molecular.orca.cli runtime-env --emit0 \
+    --validated - --inherit "PATH=${PATH-}" \
+    --inherit "DYLD_LIBRARY_PATH=${DYLD_LIBRARY_PATH-}" \
+    --inherit "LD_LIBRARY_PATH=${LD_LIBRARY_PATH-}" <<<"$runtime_json"
+  then
+    printf 'ORCA runtime environment could not be composed\n' >&2
+    exit 69
+  fi
+  # END runtime environment
   runtime_launch_manifest="$input_directory/orca-runtime-launch.json"
   resolved_artifacts+=("runtime_contract=$runtime_contract")
 fi
@@ -249,7 +237,7 @@ if ((controlled_suspension == 1)); then
 fi
 
 lock_path="${target}.lock"
-lock_json=""
+lock_output=""
 lock_token=""
 child_pid=""
 local_scratch_dir=""
@@ -263,8 +251,7 @@ cleanup() {
     wait "$child_pid" 2>/dev/null || true
   fi
   if [[ -n "$lock_token" ]]; then
-    "$PYTHON_BIN" -m cmw.molecular.orca.cli lock release \
-      --lock "$lock_path" --token "$lock_token" >/dev/null 2>&1 || true
+    cmw_lock_release cmw.molecular.orca.cli "$lock_path" "$lock_token" 2>/dev/null || true
   fi
   if [[ -n "$local_scratch_dir" && -d "$local_scratch_dir" && $(basename "$local_scratch_dir") == cmw-orca.* ]]; then
     rm -r -- "$local_scratch_dir"
@@ -280,17 +267,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-lock_command=(
-  "$PYTHON_BIN" -m cmw.molecular.orca.cli lock acquire
-  --lock "$lock_path" --job-id "$target" --owner-pid "$$"
-)
-((replace_stale == 0)) || lock_command+=(--replace-stale)
-if ! lock_json=$("${lock_command[@]}"); then
-  printf 'Unable to acquire ORCA attempt lock: %s\n' "$lock_json" >&2
+lock_arguments=(--lock "$lock_path" --job-id "$target" --owner-pid "$$")
+((replace_stale == 0)) || lock_arguments+=(--replace-stale)
+if ! lock_output=$(cmw_lock_acquire cmw.molecular.orca.cli "${lock_arguments[@]}"); then
+  printf 'Unable to acquire ORCA attempt lock: %s\n' "$lock_output" >&2
   exit 73
 fi
-lock_token=$(printf '%s' "$lock_json" | "$PYTHON_BIN" -c \
-  'import json,sys; print(json.load(sys.stdin)["owner"]["token"])')
+lock_token=$lock_output
 
 # Close the race between the first reuse check and lock acquisition.
 reuse_if_available
@@ -336,25 +319,13 @@ if ((external_configured == 1)); then
       "$scratch_prepare_json" >&2
     exit 74
   fi
-  run_directory=$("$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(open(sys.argv[1]))["execution_directory"])' \
-    "$external_scratch_record")
-  run_input=$("$PYTHON_BIN" -c \
-    'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["execution_path"] for x in d["inputs"] if x["role"] == "primary"))' \
-    "$external_scratch_record")
-  run_output=$("$PYTHON_BIN" -c \
-    'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["execution_path"] for x in d["outputs"] if x["role"] == "output"))' \
-    "$external_scratch_record")
-  run_stderr=$("$PYTHON_BIN" -c \
-    'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["execution_path"] for x in d["outputs"] if x["role"] == "stderr"))' \
-    "$external_scratch_record")
+  cmw_json_assign "$external_scratch_record" run_directory=execution_directory \
+    'run_input=inputs[role=primary].execution_path' \
+    'run_output=outputs[role=output].execution_path' \
+    'run_stderr=outputs[role=stderr].execution_path'
   external_execution_directory="$run_directory"
-  scratch_assignments=$("$PYTHON_BIN" -c \
-    'import json,sys; value=json.load(open(sys.argv[1])).get("process_environment", {}); [print(f"{name}={value[name]}") for name in sorted(value)]' \
-    "$external_scratch_record")
-  while IFS= read -r scratch_assignment; do
-    [[ -z "$scratch_assignment" ]] || export "$scratch_assignment"
-  done <<<"$scratch_assignments"
+  cmw_export0 "$PYTHON_BIN" -m cmw.core.external_scratch_cli process-environment \
+    --record "$external_scratch_record" --emit0
 fi
 
 if [[ -n "$runtime_contract" ]]; then

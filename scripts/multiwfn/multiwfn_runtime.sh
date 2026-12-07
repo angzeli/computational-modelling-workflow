@@ -22,12 +22,6 @@ multiwfn_runtime_python() {
   "$MULTIWFN_RUNTIME_PYTHON" -m cmw.molecular.multiwfn.cli "$@"
 }
 
-multiwfn_runtime_json_value() {
-  local key=$1
-  "$MULTIWFN_RUNTIME_PYTHON" -c \
-    'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$key"
-}
-
 multiwfn_runtime_prepare() {
   local attempt_directory=$1 metadata=$2 settings_source=${3:-} prepared
   local execution_config=${4:-$MULTIWFN_EXECUTION_CONFIG}
@@ -40,22 +34,19 @@ multiwfn_runtime_prepare() {
     printf '%s\n' "$prepared"
     return 64
   fi
-  MULTIWFN_EXE=$(printf '%s' "$prepared" | multiwfn_runtime_json_value executable)
-  MULTIWFN_VERSION=$(printf '%s' "$prepared" | multiwfn_runtime_json_value version)
-  MULTIWFN_NTHREADS=$(printf '%s' "$prepared" | multiwfn_runtime_json_value requested_nthreads)
-  MULTIWFN_RUN_SETTINGS_PATH=$(printf '%s' "$prepared" | multiwfn_runtime_json_value settings_path)
+  cmw_json_assign - MULTIWFN_EXE=executable MULTIWFN_VERSION=version \
+    MULTIWFN_NTHREADS=requested_nthreads MULTIWFN_RUN_SETTINGS_PATH=settings_path \
+    <<<"$prepared"
   MULTIWFN_RUN_SETTINGS_DIRECTORY=${MULTIWFN_RUN_SETTINGS_PATH%/settings.ini}
   export MULTIWFN_EXE MULTIWFN_NTHREADS
 }
 
 # Load an already checked, immutable attempt contract without a version probe.
 multiwfn_runtime_load() {
-  local metadata=$1 prepared
-  prepared=$("$MULTIWFN_RUNTIME_PYTHON" -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["runtime"]))' "$metadata")
-  MULTIWFN_EXE=$(printf '%s' "$prepared" | multiwfn_runtime_json_value executable)
-  MULTIWFN_VERSION=$(printf '%s' "$prepared" | multiwfn_runtime_json_value version)
-  MULTIWFN_NTHREADS=$(printf '%s' "$prepared" | multiwfn_runtime_json_value requested_nthreads)
-  MULTIWFN_RUN_SETTINGS_PATH=$(printf '%s' "$prepared" | multiwfn_runtime_json_value settings_path)
+  local metadata=$1
+  cmw_json_assign "$metadata" MULTIWFN_EXE=runtime.executable \
+    MULTIWFN_VERSION=runtime.version MULTIWFN_NTHREADS=runtime.requested_nthreads \
+    MULTIWFN_RUN_SETTINGS_PATH=runtime.settings_path
   MULTIWFN_RUN_SETTINGS_DIRECTORY=${MULTIWFN_RUN_SETTINGS_PATH%/settings.ini}
   export MULTIWFN_EXE MULTIWFN_NTHREADS
 }

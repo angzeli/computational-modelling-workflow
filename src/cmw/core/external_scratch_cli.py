@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -17,6 +18,7 @@ from .external_scratch import (
     mark_external_scratch_failed,
     mark_external_scratch_running,
     prepare_external_scratch,
+    scratch_process_environment,
 )
 from .provenance import read_json
 
@@ -128,6 +130,15 @@ def _cleanup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _process_environment(args: argparse.Namespace) -> int:
+    environment = scratch_process_environment(read_json(Path(args.record)))
+    if args.emit0:
+        sys.stdout.write("".join(f"{name}={value}\0" for name, value in environment))
+    else:
+        print_json(dict(environment))
+    return 0
+
+
 def _inspect(args: argparse.Namespace) -> int:
     print_json(read_json(Path(args.record)))
     return 0
@@ -171,6 +182,15 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     cleanup.add_argument("--record", required=True)
     cleanup.add_argument("--finalization-metadata", required=True)
     cleanup.set_defaults(handler=_cleanup)
+
+    process_environment = sub.add_parser(
+        "process-environment", help="the validated environment for the scratch process"
+    )
+    process_environment.add_argument("--record", required=True)
+    process_environment.add_argument(
+        "--emit0", action="store_true", help="print NUL-terminated NAME=value exports"
+    )
+    process_environment.set_defaults(handler=_process_environment)
 
     inspect = sub.add_parser("inspect")
     inspect.add_argument("--record", required=True)

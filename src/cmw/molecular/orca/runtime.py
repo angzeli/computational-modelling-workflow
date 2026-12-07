@@ -300,6 +300,13 @@ def _inspect_linux_dependencies(
     }
 
 
+def _prepend_search_path(entries: Sequence[str], current: str | None) -> str:
+    """Prefix a search path; an unset or empty value gains no separator."""
+
+    prefix = ":".join(entries)
+    return prefix + (f":{current}" if current else "")
+
+
 def _runtime_environment(
     mpi: MpiRuntimePolicy,
     *,
@@ -439,14 +446,12 @@ def _prepare_runtime(
     system_name = platform.system()
     environment_contract = _runtime_environment(mpi, system_name=system_name)
     environment = dict(os.environ)
-    path_prefix = ":".join(environment_contract["path_prepend"])
-    environment["PATH"] = path_prefix + (
-        f":{environment['PATH']}" if environment.get("PATH") else ""
+    environment["PATH"] = _prepend_search_path(
+        environment_contract["path_prepend"], environment.get("PATH")
     )
     library_variable = str(environment_contract["library_path_variable"])
-    library_prefix = ":".join(environment_contract["library_path_prepend"])
-    environment[library_variable] = library_prefix + (
-        f":{environment[library_variable]}" if environment.get(library_variable) else ""
+    environment[library_variable] = _prepend_search_path(
+        environment_contract["library_path_prepend"], environment.get(library_variable)
     )
     mpi_version = _run((str(mpirun), "--version"), environment=environment).splitlines()[0]
     mpi_capabilities = _inspect_openmpi_capabilities(
@@ -615,9 +620,8 @@ def _probe_macos_loader(
         if name.startswith("DYLD_"):
             environment.pop(name)
     runtime = runtime_environment(value)
-    path_prefix = os.pathsep.join(runtime["path_prepend"])
-    environment["PATH"] = path_prefix + (
-        f"{os.pathsep}{environment['PATH']}" if environment.get("PATH") else ""
+    environment["PATH"] = _prepend_search_path(
+        runtime["path_prepend"], environment.get("PATH")
     )
     command = (
         "/bin/sh",
@@ -821,12 +825,36 @@ def runtime_environment(value: Mapping[str, Any]) -> dict[str, object]:
     }
 
 
+def runtime_environment_exports(
+    value: Mapping[str, Any], *, inherited: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    """Return the ordered ``(name, value)`` exports that launch ORCA.
+
+    ``value`` carries a validated ``environment`` contract. Its variables come
+    first in name order, then ``PATH`` and the platform library-path variable,
+    each prefixed onto the ``inherited`` value as updated by the earlier
+    exports; an unset or empty value gains no separator.
+    """
+
+    runtime = runtime_environment(value)
+    current = dict(inherited)
+    exports = sorted(runtime["variables"].items())
+    current.update(exports)
+    library_variable = str(runtime["library_path_variable"])
+    path = _prepend_search_path(runtime["path_prepend"], current.get("PATH"))
+    library_path = _prepend_search_path(
+        runtime["library_path_prepend"], current.get(library_variable)
+    )
+    return [*exports, ("PATH", path), (library_variable, library_path)]
+
+
 __all__ = [
     "ORCA_RUNTIME_SCHEMA_VERSION",
     "OrcaRuntimeError",
     "materialize_orca_runtime_contract",
     "prepare_orca_runtime",
     "runtime_environment",
+    "runtime_environment_exports",
     "validate_orca_runtime_contract",
 ]
 

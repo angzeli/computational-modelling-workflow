@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from cmw.core.artifacts import artifact_from_dict
 from cmw.core.job import JobTarget
+from cmw.core.locks import acquire_lock, release_lock
 from cmw.core.provenance import ArtifactRecord, atomic_write_json, records_to_dict
 from cmw.molecular.orca.conversion import (
     FRONTIER_SEMANTIC_CONTRACT,
@@ -17,8 +22,11 @@ from cmw.molecular.orca.conversion import (
 from cmw.molecular.workflows.fmo_cubes import frontier_orbitals
 from cmw.molecular.workflows.source import validate_source_result
 from cmw.structure.xyz import geometry_hash, read_xyz
+from tests.python_fixture import write_python_script
 
 
+ROOT = Path(__file__).resolve().parents[3]
+CONVERT = ROOT / "scripts" / "orca" / "convert_orca_wavefunction.sh"
 ORCA_OUTPUT = """
 SCF CONVERGED AFTER 8 CYCLES
 FINAL SINGLE POINT ENERGY      -100.250000000000
@@ -234,6 +242,58 @@ class OrcaWavefunctionConversionTests(unittest.TestCase):
                 converter=self.converter,
                 spin_mode="",
             )
+
+    def run_script(self, *, python: Path | None = None, **environment: str):
+        return subprocess.run(
+            (str(CONVERT), "--source", str(self.source_result),
+             "--output", str(self.root / "outputs"), "--converter", str(self.converter),
+             "--spin-mode", "restricted"),
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                 "PYTHON_BIN": str(python or sys.executable), **environment},
+            capture_output=True, text=True, timeout=120,
+        )
+
+    def test_shell_converts_once_then_reuses_and_releases_its_lock(self) -> None:
+        write_python_script(self.converter, f"""#!/usr/bin/env python3
+from pathlib import Path
+import sys
+assert sys.argv[1:] == ["wavefunction", "-molden"], sys.argv
+Path("wavefunction.molden.input").write_text({molden_output()!r}, encoding="utf-8")
+""")
+        first = self.run_script()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        plan = self.plan()
+        result = json.loads(plan.result_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            first.stdout, f"[COMPLETE] {result['provenance']['conversion_plan_sha256']}\n"
+        )
+        self.assertFalse(Path(f"{plan.target_path}.lock").exists())
+        second = self.run_script()
+        self.assertEqual((second.returncode, second.stdout), (0, f"[REUSED] {plan.result_path}\n"))
+
+    def test_shell_refuses_a_held_conversion_lock_with_status_five(self) -> None:
+        lock = Path(f"{self.plan().target_path}.lock")
+        lock.parent.mkdir(parents=True)
+        held = acquire_lock(lock, job_id="held", owner_pid=os.getpid())
+        try:
+            result = self.run_script()
+        finally:
+            self.assertTrue(release_lock(lock, token=held.token))
+        self.assertEqual((result.returncode, result.stdout), (5, ""), result.stderr)
+        self.assertEqual(list((self.root / "outputs").rglob("conversion-plan.json")), [])
+
+    def test_shell_missing_reuse_path_prints_empty_but_missing_target_fails(self) -> None:
+        python = write_python_script(self.root / "bridge python", f"""#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:4] == ["-m", "cmw.molecular.orca.conversion_cli", "plan"]:
+    print("{{}}")
+    raise SystemExit(int(os.environ["CMW_TEST_PLAN_STATUS"]))
+os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
+""")
+        reused = self.run_script(python=python, CMW_TEST_PLAN_STATUS="10")
+        self.assertEqual((reused.returncode, reused.stdout), (0, "[REUSED] \n"), reused.stderr)
+        missing = self.run_script(python=python, CMW_TEST_PLAN_STATUS="0")
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""), missing.stderr)
 
 
 if __name__ == "__main__":

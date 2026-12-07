@@ -86,79 +86,40 @@ else
   init_command=("$PYTHON_BIN" -m cmw.molecular.workflows.cli init "${forwarded[@]}")
   ((new_attempt == 0)) || init_command+=(--new-attempt)
   init_json=$("${init_command[@]}")
-  state_path=$(printf '%s' "$init_json" | "$PYTHON_BIN" -c \
-    'import json,sys; print(json.load(sys.stdin)["state_path"])')
+  cmw_json_assign - state_path=state_path <<<"$init_json"
 fi
-
-json_fields() {
-  local document=$1
-  shift
-  printf '%s' "$document" | "$PYTHON_BIN" -c '
-import json,sys
-document = json.load(sys.stdin)
-if not isinstance(document, dict):
-    raise ValueError("Workflow action must be an object")
-values = [str(document.get(field, "")) for field in sys.argv[1:]]
-if any("\0" in value for value in values):
-    raise ValueError("Workflow action contains NUL")
-sys.stdout.write("\0".join(values) + "\0")' "$@"
-}
-
-# Decode once per response; a checked private file preserves both literal fields
-# and producer failures on Bash 3.2 without eval or process-substitution status loss.
-action_file=$(mktemp "${TMPDIR:-/tmp}/cmw-workflow-action.XXXXXX")
-trap 'rm -f -- "$action_file"' EXIT
-action_keys=(action result_path failure_point reason stage input target metadata
-  output stderr final_geometry layout geometry_contract orca_exe nprocs
-  maxcore_mb_per_process require_minimum imaginary_tolerance_cm1)
 
 while true; do
   set +e
   action_json=$("$PYTHON_BIN" -m cmw.molecular.workflows.cli next --state "$state_path")
   action_status=$?
   set -e
-  if ! json_fields "$action_json" "${action_keys[@]}" > "$action_file"; then
+  # Decode once per response, literally and without eval; absent fields are empty.
+  if ! cmw_json_assign - 'action=action?' 'result_path=result_path?' \
+    'failure_point=failure_point?' 'reason=reason?' 'stage=stage?' \
+    'input=input?' 'target=target?' 'metadata=metadata?' \
+    'stage_output=output?' 'stage_stderr=stderr?' \
+    'final_geometry=final_geometry?' 'layout=layout?' \
+    'geometry_contract=geometry_contract?' 'stage_orca_exe=orca_exe?' \
+    'stage_nprocs=nprocs?' 'stage_maxcore=maxcore_mb_per_process?' \
+    'require_minimum=require_minimum?' \
+    'imaginary_tolerance=imaginary_tolerance_cm1?' <<<"$action_json"
+  then
     printf 'Unable to decode the next workflow action\n' >&2
     exit 64
   fi
-  action_fields=()
-  while IFS= read -r -d '' field; do
-    action_fields+=("$field")
-  done < "$action_file"
-  if ((${#action_fields[@]} != ${#action_keys[@]})); then
-    printf 'Incomplete workflow action fields\n' >&2
-    exit 64
-  fi
-  action=${action_fields[0]}
   if [[ "$action" == COMPLETE && $action_status -eq 10 ]]; then
-    result_path=${action_fields[1]}
     printf '[WORKFLOW COMPLETE] %s\n' "$result_path"
     exit 0
   fi
   if [[ "$action" == FAILED || $action_status -eq 20 ]]; then
-    printf 'Workflow stopped at %s: %s\n' \
-      "${action_fields[2]}" "${action_fields[3]}" >&2
+    printf 'Workflow stopped at %s: %s\n' "$failure_point" "$reason" >&2
     exit 70
   fi
   if [[ "$action" != RUN || $action_status -ne 0 ]]; then
     printf 'Unable to determine the next workflow action: %s\n' "$action_json" >&2
     exit 64
   fi
-
-  stage=${action_fields[4]}
-  input=${action_fields[5]}
-  target=${action_fields[6]}
-  metadata=${action_fields[7]}
-  stage_output=${action_fields[8]}
-  stage_stderr=${action_fields[9]}
-  final_geometry=${action_fields[10]}
-  layout=${action_fields[11]}
-  geometry_contract=${action_fields[12]}
-  stage_orca_exe=${action_fields[13]}
-  stage_nprocs=${action_fields[14]}
-  stage_maxcore=${action_fields[15]}
-  require_minimum=${action_fields[16]}
-  imaginary_tolerance=${action_fields[17]}
 
   runner=(
     "$ORCA_RUNNER" --input "$input" --target "$target" --metadata "$metadata"
