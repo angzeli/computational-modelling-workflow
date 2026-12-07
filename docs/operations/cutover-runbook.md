@@ -59,8 +59,8 @@ queue, configuration, runtime, storage and all research evidence. Do not change
 SQLite, mark a job terminal by hand, or run `reconcile --apply`: apply is
 unimplemented and always refuses.
 
-The Mini node ID is `702779636fc14335bcf71c1395549f43`; the original queue ID is
-`2b975d09e4104933b7c1c146538fbc6b`. Existing D01–D03 require their preservation,
+The Mini's node ID and original queue ID are recorded in its enrollment (read them
+with `nodes list`). Existing D01–D03 require their preservation,
 including the original storage UUID. **D01 remains unchanged.** The following
 implementation limits stop production cutover:
 
@@ -360,10 +360,10 @@ entry = {
 with (root / 'local-connection.json').open('x') as handle:
     json.dump(entry, handle, indent=2)
 PY
-"$CANDIDATE_CMW" nodes connect mbp_m3max --config "$REHEARSAL_ROOT/registry" \
+"$CANDIDATE_CMW" nodes connect node_a --config "$REHEARSAL_ROOT/registry" \
   --spec "$REHEARSAL_ROOT/local-connection.json" --json
 "$CANDIDATE_CMW" nodes list --config "$REHEARSAL_ROOT/registry" --json
-"$CANDIDATE_CMW" nodes check mbp_m3max --config "$REHEARSAL_ROOT/registry" --queue main --json
+"$CANDIDATE_CMW" nodes check node_a --config "$REHEARSAL_ROOT/registry" --queue main --json
 "$CMW_MANAGED_PYTHON" -I -B - <<'PY'
 import json, os
 from pathlib import Path
@@ -397,7 +397,7 @@ queues or calculation files. Keep all test work at
 while a real calculation is running.
 
 ```sh
-"$CANDIDATE_CMW" doctor --node mbp_m3max --queue main \
+"$CANDIDATE_CMW" doctor --node node_a --queue main \
   --nodes-config "$REHEARSAL_ROOT/registry" --json
 export CMW_MANAGED_PYTHON="$CMW_SNAPSHOT/.venv/bin/python"
 export CMW_JOBS_OWN_SESSION=1
@@ -405,7 +405,7 @@ export CMW_JOBS_GUARD_RECOVERY_SECONDS=5
 nice -n 19 "$CANDIDATE_CMW" jobs --state "$REHEARSAL_ROOT/state" start --json
 "$CANDIDATE_CMW" jobs --state "$REHEARSAL_ROOT/state" pause --json
 "$CANDIDATE_CMW" jobs --nodes-config "$REHEARSAL_ROOT/registry" \
-  --node mbp_m3max --queue main status --json
+  --node node_a --queue main status --json
 "$CANDIDATE_CMW" jobs --nodes-config "$REHEARSAL_ROOT/registry" watch --all-nodes
 ```
 
@@ -650,14 +650,15 @@ authorizes Mini access now.
    wrapper path in `executable`. Its `config_root` is node-local. Do not copy
    machine-local paths from the other machine or update a host-key pin silently.
 
-The supported observation commands after registration are:
+The supported observation commands after registration are (`node_a` and `node_b`
+stand for the two node aliases):
 
 ```sh
 "$PRODUCTION_CMW" nodes list --json
-"$PRODUCTION_CMW" nodes check mbp_m3max --queue main --json
-"$PRODUCTION_CMW" nodes check mm_m5pro --queue main --json
-"$PRODUCTION_CMW" doctor --node mm_m5pro --queue main --json
-"$PRODUCTION_CMW" jobs --node mm_m5pro --queue main status --json
+"$PRODUCTION_CMW" nodes check node_a --queue main --json
+"$PRODUCTION_CMW" nodes check node_b --queue main --json
+"$PRODUCTION_CMW" doctor --node node_b --queue main --json
+"$PRODUCTION_CMW" jobs --node node_b --queue main status --json
 "$PRODUCTION_CMW" jobs watch --all-nodes
 ```
 
