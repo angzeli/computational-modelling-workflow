@@ -17,6 +17,7 @@ from cmw.core.artifacts import (
     ValidationStatus,
     validate_artifact_compatibility,
 )
+from cmw.core.attempt_records import ReuseDecision
 from cmw.core.plan_materialization import ExecutionPlan
 from cmw.core.provenance import file_hash, stable_hash
 from cmw.core.structure_artifacts import (
@@ -988,13 +989,13 @@ def check_intermolecular_led_reuse(
         fragments=fragments,
         parents=parents,
     )
-    return {
-        "reuse": validation.passed,
-        "code": validation.code,
-        "reason": validation.reason,
-        "artifact_id": artifact.artifact_id,
-        "validation": validation.to_dict(),
-    }
+    return ReuseDecision(
+        validation.passed,
+        validation.code,
+        validation.reason,
+        details={"artifact_id": artifact.artifact_id},
+        validation=validation.to_dict(),
+    ).to_dict()
 
 
 __all__ = [

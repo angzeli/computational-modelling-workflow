@@ -6,13 +6,20 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping
 
-from cmw.core.artifacts import artifact_from_dict, artifact_from_result
-from cmw.core.execution_layout import (
-    ExecutionLayout,
-    ExecutionLayoutError,
-    resolve_internal_path,
-    resolve_recorded_layout,
+from cmw.core.artifacts import artifact_from_result
+from cmw.core.attempt_records import (
+    ARTIFACT_MISSING,
+    LAYOUT,
+    REQUIRED_ARTIFACTS,
+    TYPED_ARTIFACT,
+    AttemptArtifactError,
+    RejectionReasons,
+    ReuseDecision,
+    validated_artifact_file,
+    verified_layout,
+    verify_attempt_record,
 )
+from cmw.core.execution_layout import ExecutionLayout, ExecutionLayoutError
 from cmw.core.job import ExecutionAttempt, GeometryLineage, JobTarget
 from cmw.core.structure_artifacts import structure_artifact_path
 from cmw.core.provenance import (
@@ -45,6 +52,12 @@ from .protocol import ProtocolIntent, validate_protocol
 
 
 ORCA_JOB_SCHEMA_VERSION = 1
+_REUSE_REASONS = RejectionReasons(
+    typed_artifact="typed artifact contradicts the reusable calculation result",
+    manifest="artifact manifest is missing",
+    missing="required artifact is absent: {role}",
+    mismatch="artifact integrity mismatch: {role}",
+)
 
 
 def write_target(
@@ -85,11 +98,6 @@ def load_target(path: Path) -> tuple[JobTarget, dict[str, Any]]:
     if record.get("schema_version") != ORCA_JOB_SCHEMA_VERSION:
         raise ValueError("unsupported ORCA target schema")
     return _target_from_record(record), record
-
-
-def _artifact_path(metadata_path: Path, stored_path: str) -> Path:
-    path = Path(stored_path)
-    return path if path.is_absolute() else metadata_path.parent / path
 
 
 def finalize_attempt(
@@ -400,39 +408,26 @@ def revalidate_attempt(
     if prior.get("target", {}).get("target_id") != target.target_id:
         raise ValueError("stored attempt target identity differs")
 
-    layout_record = prior.get("execution_layout")
-    layout = None
-    if layout_record is not None:
-        if not isinstance(layout_record, Mapping):
-            raise ValueError("execution layout must be a mapping")
-        layout = resolve_recorded_layout(layout_record, metadata_path=metadata_path)
-        layout.validate(require_existing=True)
+    # Revalidation does not bind the layout to the attempt identity; the
+    # target binding is enforced again by finalize_attempt.
+    layout = verified_layout(prior, metadata_path=metadata_path)
 
     artifacts_record = prior.get("artifacts")
     if not isinstance(artifacts_record, Mapping):
         raise ValueError("artifact manifest is missing")
 
     resolved_artifacts: dict[str, Path] = {}
-    for role, artifact in artifacts_record.items():
-        if not isinstance(artifact, Mapping):
-            raise ValueError(f"artifact manifest entry is invalid: {role}")
-        stored = Path(str(artifact.get("path", "")))
-        path = (
-            resolve_internal_path(
-                stored,
-                layout_record=layout_record,
-                resolved_layout=layout,
+    for role in artifacts_record:
+        try:
+            path, _ = validated_artifact_file(
+                metadata_path, artifacts_record, role, prior, layout=layout
             )
-            if layout is not None and isinstance(layout_record, Mapping)
-            else metadata_path.parent / stored
-        )
-        if not path.is_file():
-            raise ValueError(f"artifact is missing: {role}")
-        if (
-            path.stat().st_size != artifact.get("size_bytes")
-            or file_hash(path) != artifact.get("sha256")
-        ):
-            raise ValueError(f"artifact integrity mismatch: {role}")
+        except AttemptArtifactError as exc:
+            if exc.path is None:
+                raise ValueError(f"artifact manifest entry is invalid: {role}") from None
+            if exc.code == ARTIFACT_MISSING:
+                raise ValueError(f"artifact is missing: {role}") from None
+            raise ValueError(f"artifact integrity mismatch: {role}") from None
         resolved_artifacts[str(role)] = path
 
     required = ("input", "output", "stderr")
@@ -515,15 +510,17 @@ def check_reuse(target_path: Path, metadata_path: Path) -> dict[str, Any]:
     try:
         target, _ = load_target(target_path)
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-        return {"reuse": False, "code": "TARGET_INVALID", "reason": str(exc)}
+        return ReuseDecision.reject("TARGET_INVALID", str(exc)).to_dict()
     try:
         record = read_json(metadata_path)
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-        return {"reuse": False, "code": "METADATA_MISSING_OR_INVALID", "reason": str(exc)}
+        return ReuseDecision.reject("METADATA_MISSING_OR_INVALID", str(exc)).to_dict()
     if record.get("schema_version") != ORCA_JOB_SCHEMA_VERSION:
-        return {"reuse": False, "code": "SCHEMA_MISMATCH", "reason": "unsupported metadata schema"}
+        return ReuseDecision.reject("SCHEMA_MISMATCH", "unsupported metadata schema").to_dict()
     if record.get("target", {}).get("target_id") != target.target_id:
-        return {"reuse": False, "code": "TARGET_MISMATCH", "reason": "scientific target identity differs"}
+        return ReuseDecision.reject(
+            "TARGET_MISMATCH", "scientific target identity differs"
+        ).to_dict()
     geometry_record = record.get("geometry_input")
     if isinstance(geometry_record, Mapping) and geometry_record.get("mode") == OrcaGeometryMode.XYZFILE.value:
         try:
@@ -532,78 +529,45 @@ def check_reuse(target_path: Path, metadata_path: Path) -> dict[str, Any]:
             if geometry_input.geometry_hash != target.geometry_sha256:
                 raise ValueError("geometry contract hash differs from target geometry")
         except (KeyError, OSError, TypeError, ValueError) as exc:
-            return {
-                "reuse": False,
-                "code": "GEOMETRY_INPUT_INVALID",
-                "reason": str(exc),
-            }
-    layout = None
-    layout_record = record.get("execution_layout")
-    if layout_record is not None:
-        try:
-            if not isinstance(layout_record, Mapping):
-                raise ExecutionLayoutError("execution layout must be a mapping")
-            layout = resolve_recorded_layout(layout_record, metadata_path=metadata_path)
-            layout.validate(require_existing=True)
-            layout.validate_attempt_identity(
-                str(record.get("attempt", {}).get("attempt_id", ""))
-            )
-            if layout.target_identifier != target.target_id:
-                raise ExecutionLayoutError("layout target identity differs")
-        except (KeyError, TypeError, ValueError) as exc:
-            return {
-                "reuse": False,
-                "code": "LAYOUT_INVALID",
-                "reason": str(exc),
-            }
+            return ReuseDecision.reject("GEOMETRY_INPUT_INVALID", str(exc)).to_dict()
+    verification = verify_attempt_record(
+        record,
+        metadata_path=metadata_path,
+        target_id=target.target_id,
+        reasons=_REUSE_REASONS,
+        steps=(LAYOUT,),
+    )
+    if not verification.reuse:
+        return verification.to_dict()
     if not record.get("reusable"):
-        return {"reuse": False, "code": "SCIENTIFICALLY_INVALID", "reason": "prior attempt is not scientifically valid"}
+        return ReuseDecision.reject(
+            "SCIENTIFICALLY_INVALID", "prior attempt is not scientifically valid"
+        ).to_dict()
     if record.get("execution", {}).get("status") != ExecutionStatus.SUCCESS.value:
-        return {"reuse": False, "code": "EXECUTION_INVALID", "reason": "prior execution was not successful"}
+        return ReuseDecision.reject(
+            "EXECUTION_INVALID", "prior execution was not successful"
+        ).to_dict()
     if record.get("scientific", {}).get("status") != ScientificStatus.VALID.value:
-        return {"reuse": False, "code": "SCIENTIFICALLY_INVALID", "reason": "prior scientific status is not valid"}
-    typed_artifact = record.get("scientific_artifact")
-    if typed_artifact is not None:
-        try:
-            parsed_artifact = artifact_from_dict(typed_artifact)
-        except (KeyError, TypeError, ValueError) as exc:
-            return {"reuse": False, "code": "TYPED_ARTIFACT_INVALID", "reason": str(exc)}
-        if (
-            parsed_artifact.producing_calculation != target.target_id
-            or not parsed_artifact.validation.passed
-        ):
-            return {
-                "reuse": False,
-                "code": "TYPED_ARTIFACT_INVALID",
-                "reason": "typed artifact contradicts the reusable calculation result",
-            }
-
-    artifacts = record.get("artifacts")
-    if not isinstance(artifacts, dict):
-        return {"reuse": False, "code": "ARTIFACT_MANIFEST_INVALID", "reason": "artifact manifest is missing"}
-    for role in record.get("required_artifact_roles", ()):
-        artifact = artifacts.get(role)
-        if not isinstance(artifact, dict):
-            return {"reuse": False, "code": "ARTIFACT_MISSING", "reason": f"required artifact is absent: {role}"}
-        stored_path = Path(str(artifact.get("path", "")))
-        path = (
-            resolve_internal_path(
-                stored_path,
-                layout_record=layout_record,
-                resolved_layout=layout,
-            )
-            if layout is not None and isinstance(layout_record, Mapping)
-            else _artifact_path(metadata_path, str(stored_path))
-        )
-        if not path.is_file():
-            return {"reuse": False, "code": "ARTIFACT_MISSING", "reason": f"required artifact is absent: {role}"}
-        if path.stat().st_size != artifact.get("size_bytes") or file_hash(path) != artifact.get("sha256"):
-            return {"reuse": False, "code": "ARTIFACT_MISMATCH", "reason": f"artifact integrity mismatch: {role}"}
-    return {
-        "reuse": True,
-        "code": "REUSABLE",
-        "reason": "target identity, scientific validity, and artifact integrity match",
-        "metadata": str(metadata_path),
-        "attempt_id": record.get("attempt", {}).get("attempt_id"),
-        "target_id": target.target_id,
-    }
+        return ReuseDecision.reject(
+            "SCIENTIFICALLY_INVALID", "prior scientific status is not valid"
+        ).to_dict()
+    verification = verify_attempt_record(
+        record,
+        metadata_path=metadata_path,
+        target_id=target.target_id,
+        reasons=_REUSE_REASONS,
+        steps=(TYPED_ARTIFACT, REQUIRED_ARTIFACTS),
+        layout=verification.layout,
+    )
+    if not verification.reuse:
+        return verification.to_dict()
+    return ReuseDecision(
+        True,
+        "REUSABLE",
+        "target identity, scientific validity, and artifact integrity match",
+        details={
+            "metadata": str(metadata_path),
+            "attempt_id": record.get("attempt", {}).get("attempt_id"),
+            "target_id": target.target_id,
+        },
+    ).to_dict()

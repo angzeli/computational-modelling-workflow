@@ -255,15 +255,16 @@ def _molecular_binding(job, sources):
 
 
 def _manifest_sources(path, record, sources):
-    from cmw.molecular.workflows.source import _artifact_path
+    from cmw.core.attempt_records import record_artifact_path
     for role, artifact in record.get('artifacts', {}).items():
         if not isinstance(artifact, dict):
             raise ValueError('Malformed artifact manifest')
-        sources.observe(_artifact_path(path, artifact, record), 'artifact:' + role)
+        sources.observe(record_artifact_path(record, artifact, metadata_path=path), 'artifact:' + role)
 
 
 def _orca(job, value, policy, sources):
     from cmw.molecular.orca.status import parse_orca_output, validate_stage, StageType, FrequencyPolicy
+    from cmw.core.attempt_records import ReuseDecision
     from cmw.molecular.orca.job import check_reuse
     plan = value['plan']
     association = plan.get('scientific_association', {})
@@ -324,7 +325,7 @@ def _orca(job, value, policy, sources):
         status = ('NOT ASSESSED' if assessed is None else
                   {'VALID': 'PASS', 'INVALID': 'FAIL', 'NOT_CONVERGED': 'FAIL'}.get(assessed.status.value, 'UNKNOWN'))
         analysis.append('NOT APPLICABLE' if stage is StageType.SP else status)
-        reuse = {'reuse': False, 'code': 'RECORD_PENDING', 'reason': 'Finalizer record is absent'}
+        reuse = ReuseDecision.reject('RECORD_PENDING', 'Finalizer record is absent').to_dict()
         if Path(row['metadata']).exists():
             record = sources.json(row['metadata'], 'orca_finalizer_record')
             if record.get('target', {}).get('target_id') != row['target_id'] or (
@@ -345,7 +346,7 @@ def _orca(job, value, policy, sources):
 
 def _multiwfn(job, value, sources):
     from cmw.molecular.multiwfn.jobs import verify_prepared
-    from cmw.molecular.workflows.source import _artifact_path
+    from cmw.core.attempt_records import record_artifact_path
     plan = value['plan']
     attempt = Path(plan['attempt_directory'])
     profile = plan['profile']
@@ -353,7 +354,7 @@ def _multiwfn(job, value, sources):
         raise ValueError('Unsupported Multiwfn review profile')
     donor = sources.json(plan['source_result'], 'source_result')
     for role in ('wavefunction', 'geometry'):
-        sources.observe(_artifact_path(Path(plan['source_result']), donor['artifacts'][role], donor), 'source:' + role)
+        sources.observe(record_artifact_path(donor, donor['artifacts'][role], metadata_path=Path(plan['source_result'])), 'source:' + role)
     for name in ('runtime.json', 'menu.in', 'multiwfn-runtime-alias.txt', 'multiwfn.log', 'multiwfn.stderr',
                  'health-latest.json', 'health-history.jsonl', 'execution-layout.json', 'command.json', 'analysis-plan.json'):
         sources.observe(attempt / name, name, optional=True)

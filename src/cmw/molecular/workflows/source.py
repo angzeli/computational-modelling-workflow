@@ -13,9 +13,13 @@ from cmw.core.artifacts import (
     ValidationStatus,
     artifact_from_dict,
 )
+from cmw.core.attempt_records import (
+    ARTIFACT_MISSING,
+    AttemptArtifactError,
+    validated_artifact_file,
+)
 from cmw.core.job import JobTarget
-from cmw.core.execution_layout import resolve_internal_path, resolve_recorded_layout
-from cmw.core.provenance import file_hash, read_json
+from cmw.core.provenance import read_json
 from cmw.structure.xyz import geometry_hash, read_xyz
 
 
@@ -70,40 +74,25 @@ class ValidatedSource:
         return value
 
 
-def _artifact_path(
-    result_path: Path,
-    artifact: Mapping[str, Any],
-    record: Mapping[str, Any],
-) -> Path:
-    value = Path(str(artifact.get("path", "")))
-    layout_record = record.get("execution_layout")
-    if isinstance(layout_record, Mapping):
-        layout = resolve_recorded_layout(layout_record, metadata_path=result_path)
-        return resolve_internal_path(
-            value, layout_record=layout_record, resolved_layout=layout
-        )
-    return value if value.is_absolute() else result_path.parent / value
-
-
 def _validated_artifact(
     result_path: Path,
     artifacts: Mapping[str, Any],
     role: str,
     record: Mapping[str, Any],
 ) -> tuple[Path, str]:
-    artifact = artifacts.get(role)
-    if not isinstance(artifact, dict):
-        raise ValueError(f"validated source lacks required artifact role: {role}")
-    path = _artifact_path(result_path, artifact, record)
-    if not path.is_file():
-        raise FileNotFoundError(f"source artifact is missing: {role}: {path}")
-    actual_hash = file_hash(path)
-    if (
-        artifact.get("sha256") != actual_hash
-        or artifact.get("size_bytes") != path.stat().st_size
-    ):
-        raise ValueError(f"source artifact integrity mismatch: {role}")
-    return path.resolve(), actual_hash
+    try:
+        path, digest = validated_artifact_file(result_path, artifacts, role, record)
+    except AttemptArtifactError as exc:
+        if exc.path is None:
+            raise ValueError(
+                f"validated source lacks required artifact role: {role}"
+            ) from None
+        if exc.code == ARTIFACT_MISSING:
+            raise FileNotFoundError(
+                f"source artifact is missing: {role}: {exc.path}"
+            ) from None
+        raise ValueError(f"source artifact integrity mismatch: {role}") from None
+    return path.resolve(), digest
 
 
 def validate_source_result(path: Path) -> ValidatedSource:

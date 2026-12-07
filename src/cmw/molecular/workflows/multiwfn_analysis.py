@@ -15,6 +15,15 @@ from cmw.core.artifacts import (
     artifact_from_dict,
     artifact_from_result,
 )
+from cmw.core.attempt_records import (
+    LAYOUT,
+    REQUIRED_ARTIFACTS,
+    TYPED_ARTIFACT,
+    RejectionReasons,
+    ReuseDecision,
+    record_artifact_path,
+    verify_attempt_record,
+)
 from cmw.core.job import ExecutionAttempt, JobTarget
 from cmw.core.execution_layout import (
     ExecutionLayout,
@@ -24,7 +33,6 @@ from cmw.core.execution_layout import (
     build_target_manifest,
     execution_target_directory_v2,
     next_attempt_identifier,
-    resolve_internal_path,
     resolve_recorded_layout,
     write_target_manifest,
 )
@@ -81,6 +89,12 @@ from .source import (
 
 
 ANALYSIS_SCHEMA_VERSION = 1
+_REUSE_REASONS = RejectionReasons(
+    typed_artifact="typed artifact contradicts the reusable analysis result",
+    manifest="artifact manifest missing",
+    missing="missing {role}",
+    mismatch="changed {role}",
+)
 
 
 class AnalysisOperation(str, Enum):
@@ -276,11 +290,6 @@ def target_directory(
     )
 
 
-def _artifact_path(metadata_path: Path, stored: str) -> Path:
-    value = Path(stored)
-    return value if value.is_absolute() else metadata_path.parent / value
-
-
 def check_reuse(
     target: JobTarget,
     result_path: Path,
@@ -289,130 +298,53 @@ def check_reuse(
     try:
         record = read_json(result_path)
     except (OSError, UnicodeError, ValueError, TypeError) as exc:
-        return {"reuse": False, "code": "RESULT_MISSING_OR_INVALID", "reason": str(exc)}
+        return ReuseDecision.reject("RESULT_MISSING_OR_INVALID", str(exc)).to_dict()
     if record.get("schema_version") != ANALYSIS_SCHEMA_VERSION:
-        return {
-            "reuse": False,
-            "code": "SCHEMA_MISMATCH",
-            "reason": "unsupported result schema",
-        }
+        return ReuseDecision.reject("SCHEMA_MISMATCH", "unsupported result schema").to_dict()
     if record.get("target", {}).get("target_id") != target.target_id:
-        return {
-            "reuse": False,
-            "code": "TARGET_MISMATCH",
-            "reason": "scientific target differs",
-        }
+        return ReuseDecision.reject("TARGET_MISMATCH", "scientific target differs").to_dict()
     if (
         record.get("source", {}).get("wavefunction_sha256")
         != source.wavefunction_sha256
     ):
-        return {
-            "reuse": False,
-            "code": "SOURCE_MISMATCH",
-            "reason": "source wavefunction differs",
-        }
+        return ReuseDecision.reject("SOURCE_MISMATCH", "source wavefunction differs").to_dict()
     if not record.get("reusable"):
-        return {
-            "reuse": False,
-            "code": "NOT_REUSABLE",
-            "reason": "prior result is not reusable",
-        }
-    typed_artifact = record.get("scientific_artifact")
-    if typed_artifact is not None:
+        return ReuseDecision.reject("NOT_REUSABLE", "prior result is not reusable").to_dict()
+    verification = verify_attempt_record(
+        record,
+        metadata_path=result_path,
+        target_id=target.target_id,
+        reasons=_REUSE_REASONS,
+        steps=(TYPED_ARTIFACT,),
+    )
+    if not verification.reuse:
+        return verification.to_dict()
+    if isinstance(verification.artifact, IGMHArtifact):
+        density_record = record.get("source_density_artifact")
+        if not isinstance(density_record, Mapping):
+            return ReuseDecision.reject(
+                "DENSITY_LINEAGE_MISSING",
+                "IGMH result lacks its parent density artifact",
+            ).to_dict()
         try:
-            parsed_artifact = artifact_from_dict(typed_artifact)
-        except (KeyError, TypeError, ValueError) as exc:
-            return {
-                "reuse": False,
-                "code": "TYPED_ARTIFACT_INVALID",
-                "reason": str(exc),
-            }
-        if (
-            parsed_artifact.producing_calculation != target.target_id
-            or not parsed_artifact.validation.passed
-        ):
-            return {
-                "reuse": False,
-                "code": "TYPED_ARTIFACT_INVALID",
-                "reason": "typed artifact contradicts the reusable analysis result",
-            }
-        if isinstance(parsed_artifact, IGMHArtifact):
-            density_record = record.get("source_density_artifact")
-            if not isinstance(density_record, Mapping):
-                return {
-                    "reuse": False,
-                    "code": "DENSITY_LINEAGE_MISSING",
-                    "reason": "IGMH result lacks its parent density artifact",
-                }
-            try:
-                density = artifact_from_dict(density_record)
-                if not isinstance(density, DensityArtifact):
-                    raise ValueError("source artifact is not a DensityArtifact")
-                validate_igmh_execution_contract(
-                    target.calculation, parsed_artifact, (density,)
-                )
-            except (TypeError, ValueError) as exc:
-                return {
-                    "reuse": False,
-                    "code": "DENSITY_LINEAGE_INVALID",
-                    "reason": str(exc),
-                }
-    layout = None
-    layout_record = record.get("execution_layout")
-    if layout_record is not None:
-        try:
-            if not isinstance(layout_record, Mapping):
-                raise ExecutionLayoutError("execution layout must be a mapping")
-            layout = resolve_recorded_layout(
-                layout_record, metadata_path=result_path
+            density = artifact_from_dict(density_record)
+            if not isinstance(density, DensityArtifact):
+                raise ValueError("source artifact is not a DensityArtifact")
+            validate_igmh_execution_contract(
+                target.calculation, verification.artifact, (density,)
             )
-            layout.validate(require_existing=True)
-            layout.validate_attempt_identity(
-                str(record.get("attempt", {}).get("attempt_id", ""))
-            )
-            if layout.target_identifier != target.target_id:
-                raise ExecutionLayoutError("layout target identity differs")
-        except (KeyError, TypeError, ValueError) as exc:
-            return {"reuse": False, "code": "LAYOUT_INVALID", "reason": str(exc)}
-    artifacts = record.get("artifacts")
-    if not isinstance(artifacts, dict):
-        return {
-            "reuse": False,
-            "code": "ARTIFACT_MANIFEST_INVALID",
-            "reason": "artifact manifest missing",
-        }
-    paths: dict[str, Path] = {}
-    for role in record.get("required_artifact_roles", ()):
-        artifact = artifacts.get(role)
-        if not isinstance(artifact, dict):
-            return {
-                "reuse": False,
-                "code": "ARTIFACT_MISSING",
-                "reason": f"missing {role}",
-            }
-        stored_path = Path(str(artifact.get("path", "")))
-        path = (
-            resolve_internal_path(
-                stored_path,
-                layout_record=layout_record,
-                resolved_layout=layout,
-            )
-            if layout is not None and isinstance(layout_record, Mapping)
-            else _artifact_path(result_path, str(stored_path))
-        )
-        if not path.is_file() or path.stat().st_size != artifact.get("size_bytes"):
-            return {
-                "reuse": False,
-                "code": "ARTIFACT_MISSING",
-                "reason": f"missing {role}",
-            }
-        if file_hash(path) != artifact.get("sha256"):
-            return {
-                "reuse": False,
-                "code": "ARTIFACT_MISMATCH",
-                "reason": f"changed {role}",
-            }
-        paths[role] = path
+        except (TypeError, ValueError) as exc:
+            return ReuseDecision.reject("DENSITY_LINEAGE_INVALID", str(exc)).to_dict()
+    verification = verify_attempt_record(
+        record,
+        metadata_path=result_path,
+        target_id=target.target_id,
+        reasons=_REUSE_REASONS,
+        steps=(LAYOUT, REQUIRED_ARTIFACTS),
+    )
+    if not verification.reuse:
+        return verification.to_dict()
+    paths = verification.paths
     try:
         geometry = read_xyz(Path(source.geometry_path))
         command_outputs = record.get("command", {}).get("outputs", [])
@@ -434,14 +366,13 @@ def check_reuse(
         for role in roles[1:]:
             validate_cube_compatibility(cubes[roles[0]], cubes[role])
     except (OSError, UnicodeError, ValueError) as exc:
-        return {"reuse": False, "code": "ARTIFACT_INVALID", "reason": str(exc)}
-    return {
-        "reuse": True,
-        "code": "REUSABLE",
-        "reason": "target, source, cube structure, and artifact integrity match",
-        "result_path": str(result_path),
-        "target_id": target.target_id,
-    }
+        return ReuseDecision.reject("ARTIFACT_INVALID", str(exc)).to_dict()
+    return ReuseDecision(
+        True,
+        "REUSABLE",
+        "target, source, cube structure, and artifact integrity match",
+        details={"result_path": str(result_path), "target_id": target.target_id},
+    ).to_dict()
 
 
 def resolve_result_artifact(
@@ -451,14 +382,7 @@ def resolve_result_artifact(
     artifact = (record.get("artifacts") or {}).get(role)
     if not isinstance(artifact, Mapping):
         return None
-    stored = Path(str(artifact.get("path", "")))
-    layout_record = record.get("execution_layout")
-    if isinstance(layout_record, Mapping):
-        layout = resolve_recorded_layout(layout_record, metadata_path=result_path)
-        path = resolve_internal_path(stored, layout_record=layout_record, resolved_layout=layout)
-    else:
-        path = _artifact_path(result_path, str(stored))
-    return path, artifact
+    return record_artifact_path(record, artifact, metadata_path=result_path), artifact
 
 
 def diagnose_density(
