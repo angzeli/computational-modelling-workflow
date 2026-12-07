@@ -12,8 +12,8 @@ from cmw.cli_output import fail
 from .storage import StorageCapacityError, check_storage_capacity
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("--path", type=Path, required=True)
     parser.add_argument("--minimum-free-gb", type=float, required=True)
     args = parser.parse_args(argv)

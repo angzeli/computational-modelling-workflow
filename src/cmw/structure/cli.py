@@ -11,8 +11,8 @@ from cmw.cli_output import fail, print_json
 from .conversion import CELL_MODES, inspect_xyz_to_poscar, xyz_to_poscar
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("input_xyz", type=Path)
     parser.add_argument("--output", type=Path, default=Path("POSCAR"))
     parser.add_argument("--vacuum", type=float, default=10.0, metavar="ANGSTROM")
@@ -32,8 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    args = build_parser(prog).parse_args(argv)
     try:
         if args.dry_run:
             result = inspect_xyz_to_poscar(

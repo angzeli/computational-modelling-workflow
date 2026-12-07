@@ -370,7 +370,8 @@ def run_delegated(values: Sequence[str]) -> int:
     """Run `cmw GROUP …` through the module bridge that owns GROUP."""
 
     module_name, arguments = _delegated_command(values)
-    result = importlib.import_module(module_name).main(arguments)
+    prog = " ".join(("cmw", *values[:len(values) - len(arguments)]))
+    result = importlib.import_module(module_name).main(arguments, prog=prog)
     return 0 if result is None else int(result)
 
 

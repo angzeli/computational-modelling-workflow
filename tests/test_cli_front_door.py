@@ -33,7 +33,7 @@ class FrontDoorTests(unittest.TestCase):
         for prefix, module_name in cli.DELEGATED_COMMANDS.items():
             with self.subTest(prefix=prefix):
                 main = importlib.import_module(module_name).main
-                self.assertIn("argv", inspect.signature(main).parameters)
+                self.assertLessEqual({"argv", "prog"}, set(inspect.signature(main).parameters))
                 self.assertEqual(cli._delegated_command([*prefix, "x"]), (module_name, ["x"]))
         self.assertIsNone(cli._delegated_command(["structure", "embed-molecule"]))
         self.assertIsNone(cli._delegated_command([]))
@@ -73,6 +73,18 @@ class FrontDoorTests(unittest.TestCase):
                         self.assertEqual((code, payload["owner"]["job_id"]), (0, "held"))
             finally:
                 self.assertTrue(release_lock(path, token=held.token))
+
+    def test_forwarded_help_names_the_front_door_command(self) -> None:
+        for arguments, usage in ((["orca", "convert", "--help"], "usage: cmw orca convert "),
+                                 (["workflows", "downstream", "lock", "acquire", "--help"],
+                                  "usage: cmw workflows downstream lock acquire "),
+                                 (["structure", "xyz-to-poscar", "--help"], "usage: cmw structure xyz-to-poscar ")):
+            with self.subTest(arguments=arguments):
+                output = io.StringIO()
+                with redirect_stdout(output), self.assertRaises(SystemExit) as raised:
+                    cli.main(arguments)
+                self.assertEqual(raised.exception.code, 0)
+                self.assertTrue(output.getvalue().startswith(usage), output.getvalue()[:120])
 
     def test_python_dash_m_cmw_matches_the_launcher(self) -> None:
         environment = {**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(ROOT)))}

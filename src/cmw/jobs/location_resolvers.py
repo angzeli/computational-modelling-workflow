@@ -255,14 +255,28 @@ def _workflow_state_argv(job):
     if script and Path(script[0]).name == 'run_opt_freq_sp.sh' and len(script) == 3 and script[1] == '--state':
         return ('prepared-workflow', *script[1:])
     argv = _argv(job)
-    if not argv or not Path(argv[0]).name.startswith('python'):
+    if not argv:
         return ()
-    index = 1
-    while index < len(argv) and argv[index] in {'-B', '-I', '-S', '-s', '-E', '-u'}:
-        index += 1
-    if argv[index:index + 2] != ('-m', 'cmw.molecular.workflows.cli'):
+    # The module bridge and the `cmw workflows` front door run the same main().
+    if Path(argv[0]).name == 'cmw':
+        command = argv[1:]
+    elif Path(argv[0]).name.startswith('python'):
+        index = 1
+        while index < len(argv) and argv[index] in {'-B', '-I', '-S', '-s', '-E', '-u'}:
+            index += 1
+        if argv[index:index + 2] == ('-m', 'cmw.molecular.workflows.cli'):
+            command = ('workflows', *argv[index + 2:])
+        elif argv[index:index + 2] in {('-m', 'cmw'), ('-m', 'cmw.cli')}:
+            command = argv[index + 2:]
+        elif index < len(argv) and Path(argv[index]).name == 'cmw':
+            command = argv[index + 1:]
+        else:
+            return ()
+    else:
         return ()
-    remaining = argv[index + 2:]
+    if command[:1] != ('workflows',):
+        return ()
+    remaining = command[1:]
     return remaining if remaining and remaining[0] in {'next', 'advance'} else ()
 
 

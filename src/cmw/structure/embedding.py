@@ -167,4 +167,4 @@ def register(subcommands: argparse._SubParsersAction) -> None:
 def _legacy_xyz_to_poscar(args: argparse.Namespace) -> int:
     from .cli import main
 
-    return main(args.arguments)
+    return main(args.arguments, prog="cmw structure xyz-to-poscar")
