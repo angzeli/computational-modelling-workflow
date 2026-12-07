@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
+from typing import Sequence
 
+from cmw.cli_output import fail, print_json
 from cmw.molecular.orca.status import StageType
 
 from .opt_freq_sp import (
@@ -16,10 +17,6 @@ from .opt_freq_sp import (
     next_action,
     plan_summary,
 )
-
-
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
 def _common(subparser: argparse.ArgumentParser) -> None:
@@ -53,7 +50,7 @@ def _build(args: argparse.Namespace) -> dict[str, object]:
 def _plan(args: argparse.Namespace) -> int:
     state = plan_summary(_build(args))
     if args.format == "json":
-        _print(state)
+        print_json(state)
     else:
         print(human_plan(state))
     return 0
@@ -68,19 +65,19 @@ def _init(args: argparse.Namespace) -> int:
         / "workflow_state.json"
     )
     initialize_state(state_path, state, restart_incomplete=args.new_attempt)
-    _print({"state_path": str(state_path), "result_path": state["result_path"]})
+    print_json({"state_path": str(state_path), "result_path": state["result_path"]})
     return 0
 
 
 def _next(args: argparse.Namespace) -> int:
     action, payload = next_action(args.state)
-    _print({"action": action, **payload})
+    print_json({"action": action, **payload})
     return {"RUN": 0, "COMPLETE": 10, "FAILED": 20}[action]
 
 
 def _advance(args: argparse.Namespace) -> int:
     valid, decision = advance_state(args.state, stage=StageType(args.stage))
-    _print({"valid": valid, **decision})
+    print_json({"valid": valid, **decision})
     return 0 if valid else 20
 
 
@@ -105,13 +102,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return int(args.handler(args))
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-        _print({"error": type(exc).__name__, "reason": str(exc)})
-        return 64
+        return fail(
+            getattr(exc, "code", "INVALID_ARGUMENT"), str(exc), exit_code=64,
+            error=type(exc).__name__,
+        )
 
 
 if __name__ == "__main__":

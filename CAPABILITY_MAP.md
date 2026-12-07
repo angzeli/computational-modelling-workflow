@@ -21,8 +21,10 @@ replace their validation, materialization, provenance or execution gates.
 None of these labels certifies science.
 
 **Entry-point forms:**
-* `cmw …` is the installed console command.
-* `python -m …` is a module entry point.
+* `cmw …` is the installed console command; `python -m cmw …` is equivalent.
+* `python -m …` is a module entry point. `cmw orca|multiwfn|workflows|scratch|storage …`
+  and `cmw structure xyz-to-poscar` forward to these module bridges unchanged;
+  the `python -m` forms stay supported for runner scripts and recorded job argv.
 * Paths under `scripts/` need the checkout or an extracted sdist.
 * API rows are importable Python interfaces.
 
@@ -37,7 +39,7 @@ Tests live under `tests/`, mirroring `src/`. Supported platforms are listed in
 | Import an ordered periodic CIF | `cmw structure import-cif` | IMPLEMENTED; ordered, fully occupied CIF only | [Guide](docs/structure/cif-import.md) |
 | Validate molecular XYZ / keep geometry identity | `cmw.structure.xyz.read_xyz`, `geometry_hash`; `structure_artifact_from_file` | IMPLEMENTED (API) | [Contract](docs/architecture/orca-status-and-xyz.md) |
 | Consume imported periodic geometry | `PeriodicStructure`, `PeriodicAtom` | IMPLEMENTED (API) | [Model](docs/structure/periodic-model.md) |
-| Maintain an existing XYZ conversion integration | `scripts/workflows/xyz_to_poscar.sh`; `cmw.structure.conversion.xyz_to_poscar` | IMPLEMENTED, **legacy publication** (overwrites, adjacent sidecars); new work uses `embed-molecule` | [Guide](docs/structure/xyz-to-poscar.md) |
+| Maintain an existing XYZ conversion integration | `scripts/workflows/xyz_to_poscar.sh`; `cmw structure xyz-to-poscar`; `cmw.structure.conversion.xyz_to_poscar` | IMPLEMENTED, **legacy publication** (overwrites, adjacent sidecars); new work uses `embed-molecule` | [Guide](docs/structure/xyz-to-poscar.md) |
 
 ## Periodic and VASP
 
@@ -66,15 +68,15 @@ execute.
 
 | Task | Entry point | Status and key boundary | Contract |
 | --- | --- | --- | --- |
-| Run OPT, OPT+SP, OPT+FREQ or OPT+FREQ+SP | `scripts/workflows/run_opt_freq_sp.sh` | IMPLEMENTED, checkout workflow; `--plan` does not execute | [Guide](docs/molecular/orca-opt-freq-sp.md) |
+| Run OPT, OPT+SP, OPT+FREQ or OPT+FREQ+SP | `scripts/workflows/run_opt_freq_sp.sh`; state bridge `cmw workflows plan\|init\|next\|advance` | IMPLEMENTED, checkout workflow; `--plan` does not execute | [Guide](docs/molecular/orca-opt-freq-sp.md) |
 | Check and submit reviewed ORCA/Multiwfn Jobs | `cmw jobs check --spec … --json`; `cmw jobs submit --spec … [--preview]`; `--node` equivalents | IMPLEMENTED, bounded profiles; registers on Hold | [Jobs guide](docs/molecular-jobs.md) |
 | Suspend/continue a newly enrolled local managed attempt | `cmw jobs suspend JOB [--preview --json]`, `cmw jobs continue JOB`; portal `U` | IMPLEMENTED, bounded qualification; VASP port and ordinary ORCA SP/OPT only | [Jobs contract](docs/cmw-jobs.md#controlled-suspension-of-an-enrolled-local-attempt) |
-| Prepare/check/finalize/reuse one ORCA stage | `python -m cmw.molecular.orca.cli` (`prepare`, `status`, `finalize`, `reuse`); runner `scripts/orca/run_orca.sh` | IMPLEMENTED; no `cmw orca` alias | [Lifecycle](docs/architecture/orca-runtime.md) |
-| Convert a validated ORCA wavefunction | `scripts/orca/convert_orca_wavefunction.sh` | IMPLEMENTED, checkout workflow; needs a finalized source and supplied converter | [Source contract](docs/molecular/multiwfn-cubes.md#validated-source-contract) |
-| Generate HOMO/LUMO, density/ESP or IGMH cubes | `scripts/workflows/generate_{homo_lumo,esp,igmh}_cubes.sh` | IMPLEMENTED; validated source, explicit grids/fragments; ESP explicit common grid (Multiwfn 2026.7.15, direct workflow only) and advisory density diagnostics with optional gates; IGMH consumes validated density | [Guide](docs/molecular/multiwfn-cubes.md) |
-| Prepare/run a two-fragment IFCT revalidation | `scripts/multiwfn/run_ifct.sh SPEC.json NEW_ATTEMPT_DIRECTORY` | IMPLEMENTED, checkout runner; Multiwfn 2026.7.15 grammar; singlet states only | [Spec and finalizer](src/cmw/molecular/multiwfn/ifct_job.py) |
+| Prepare/check/finalize/reuse one ORCA stage | `cmw orca` (`prepare`, `status`, `finalize`, `reuse`, `revalidate`); runner `scripts/orca/run_orca.sh` | IMPLEMENTED; `python -m cmw.molecular.orca.cli` is the same bridge | [Lifecycle](docs/architecture/orca-runtime.md) |
+| Convert a validated ORCA wavefunction | `scripts/orca/convert_orca_wavefunction.sh`; bridge `cmw orca convert plan\|prepare\|finalize` | IMPLEMENTED, checkout workflow; needs a finalized source and supplied converter | [Source contract](docs/molecular/multiwfn-cubes.md#validated-source-contract) |
+| Generate HOMO/LUMO, density/ESP or IGMH cubes | `scripts/workflows/generate_{homo_lumo,esp,igmh}_cubes.sh`; bridge `cmw workflows downstream` (`diagnose` re-evaluates a result) | IMPLEMENTED; validated source, explicit grids/fragments; ESP explicit common grid (Multiwfn 2026.7.15, direct workflow only) and advisory density diagnostics with optional gates; IGMH consumes validated density | [Guide](docs/molecular/multiwfn-cubes.md) |
+| Prepare/run a two-fragment IFCT revalidation | `scripts/multiwfn/run_ifct.sh SPEC.json NEW_ATTEMPT_DIRECTORY`; bridge `cmw multiwfn ifct prepare\|finalize` | IMPLEMENTED, checkout runner; Multiwfn 2026.7.15 grammar; singlet states only | [Spec and finalizer](src/cmw/molecular/multiwfn/ifct_job.py) |
 | Render/parse NTO and non-fragment hole/electron analysis | `cmw.molecular.multiwfn.excited_states`; `cmw.molecular.stacking.hole_electron` | IMPLEMENTED (API); no automatic CT-like state choice | [Guide](docs/molecular/multiwfn-3.8-excited-state-analysis.md) |
-| Plan/assemble intermolecular LED | `python -m cmw.molecular.workflows.intermolecular_led_cli` (`plan`, `finalize`, `reuse`) | IMPLEMENTED; fixed geometry, two explicit fragments | [Guide](docs/molecular/orca-intermolecular-led.md) |
+| Plan/assemble intermolecular LED | `cmw workflows intermolecular-led` (`plan`, `finalize`, `reuse`) | IMPLEMENTED; fixed geometry, two explicit fragments | [Guide](docs/molecular/orca-intermolecular-led.md) |
 | Extract a molecular registry / assemble a vertical dimer | `extract_stacking_template`, `assemble_vertical_dimer` | IMPLEMENTED (API); not slab/interface assembly | [Guide](docs/architecture/vertical-stacking-workflow.md) |
 
 ## Execution and operations
@@ -131,14 +133,16 @@ none of these.
 | Task | Entry point | Status and key boundary | Contract |
 | --- | --- | --- | --- |
 | Express task intent / execution resources | `ExecutionIntent`, `load_execution_profiles` | IMPLEMENTED (API); memory declaration is not enforcement | [Profiles](docs/architecture/execution-resource-profiles.md) |
-| Materialize dependency-ready workflow nodes | `WorkflowPlanMaterializer`; `python -m cmw.molecular.orca.cli materialize-plan` | IMPLEMENTED; no launch, no universal VASP renderer | [Guide](docs/architecture/workflow-plan-materialization.md) |
+| Materialize dependency-ready workflow nodes | `WorkflowPlanMaterializer`; `cmw orca materialize-plan` | IMPLEMENTED; no launch, no universal VASP renderer | [Guide](docs/architecture/workflow-plan-materialization.md) |
 | Preserve identities, provenance and artifact lineage | `JobTarget`, `ExecutionAttempt`, `Artifact`; `finalize_artifact_bundle` | IMPLEMENTED (API) | [Graph/artifact contract](docs/architecture/composite-workflow-engine.md) |
 | Publish prepared inputs apart from provenance | `publication_plan`, `publish_preparation`, `inspect_publication`; `record_publication_plan`, `publish_record` | IMPLEMENTED (API); no-clobber staging | [Contract](docs/periodic/preparation-publication.md) |
 | Resolve/migrate execution layouts | `ExecutionLayout`, `resolve_attempt` (`cmw.core.execution_layout`); `cmw execution-layout-status`; `cmw migrate-execution-layout` (`cmw.maintenance.layout_migration`) | IMPLEMENTED; plan first, apply needs exact confirmation; damaged migration registry fails closed | [Guide](docs/execution-layout-v2.md) |
 | Clean provably superseded attempts | `cmw cleanup-attempts --campaign … --superseded-only` | IMPLEMENTED; dry run by default, purge needs `--confirm-plan` | [Guide](docs/architecture/attempt-cleanup.md) |
-| Stage execution on external Scratch | ORCA runner external-scratch options; `prepare_external_scratch`, `copy_back_external_scratch`, `cleanup_external_scratch` | IMPLEMENTED; no fallback when unavailable | [Runner lifecycle](docs/architecture/orca-runtime.md) |
-| Inspect process health / disk admission | `cmw.core.process_health`; `check_storage_capacity` | IMPLEMENTED (API); advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
+| Stage execution on external Scratch | ORCA runner external-scratch options; `cmw scratch prepare\|running\|copy-back\|fail\|cleanup\|inspect`; `prepare_external_scratch`, `copy_back_external_scratch`, `cleanup_external_scratch` | IMPLEMENTED; no fallback when unavailable | [Runner lifecycle](docs/architecture/orca-runtime.md) |
+| Inspect process health / disk admission | `cmw.core.process_health`; `cmw storage --path … --minimum-free-gb …`; `check_storage_capacity`; Multiwfn `cmw multiwfn health` | IMPLEMENTED; advisory, never scientific success | [Health guide](docs/architecture/process-health.md) |
 | Prove a recorded local process alive or gone | `cmw.core.process_identity.capture`, `observe`; `cmw.core.locks` | IMPLEMENTED (API); kernel boot session and start token, macOS/Linux; only positive evidence is GONE | [Identity contract](docs/architecture/process-health.md#shared-process-identity) |
+| Hold a stage lock from shell | `cmw orca lock` / `cmw workflows downstream lock` (`inspect`, `acquire [--replace-stale]`, `release`); `cmw.core.lock_cli` | IMPLEMENTED; one handler; `{"acquired": false}` and exit 5 when unavailable | [Lock helper](src/cmw/core/lock_cli.py) |
+| Emit bridge JSON and the canonical failure document | `cmw.cli_output.print_json`, `fail` | IMPLEMENTED (API); failures are `{status: FAILED, code, reason, exit_code}` plus legacy keys such as `error` | [Helper](src/cmw/cli_output.py) |
 
 ## Analysis and reporting
 

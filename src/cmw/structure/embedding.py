@@ -154,3 +154,17 @@ def register(subcommands: argparse._SubParsersAction) -> None:
     parser.add_argument("--dry-run", action="store_true", help="render/read back in memory; write no files")
     parser.add_argument("--json", action="store_true")
     parser.set_defaults(handler=_handle)
+    # `cmw` routes this operation to the legacy bridge before parsing; this
+    # entry lists it in help and serves direct build_parser() callers.
+    legacy = operations.add_parser(
+        "xyz-to-poscar", add_help=False,
+        help="legacy XYZ-to-POSCAR conversion with adjacent sidecars (python -m cmw.structure.cli)",
+    )
+    legacy.add_argument("arguments", nargs=argparse.REMAINDER)
+    legacy.set_defaults(handler=_legacy_xyz_to_poscar)
+
+
+def _legacy_xyz_to_poscar(args: argparse.Namespace) -> int:
+    from .cli import main
+
+    return main(args.arguments)

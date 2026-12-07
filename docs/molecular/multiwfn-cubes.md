@@ -222,10 +222,13 @@ thresholds re-evaluates without rerunning Multiwfn. Existing results can be
 diagnosed directly:
 
 ```sh
-python -m cmw.molecular.workflows.downstream_cli diagnose \
+cmw workflows downstream diagnose \
   --result /path/to/analyses/esp/<target-id>/result.json \
   --max-boundary-density 1e-4 --max-electron-discrepancy 0.05
 ```
+
+`python -m cmw.molecular.workflows.downstream_cli diagnose …` remains the
+equivalent module form used by the runner scripts.
 
 The integral mostly reflects grid resolution near nuclear cusps, not box
 coverage. Boundary density and the plan's face margins are the coverage

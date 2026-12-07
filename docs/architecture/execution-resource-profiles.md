@@ -69,7 +69,7 @@ operating-system overhead.
 
 ## ORCA MPI runtime contract
 
-Before a parallel production launch, `cmw.molecular.orca.cli runtime-prepare`
+Before a parallel production launch, `cmw orca runtime-prepare`
 resolves the configured `mpirun`, records its version and hash, inspects ORCA's
 parallel helper binaries, and resolves their dynamic-library dependencies
 transitively. It also interrogates `ompi_info` and requires the size-specific

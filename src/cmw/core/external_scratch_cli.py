@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Sequence
+
+from cmw.cli_output import fail, print_json
 
 from .execution_layout import resolve_recorded_layout
 from .external_scratch import (
@@ -18,10 +19,6 @@ from .external_scratch import (
     prepare_external_scratch,
 )
 from .provenance import read_json
-
-
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
 def _mapping(values: list[str], *, name: str) -> dict[str, Path]:
@@ -98,17 +95,17 @@ def _prepare(args: argparse.Namespace) -> int:
         allow_empty_output_roles=("stderr",),
         minimum_free_gib=args.minimum_free_gib,
     )
-    _print(record)
+    print_json(record)
     return 0
 
 
 def _running(args: argparse.Namespace) -> int:
-    _print(mark_external_scratch_running(Path(args.record)))
+    print_json(mark_external_scratch_running(Path(args.record)))
     return 0
 
 
 def _copy_back(args: argparse.Namespace) -> int:
-    _print(
+    print_json(
         copy_back_external_scratch(
             Path(args.record), process_exit_code=args.process_exit_code
         )
@@ -117,12 +114,12 @@ def _copy_back(args: argparse.Namespace) -> int:
 
 
 def _fail(args: argparse.Namespace) -> int:
-    _print(mark_external_scratch_failed(Path(args.record), reason=args.reason))
+    print_json(mark_external_scratch_failed(Path(args.record), reason=args.reason))
     return 0
 
 
 def _cleanup(args: argparse.Namespace) -> int:
-    _print(
+    print_json(
         cleanup_external_scratch(
             Path(args.record),
             finalization_metadata_path=Path(args.finalization_metadata),
@@ -132,7 +129,7 @@ def _cleanup(args: argparse.Namespace) -> int:
 
 
 def _inspect(args: argparse.Namespace) -> int:
-    _print(read_json(Path(args.record)))
+    print_json(read_json(Path(args.record)))
     return 0
 
 
@@ -181,19 +178,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return int(args.handler(args))
     except (ExternalScratchError, OSError, ValueError, KeyError, TypeError) as exc:
-        _print(
-            {
-                "status": "FAILED",
-                "code": getattr(exc, "code", "FAILED_EXTERNAL_SCRATCH"),
-                "reason": str(exc),
-            }
+        return fail(
+            getattr(exc, "code", "FAILED_EXTERNAL_SCRATCH"), str(exc), exit_code=74
         )
-        return 74
 
 
 if __name__ == "__main__":

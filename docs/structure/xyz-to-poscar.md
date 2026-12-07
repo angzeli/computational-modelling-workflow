@@ -64,7 +64,8 @@ shared no-clobber protocol, incomplete states, and durability limits.
 
 ## Legacy interface
 
-The shell script, `python -m cmw.structure.cli`, and
+The shell script, `cmw structure xyz-to-poscar` (equivalently `python -m
+cmw.structure.cli`), and
 `cmw.structure.xyz_to_poscar` retain their existing overwrite and adjacent-sidecar
 behavior. They use the same coordinate/mapping algorithm and POSCAR renderer as
 the canonical command:

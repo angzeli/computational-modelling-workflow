@@ -114,12 +114,13 @@ reference merely because both fragments have the same chemical name.
 
 ## Lifecycle and command interface
 
-`cmw.molecular.workflows.intermolecular_led_cli` provides three generic
+`cmw workflows intermolecular-led` (equivalently `python -m
+cmw.molecular.workflows.intermolecular_led_cli`) provides three generic
 operations:
 
 - `plan` consumes a structure artifact, fragments, fragment electronic states,
   and an ORCA stage specification and writes a normal CMW `ExecutionPlan`;
-- the existing `cmw.molecular.orca.cli materialize-plan` command renders each
+- the existing `cmw orca materialize-plan` command renders each
   of the three calculation nodes through `WorkflowPlanMaterializer` and the
   standard `ExecutionLayout`;
 - `finalize` consumes the three normally finalized ORCA result manifests,

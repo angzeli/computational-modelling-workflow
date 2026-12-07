@@ -5,16 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Sequence
 
+from cmw.cli_output import fail, print_json
 from cmw.core.execution_profiles import load_execution_profiles
 from cmw.core.process_health import format_status_line
 from cmw.core.provenance import atomic_write_json
 
 from .runtime import parallelism_warning, prepare_runtime, sample_health
-
-
-def _print(value: object) -> None:
-    print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
 def _prepare(args: argparse.Namespace) -> int:
@@ -31,7 +29,7 @@ def _prepare(args: argparse.Namespace) -> int:
         execution_profile=execution_profile,
     )
     atomic_write_json(args.metadata, {"schema_version": 1, "runtime": runtime.to_dict()})
-    _print(runtime.to_dict())
+    print_json(runtime.to_dict())
     return 0
 
 
@@ -54,7 +52,7 @@ def _health(args: argparse.Namespace) -> int:
         args.history.parent.mkdir(parents=True, exist_ok=True)
         with args.history.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(result, sort_keys=True) + "\n")
-    _print(result)
+    print_json(result)
     return 0
 
 
@@ -79,13 +77,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         return int(args.handler(args))
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-        _print({"error": type(exc).__name__, "reason": str(exc)})
-        return 64
+        return fail(
+            getattr(exc, "code", "INVALID_ARGUMENT"), str(exc), exit_code=64,
+            error=type(exc).__name__,
+        )
 
 
 if __name__ == "__main__":
