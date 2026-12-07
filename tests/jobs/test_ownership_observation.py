@@ -17,7 +17,7 @@ V1 = {'host': 'local', 'boot': 1793633892.0, 'pid': 123, 'birth': 1793654971.378
 class OwnershipObservationTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(ownership.socket, 'gethostname', return_value='local'))
-        self.boot = self.enterContext(patch.object(ownership, 'boot_session_id', return_value=BOOT))
+        self.boot = self.enterContext(patch.object(ownership.process_identity, 'boot_session_id', return_value=BOOT))
         self.process = self.enterContext(patch.object(ownership.process_identity, 'process_evidence',
                                                     return_value=(111, False)))
 

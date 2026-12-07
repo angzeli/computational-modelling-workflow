@@ -148,7 +148,7 @@ class RunnerDrainageTests(unittest.TestCase):
             self.assertTrue(self.control.domain_drained())
 
     def test_final_registration_check_cannot_rebind_reused_or_vanished_root(self):
-        from cmw.jobs.process_identity import ConfirmedProcessAbsence
+        from cmw.core.process_identity import ConfirmedProcessAbsence
 
         root = self.control._drain_known[300]
         self.state = 'reused'

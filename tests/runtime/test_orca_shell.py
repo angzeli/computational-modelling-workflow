@@ -415,7 +415,12 @@ class OrcaShellTests(unittest.TestCase):
             self.assertTrue(
                 release_lock(attempt / "target.json.lock", token=held_lock.token)
             )
-            acquire_lock(attempt / "target.json.lock", job_id="stale", owner_pid=999_999_999)
+            stale_lock = attempt / "target.json.lock"
+            stale_owner = acquire_lock(stale_lock, job_id="stale")
+            stale = json.loads(stale_lock.read_text(encoding="utf-8"))
+            # The recorded PID now belongs to another process (PID reuse).
+            stale["identity"]["start_token"] = stale_owner.identity["start_token"] + 1
+            stale_lock.write_text(json.dumps(stale), encoding="utf-8")
             first = subprocess.run(
                 (*command, "--replace-stale-lock"),
                 cwd=ROOT,
