@@ -10,7 +10,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
-from cmw.molecular.multiwfn.runtime import parse_version, resolve_menu_contract
+from cmw.molecular.multiwfn.runtime import MULTIWFN2026_7_15_VERSION, parse_version, resolve_menu_contract
 from cmw.molecular.multiwfn.adapter import RUNNER_EVENT_PREDECESSORS
 from cmw.molecular.multiwfn.excited_states import THREAD_RE, LOADED_WAVEFUNCTION_RE, SELECTED_STATE_RE
 from .models import HistoryColumn, HistoryEntry, ProgressEvent, ProgressSnapshot, SettingObservation
@@ -288,8 +288,8 @@ class MultiwfnAdapter:
                 self.unsupported = self.profile not in PROFILES
             try:
                 resolve_menu_contract(version)
-                if self.profile == 'IFCT' and version != '2026.7.15':
-                    raise ValueError('IFCT requires exact 2026.7.15 grammar')
+                if self.profile == 'IFCT' and version != MULTIWFN2026_7_15_VERSION:
+                    raise ValueError(f'IFCT requires exact {MULTIWFN2026_7_15_VERSION} grammar')
             except ValueError:
                 self.unsupported = True
                 self._issue(f'Unsupported native Multiwfn version {version}; runner evidence remains separate')
