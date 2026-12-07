@@ -5,7 +5,6 @@ from copy import deepcopy
 from importlib import metadata
 from functools import lru_cache
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +13,7 @@ import subprocess
 import sys
 from uuid import UUID, uuid4
 
+from cmw.core.fsio import StrictJSONError, loads_strict
 from cmw.core.provenance import canonical_json_bytes, stable_hash
 from cmw.periodic.vasp.result_runner import MAX_MPI_RANKS
 
@@ -398,15 +398,11 @@ def _private_root(config_root, *, create=False):
 def _decode(raw):
     if len(raw) > MAX_CONFIG_BYTES:
         raise ValueError('Node configuration exceeds 1 MiB')
-    def pairs(items):
-        value = {}
-        for key, entry in items:
-            if key in value:
-                raise ValueError('Duplicate node configuration key')
-            value[key] = entry
-        return value
-    return json.loads(raw, object_pairs_hook=pairs,
-                      parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON value')))
+    try:
+        return loads_strict(raw)
+    except StrictJSONError as exc:
+        raise ValueError('Duplicate node configuration key' if exc.kind == 'duplicate'
+                         else 'Nonfinite JSON value') from None
 
 
 def _validate_file(value):

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 import shutil
@@ -24,6 +23,7 @@ from cmw.core.attempt_records import (
     record_artifact_path,
     verify_attempt_record,
 )
+from cmw.core.fsio import utc_now_iso
 from cmw.core.job import ExecutionAttempt, JobTarget
 from cmw.core.execution_layout import (
     ExecutionLayout,
@@ -850,7 +850,7 @@ def inspect_analysis(
         "execution": {
             "status": "SUCCESS",
             "process_exit_code": process_exit_code,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "completed_at": utc_now_iso(),
         },
         "scientific": {
             "status": "VALID",

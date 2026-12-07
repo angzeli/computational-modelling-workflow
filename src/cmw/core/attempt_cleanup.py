@@ -8,7 +8,6 @@ cleanup registry; the overlay is created only by an applied cleanup.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from enum import Enum, IntEnum
 import json
 import os
@@ -20,6 +19,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from .execution_layout import ATTEMPT_PATTERN, ExecutionLayout, resolve_recorded_layout
+from .fsio import utc_now_iso as _now
 from .locks import LockState, acquire_lock, campaign_mutation_lock_path, inspect_lock, release_lock
 from . import process_identity
 from .provenance import atomic_write_json, canonical_json_bytes, file_hash, read_json, stable_hash
@@ -251,10 +251,6 @@ class _Attempt:
     already_cleaned: str | None = None
     layout_valid: bool = True
     layout_error: str | None = None
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _json_if_mapping(path: Path) -> dict[str, Any] | None:

@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -23,6 +21,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol, Sequence
 
 import psutil
+
+from .fsio import atomic_write_text
 
 
 class HealthState(str, Enum):
@@ -444,23 +444,6 @@ def load_monitor_state(path: Path) -> MonitorState | None:
         return None
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def save_monitor_state(path: Path, state: MonitorState) -> None:
     """Atomically persist only small numeric samples and file metadata."""
 
@@ -470,7 +453,8 @@ def save_monitor_state(path: Path, state: MonitorState) -> None:
         "files": [asdict(metric) for metric in state.files],
         "inactive_intervals": state.inactive_intervals,
     }
-    _atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def monitor_once(

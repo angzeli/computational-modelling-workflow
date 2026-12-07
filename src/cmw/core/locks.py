@@ -13,13 +13,13 @@ import os
 import socket
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from . import process_identity
+from .fsio import utc_now_iso
 
 class LockState(str, Enum):
     ABSENT = "ABSENT"
@@ -169,7 +169,7 @@ def _acquire_locked(path: Path, *, job_id: str, owner_pid: int | None, replace_s
         hostname=identity["host"],
         pid=pid,
         job_id=job_id,
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=utc_now_iso(),
         identity=identity,
     )
     descriptor: int | None = None
