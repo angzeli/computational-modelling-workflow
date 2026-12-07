@@ -9,6 +9,7 @@ import re
 import stat
 import time
 
+from cmw.core.fsio import StrictJSONError, loads_strict
 from .lifecycle import _read_file
 from .ownership import OwnershipStatus, group_members, observe_owner
 from .store import JobsError
@@ -62,15 +63,6 @@ def _identities(value, path, result, *, required=False):
             _identities(item, f'{path}[{index}]', result)
 
 
-def _json_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f'Duplicate metadata key: {key}')
-        result[key] = value
-    return result
-
-
 def _attempt_metadata(store, attempt):
     """Only CMW attempt JSON; never follow job/output paths or symlinks."""
     records = {}
@@ -95,7 +87,10 @@ def _attempt_metadata(store, attempt):
                 payload = os.read(descriptor, 1024 * 1024 + 1)
                 if len(payload) > 1024 * 1024:
                     _refuse('/'.join(parts), 'Attempt metadata exceeds the observation limit')
-                value = json.loads(payload, object_pairs_hook=_json_pairs)
+                try:
+                    value = loads_strict(payload, reject_nonfinite=False)
+                except StrictJSONError as exc:
+                    raise ValueError(f'Duplicate metadata key: {exc.token}') from None
                 if not isinstance(value, dict):
                     _refuse('/'.join(parts), 'Attempt metadata must be a JSON object')
             records['/'.join(parts)] = {

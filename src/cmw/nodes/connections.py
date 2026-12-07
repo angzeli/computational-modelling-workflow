@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 
+from cmw.core.fsio import atomic_write_bytes
 from cmw.core.provenance import stable_hash
 from .protocol import NodeError, identifier, validate_envelope
 from .contracts import POLL_INTERVAL_SECONDS, scheduler_poll_interval
@@ -158,15 +159,8 @@ def save_connection(root, alias, entry):
         raise NodeError('INVALID_CONNECTION', 'At most eight nodes are supported')
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     _private(root, directory=True)
-    path = root / 'connections.json'
-    temporary = root / ('connections-' + __import__('uuid').uuid4().hex + '.tmp')
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as handle:
-        json.dump({'schema': 1, 'nodes': entries}, handle, indent=2)
-        handle.write('\n')
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    atomic_write_bytes(root / 'connections.json',
+                       (json.dumps({'schema': 1, 'nodes': entries}, indent=2) + '\n').encode())
     return entry
 
 

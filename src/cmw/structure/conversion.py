@@ -5,9 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
-import os
 import re
-import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +16,7 @@ from ase import Atoms
 from ase.io import read as ase_read
 from ase.io import write as ase_write
 
+from cmw.core.fsio import atomic_write_bytes
 from cmw.core.provenance import atomic_write_json, file_hash
 
 from .ordering import group_species
@@ -387,20 +386,6 @@ def _validate_written_poscar(
     return written, clearances
 
 
-def _write_poscar_atomically(path: Path, content: bytes) -> Path:
-    """Write rendered POSCAR content to a same-directory temporary file."""
-
-    descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    os.close(descriptor)
-    temporary = Path(name)
-    try:
-        temporary.write_bytes(content)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
-    return temporary
-
-
 def render_xyz_to_poscar(
     input_xyz: str | Path,
     *,
@@ -509,11 +494,7 @@ def xyz_to_poscar(
         raise ValueError("POSCAR, mapping, and metadata output paths must be distinct")
     if output_path.resolve() == Path(input_xyz).expanduser().resolve():
         raise ValueError("XYZ input and POSCAR output paths must be distinct")
-    temporary = _write_poscar_atomically(output_path, content)
-    try:
-        temporary.replace(output_path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_bytes(output_path, content)
     metadata.update(output_file=str(output_path.resolve()), mapping_file=str(mapping_path.resolve()))
     atomic_write_json(mapping_path, mapping)
     atomic_write_json(metadata_path, metadata)

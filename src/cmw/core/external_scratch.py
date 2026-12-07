@@ -6,7 +6,6 @@ canonical attempt paths are created before this module is invoked.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -16,6 +15,7 @@ import tempfile
 from typing import Callable, Mapping, Sequence
 from uuid import uuid4
 
+from .fsio import sync_directory, utc_now_iso as _now
 from .provenance import atomic_write_json, file_hash, read_json
 from .storage import BYTES_PER_GIB, DiskUsage, check_storage_capacity
 
@@ -37,10 +37,6 @@ class ExternalScratchError(RuntimeError):
     def __init__(self, message: str, *, code: str | None = None) -> None:
         self.code = code or type(self).code
         super().__init__(f"{self.code}: {message}")
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _role(value: object) -> str:
@@ -152,6 +148,7 @@ def _verified_copy(source: Path, destination: Path) -> dict[str, object]:
                 f"copy integrity failed for {source.name}", code="FAILED_COPY_INTEGRITY"
             )
         os.replace(temporary, destination)
+        sync_directory(destination.parent)
         return expected
     finally:
         try:

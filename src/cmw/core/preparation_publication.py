@@ -8,7 +8,6 @@ No stale ownership is reclaimed and no published input is removed on failure.
 from __future__ import annotations
 
 import ctypes
-from datetime import datetime, timezone
 import errno
 import hashlib
 import json
@@ -19,6 +18,7 @@ import sys
 from typing import Callable, Mapping, Sequence
 from uuid import uuid4
 
+from .fsio import sync_directory as _sync_directory, utc_now_iso
 from .provenance import atomic_write_json, canonical_json_bytes, read_json
 
 
@@ -138,17 +138,8 @@ def _rename_exclusive(source: Path, destination: Path) -> None:
         raise OSError(code, os.strerror(code), str(destination))
 
 
-def _sync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _write_record(path: Path, record: dict[str, object]) -> None:
-    atomic_write_json(path, record)
-    _sync_directory(path.parent)
+    atomic_write_json(path, record)  # Also makes the parent directory entry durable.
 
 
 def _write_candidate(path: Path, content: bytes) -> None:
@@ -240,7 +231,7 @@ def publish_record(record: Mapping[str, object], plan: Mapping[str, object],
                  publication={"state": "intent", "kind": "record",
                               "record_path": str(record_path),
                               "scratch_root": current["scratch_root"],
-                              "created_at": datetime.now(timezone.utc).isoformat()})
+                              "created_at": utc_now_iso()})
     pending_bytes = canonical_json_bytes(value)
     acquired = False
     directory_identity = None
@@ -284,7 +275,7 @@ def publish_record(record: Mapping[str, object], plan: Mapping[str, object],
                 value["publication"]["source_revalidation"] = dict(validation)
         owned_record()
         value["publication"] = dict(value["publication"], state="complete",
-                                    completed_at=datetime.now(timezone.utc).isoformat())
+                                    completed_at=utc_now_iso())
         completed_bytes = canonical_json_bytes(value)
         completion_attempted = True
         _write_record(record_path, value)
@@ -335,7 +326,7 @@ def publish_preparation(files: Mapping[str, bytes], record: Mapping[str, object]
                  publication={"state": "intent", "kind": current["kind"],
                               "input_path": str(target), "record_path": str(record_path),
                               "scratch_root": current["scratch_root"], "staging_path": str(stage),
-                              "created_at": datetime.now(timezone.utc).isoformat()})
+                              "created_at": utc_now_iso()})
     canonical_json_bytes(value)  # Reject non-serializable/nonfinite records before any write.
     acquired = False
     published = False
@@ -365,7 +356,7 @@ def publish_preparation(files: Mapping[str, bytes], record: Mapping[str, object]
         _cleanup_owned_stage(stage, stage_identity)
         cleanup_complete = True
         value["publication"] = dict(value["publication"], state="complete",
-                                    completed_at=datetime.now(timezone.utc).isoformat())
+                                    completed_at=utc_now_iso())
         _write_record(record_path, value)
         return value
     except (OSError, ValueError) as exc:

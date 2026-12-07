@@ -143,6 +143,7 @@ none of these.
 | Prove a recorded local process alive or gone | `cmw.core.process_identity.capture`, `observe`; `cmw.core.locks` | IMPLEMENTED (API); kernel boot session and start token, macOS/Linux; only positive evidence is GONE | [Identity contract](docs/architecture/process-health.md#shared-process-identity) |
 | Hold a stage lock from shell | `cmw orca lock` / `cmw workflows downstream lock` (`inspect`, `acquire [--replace-stale]`, `release`); `cmw.core.lock_cli` | IMPLEMENTED; one handler; `{"acquired": false}` and exit 5 when unavailable | [Lock helper](src/cmw/core/lock_cli.py) |
 | Emit bridge JSON and the canonical failure document | `cmw.cli_output.print_json`, `fail` | IMPLEMENTED (API); failures are `{status: FAILED, code, reason, exit_code}` plus legacy keys such as `error` | [Helper](src/cmw/cli_output.py) |
+| Durable atomic writes, UTC timestamps, strict JSON | `cmw.core.fsio`: `atomic_write_bytes`/`_text`, `sync_directory`, `utc_now_iso`/`utc_now_z`, `loads_strict` | IMPLEMENTED (API); callers keep their own bytes, formats and errors | [Source](src/cmw/core/fsio.py) |
 
 ## Analysis and reporting
 
