@@ -605,7 +605,12 @@ class Store:
             on_failure="pause", layout=None, role="primary", allow_auxiliary=False,
             independent=False, resource_contract=None, write_scope=None, note='', suspension_backend=None,
             progress_sources=(), remote_request=None, node_submission=None, molecular_submission=None,
-            manifest=None):
+            manifest=None, admission=None):
+        """Register one job; `admission` is called inside the write transaction before insertion.
+
+        A node registration passes a re-read of its runtime pin: the runtime switch
+        replaces that pin under the same queue write gate, so the check cannot go stale.
+        """
         if remote_request is not None or node_submission is not None:
             node_submission = self._prepare_node_request(remote_request, node_submission)
             previous = self.request_lookup(remote_request['request_id'])
@@ -678,6 +683,8 @@ class Store:
                         if prior['digest'] != molecular_submission['digest']:
                             raise JobsError('Request ID already belongs to a different molecular submission')
                         return existing
+            if admission is not None:
+                admission()
             if suspension_backend:
                 from .suspension import enroll_state
                 enroll_state(self, con)

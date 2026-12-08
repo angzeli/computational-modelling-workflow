@@ -39,6 +39,41 @@ cmw jobs --nodes-config FRONTEND_CONFIG --node mini --queue research progress J1
 cmw jobs --nodes-config FRONTEND_CONFIG --node mini --queue research files J1.1 --json
 ```
 
+### Switching an enrolled node's runtime
+
+A node and every frontend pin its runtime fingerprint, so a new CMW snapshot is
+deployed by re-pinning, never by re-enrolling (issue #149). Build and freeze the
+snapshot as for enrollment ([runbook §3](operations/cutover-runbook.md#3-build-immutable-candidate-snapshots)),
+then stop the node's controller. Run the switch through the **new** snapshot's
+`-I -B` endpoint wrapper; it refuses any other interpreter:
+
+```console
+"$NEW_SNAPSHOT/cmw-endpoint" nodes switch-runtime --config NODE_CONFIG --spec SWITCH.json --json
+"$NEW_SNAPSHOT/cmw-endpoint" nodes switch-runtime --config NODE_CONFIG --spec SWITCH.json --apply --json
+cmw nodes connect ALIAS --config FRONTEND_CONFIG --spec CONNECTION.json --replace-runtime --json
+```
+
+`SWITCH.json` holds `expected_runtime` (the fingerprint the node pins now) and
+`profiles`, written as at enrollment but pointing at the new snapshot. Profiles
+must keep their aliases and engines, and an interpreter-pinned profile stays
+pinned. Node, host, queue and storage identities are kept. Without `--apply`
+the command previews: `READY` (exit 0) or `BLOCKED` (exit 2) with its blockers.
+It is blocked by a non-terminal job, an ownership hold, a running or
+unconfirmed controller, or failed readiness of the new pin. `--apply` holds the
+node lock and every queue against writers, archives the previous `node.json`
+under `NODE_CONFIG/history/`, and replaces it atomically. Node, study and
+successor registrations re-read the pin inside that same queue transaction, so
+a submission racing the switch is refused rather than registered against the old
+runtime. Runtimes built before this command existed lack that re-read; switch
+away from them only while no submission is in flight.
+
+Then re-pin each frontend. `--replace-runtime` changes an existing alias only
+when `executable` and `runtime_id` alone differ. It requires a verified
+handshake with the new endpoint and archives the previous registry under
+`FRONTEND_CONFIG/history/`. Between the two steps the frontend refuses the node
+with `RUNTIME_MISMATCH`. Roll back the same way, switching to the retained
+previous snapshot. Scheduler-backed (`pbs`) nodes are not supported.
+
 ## Read-only PBS-backed nodes
 
 A cluster login node whose jobs PBS Pro schedules can be enrolled as a read-only

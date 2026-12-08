@@ -65,9 +65,11 @@ including the original storage UUID. **D01 remains unchanged.** The following
 implementation limits stop production cutover:
 
 * `nodes enroll` accepts an existing node ID but creates new storage IDs and
-  refuses an existing `node.json`. It has no alias/runtime/profile migration
-  command. An existing queue can retain its UUID only at its unchanged root and
-  database identity.
+  refuses an existing `node.json`. It has no alias migration command. An
+  already enrolled node changes runtime and profile pins only through
+  [`nodes switch-runtime`](../cmw-dual-node.md#switching-an-enrolled-nodes-runtime),
+  which keeps every identity. An existing queue can retain its UUID only at its
+  unchanged root and database identity.
 * An enrolled queue binds its absolute path and root/database device and inode.
   Moving, renaming or copying it is not identity-preserving archival.
 * `nodes connect` refuses changed evidence under an existing alias and refuses

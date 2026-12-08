@@ -145,11 +145,22 @@ def validate_connection(alias, entry):
     return entry
 
 
-def save_connection(root, alias, entry):
+def save_connection(root, alias, entry, *, replace_runtime=False):
+    """Register a verified endpoint; ``replace_runtime`` re-pins only its runtime evidence."""
     validate_connection(alias, entry)
     root = Path(root)
     entries = read_connections(root)
-    if alias in entries and entries[alias] != entry:
+    if replace_runtime:
+        if alias not in entries:
+            raise NodeError('UNKNOWN_NODE', 'Runtime replacement updates an existing alias only')
+        changed = {key for key in set(entries[alias]) | set(entry) if entries[alias].get(key) != entry.get(key)}
+        if changed - {'executable', 'runtime_id'}:
+            raise NodeError('ENROLLMENT_CONFLICT', 'Runtime replacement may change only executable and runtime_id; '
+                            'also changed: ' + ', '.join(sorted(changed - {'executable', 'runtime_id'})))
+        if changed:
+            from .runtime_switch import archive_previous
+            archive_previous(root, 'connections', (root / 'connections.json').read_bytes())
+    elif alias in entries and entries[alias] != entry:
         raise NodeError('ENROLLMENT_CONFLICT', 'Alias is already enrolled with different endpoint evidence')
     for other_alias, other in entries.items():
         if other_alias != alias and other['node_id'] == entry['node_id']:

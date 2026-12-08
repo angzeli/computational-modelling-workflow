@@ -302,10 +302,16 @@ def register_held(backend, spec, request_id, job_manifest=None):
     # Recheck storage after directory preparation and immediately before the sole
     # queue transaction. The worker repeats this at final admission.
     _require(check_storage(backend.config['storages'][spec['storage']])['ready'], 'Storage disappeared before registration')
+
+    def pinned():
+        current = load_node(backend.config_root)
+        _require(current['runtime'] == backend.config['runtime'] and current['profiles'].get(spec['profile']) == profile,
+                 'Node runtime or profile changed before registration')
+
     job = backend.store.add(argv=plan['argv'], cwd=actual_work, env=environment, name=spec['name'], engine=spec['engine'],
                             **spec['resources'], hold=True, note=spec['note'], progress_sources=sources,
                             remote_request={'request_id': request_id, 'digest': digest}, node_submission=metadata,
-                            molecular_submission=molecular_binding, manifest=manifest_record)
+                            molecular_submission=molecular_binding, manifest=manifest_record, admission=pinned)
     return {'status': 'REGISTERED', 'replayed': False, 'job': job, 'request_id': request_id}
 
 
