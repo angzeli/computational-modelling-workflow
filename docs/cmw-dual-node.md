@@ -61,7 +61,11 @@ the command previews: `READY` (exit 0) or `BLOCKED` (exit 2) with its blockers.
 It is blocked by a non-terminal job, an ownership hold, a running or
 unconfirmed controller, or failed readiness of the new pin. `--apply` holds the
 node lock and every queue against writers, archives the previous `node.json`
-under `NODE_CONFIG/history/`, and replaces it atomically.
+under `NODE_CONFIG/history/`, and replaces it atomically. Node, study and
+successor registrations re-read the pin inside that same queue transaction, so
+a submission racing the switch is refused rather than registered against the old
+runtime. Runtimes built before this command existed lack that re-read; switch
+away from them only while no submission is in flight.
 
 Then re-pin each frontend. `--replace-runtime` changes an existing alias only
 when `executable` and `runtime_id` alone differ. It requires a verified

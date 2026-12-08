@@ -232,6 +232,16 @@ class StudyService:
                            for q in config['queues'].values())):
             raise JobsError('Original study runtime, profile or queue changed')
 
+    @staticmethod
+    def _pinned(plan):
+        """Re-read inside the registration transaction; a runtime switch replaces the pin under the same gate."""
+        from cmw.nodes.identity import load_node
+        execution = plan['manifest']['execution']
+        config = load_node(execution['node_config'])
+        if (config['runtime']['fingerprint'] != plan['runtime_id']
+                or config['profiles'].get(execution['profile']) != plan['profile_record']):
+            raise JobsError('Original study runtime or profile changed before registration')
+
     def _lookup(self, plan, case):
         request_id = _request(plan['study_id'], case['case_id'])
         previous = self.store.request_lookup(request_id)
@@ -273,7 +283,8 @@ class StudyService:
                                   'record_path': record_path, 'working_identity': observed, 'run_identity': run_identity}}
                     job = self.store.add(argv=runtime['argv'], cwd=runtime['cwd'], env=runtime['env'],
                         name=case['name'], engine='VASP', **plan['manifest']['execution']['resources'], hold=True,
-                        remote_request={'request_id': request, 'digest': digest}, node_submission=metadata)
+                        remote_request={'request_id': request, 'digest': digest}, node_submission=metadata,
+                        admission=lambda: self._pinned(plan))
                 target = {key: plan[key] for key in ('node_id', 'queue_id')}
                 target.update(job_id=job['id'], attempt_id=job['attempt_id'])
                 row.update(status='REGISTERED', target=target, replayed=previous is not None,

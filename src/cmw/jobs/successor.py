@@ -682,6 +682,13 @@ class SuccessorService:
             if config['profiles'].get(spec['runtime']['profile']) != runtime['profile_record']:
                 raise JobsError('VASP runtime profile changed before registration')
             _require_vasp_readiness(config)
+            def pinned():
+                # Re-read inside the registration transaction; a runtime switch replaces the pin under the same gate.
+                current=load_node(spec['runtime']['node_config'])
+                if (current['runtime']['fingerprint']!=node['runtime_id']
+                        or current['profiles'].get(spec['runtime']['profile'])!=runtime['profile_record']):
+                    raise JobsError('VASP runtime profile changed before registration')
+            kwargs['admission']=pinned
         else:
             from .molecular import binding
             data=record['materialized']

@@ -121,6 +121,24 @@ class MolecularNodeTests(unittest.TestCase):
             client_submit(self.backend,self.spec,root=self.root/'frontend')
         self.assertEqual(self.store.snapshot()['jobs'],[])
 
+    def test_runtime_switch_inside_registration_window_registers_nothing(self):
+        from cmw.nodes.runtime_switch import switch_runtime
+        new={**RUNTIME,'fingerprint':'c'*64,'package_sha256':'d'*64}
+        switch={'expected_runtime':RUNTIME['fingerprint'],'profiles':{'orca':{'engine':'ORCA',
+            'runner':str(runner_path('orca/run_orca.sh')),'max_cpus':1,'runtime':self.runtime}}}
+        def switch_then_check(record):
+            # The endpoint has verified and cached the old pin; the switch lands
+            # at the last storage recheck before the registration transaction.
+            switch_runtime(self.config_root,switch,apply=True,host_provider=lambda:HOST,
+                           runtime_provider=lambda:dict(new),
+                           storage_provider=lambda item:check_storage(item,probe=volume))
+            return check_storage(record,probe=volume)
+        with patch('cmw.nodes.submission.check_storage',side_effect=switch_then_check):
+            with self.assertRaises(NodeError):
+                client_submit(self.backend,self.spec,root=self.root/'frontend')
+        self.assertEqual(load_node(self.config_root)['runtime']['fingerprint'],new['fingerprint'])
+        self.assertEqual(len(self.store.snapshot()['jobs']),0)
+
     def donor(self):
         folder=self.storage/'donor';folder.mkdir()
         file=folder/'wavefunction.mwfn';file.write_text('same-node synthetic bytes\n')
