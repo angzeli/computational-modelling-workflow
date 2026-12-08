@@ -42,6 +42,13 @@ def register(subcommands):
     connect.add_argument('alias')
     connect.add_argument('--config', type=Path, required=True)
     connect.add_argument('--spec', type=Path, required=True)
+    connect.add_argument('--replace-runtime', action='store_true',
+                         help='re-pin an existing alias after its node switched runtime; only executable and runtime_id may change')
+    switch = operations.add_parser('switch-runtime', help='re-pin this enrolled node to the runtime running this command; '
+                                   'node, queue and storage identities are kept; previews unless --apply')
+    switch.add_argument('--config', type=Path, required=True)
+    switch.add_argument('--spec', type=Path, required=True)
+    switch.add_argument('--apply', action='store_true')
     listing = operations.add_parser('list', help='read frontend registrations without connecting')
     listing.add_argument('--config', type=Path)
     check = operations.add_parser('check', help='read the pinned endpoint capabilities; never initializes a queue')
@@ -51,9 +58,9 @@ def register(subcommands):
     endpoint = operations.add_parser('endpoint', help='versioned machine-only stdio endpoint; no HTTP listener')
     endpoint.add_argument('--config', type=Path, required=True)
     endpoint.add_argument('--queue', required=True)
-    for command in (enroll, connect, listing, check):
+    for command in (enroll, connect, switch, listing, check):
         command.add_argument('--json', action='store_true')
-    for command in (enroll, connect, listing, check, endpoint):
+    for command in (enroll, connect, switch, listing, check, endpoint):
         command.set_defaults(handler=handle)
 
 
@@ -66,6 +73,11 @@ def handle(args):
         if operation == 'enroll':
             from .identity import enroll
             result = enroll(args.config, _read_spec(args.spec))
+        elif operation == 'switch-runtime':
+            from .runtime_switch import switch_runtime
+            result = switch_runtime(args.config, _read_spec(args.spec), apply=args.apply)
+            print(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False))
+            return 2 if result['status'] == 'BLOCKED' else 0
         elif operation == 'list':
             from .connections import read_connections
             result = {'schema': 1, 'nodes': read_connections(args.config)}
@@ -77,7 +89,8 @@ def handle(args):
                 backend.call('capabilities')
             finally:
                 backend.close()
-            result = save_connection(args.config, args.alias, specification)
+            result = save_connection(args.config, args.alias, specification,
+                                     replace_runtime=args.replace_runtime)
         else:
             from .connections import connect
             backend = connect(args.alias, root=args.config, queue=args.queue)
