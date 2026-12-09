@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import unicodedata
 from uuid import uuid4
@@ -24,6 +26,9 @@ MAX_FILES = 128
 NORMAL_FILE_BYTES, NORMAL_TOTAL_BYTES = 64 * 1024**2, 256 * 1024**2
 LARGE_FILE_BYTES, LARGE_TOTAL_BYTES = 2 * 1024**3, 4 * 1024**3
 _MARGIN = 16 * 1024**2
+# Download deadline: never below the former 120 s, and long enough for the whole
+# capture at an 8 MiB/s floor (4 GiB -> 512 s), within run_sftp's cap.
+_MIN_DOWNLOAD_SECONDS, _FLOOR_BYTES_PER_SECOND = 120, 8 * 1024**2
 _MANIFEST_NAME = 'fetch-manifest.json'
 _PROHIBITED = {'vasp_std', 'vasp_gam', 'vasp_ncl', 'orca', 'multiwfn',
                'id_rsa', 'id_ed25519', 'authorized_keys', 'known_hosts'}
@@ -465,24 +470,61 @@ def _publish_download(receipt, manifest, destination, incoming, parent_identity,
             'qualification': manifest['qualification']}
 
 
-def download_fetch(connection, receipt, destination, *, _argv=None, _host_key=None, timeout=120, _before_publish=None):
+def download_deadline(manifest):
+    """Whole-transfer SFTP deadline in seconds for a validated capture manifest."""
+    total = sum(item['bytes'] for item in manifest['files'])
+    return max(_MIN_DOWNLOAD_SECONDS, math.ceil(total / _FLOOR_BYTES_PER_SECOND))
+
+
+def _discard_incoming(incoming, identity):
+    """Remove a failed download's own staging; keep anything not provably its own.
+
+    Only the directory this download created (same identity), holding only
+    directories and regular files owned by this user, is removed. The
+    destination and node-side exports are never touched.
+    """
+    try:
+        if not os.path.lexists(incoming) or _directory_id(incoming) != identity:
+            return
+        uid = os.getuid()
+        for path in incoming.rglob('*'):
+            info = path.lstat()
+            if info.st_uid != uid or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                return
+        shutil.rmtree(incoming)
+    except (OSError, NodeError):
+        pass  # Unprovable staging stays for inspection; the original failure is what is reported.
+
+
+def download_fetch(connection, receipt, destination, *, _argv=None, _host_key=None, timeout=None, _before_publish=None):
     """Fetch only captured flat exports through an independent pinned SFTP channel."""
     manifest, destination, incoming, parent_identity = _destination(receipt, destination)
-    commands = [f'get {sftp_quote(str(PurePosixPath(receipt["export_path"]) / "files" / f"{i:04d}.bin"))} {i:04d}.bin'
-                for i in range(len(manifest['files']))]
-    argv = sftp_command(connection) if _argv is None else _argv
-    key = connection['ssh_host_key'] if _argv is None else _host_key
-    run_sftp(argv, ('\n'.join(commands) + '\nbye\n').encode(), cwd=incoming / 'data', host_key=key, timeout=timeout)
-    return _publish_download(receipt, manifest, destination, incoming, parent_identity, _before_publish=_before_publish)
+    staging = _directory_id(incoming)
+    try:
+        commands = [f'get {sftp_quote(str(PurePosixPath(receipt["export_path"]) / "files" / f"{i:04d}.bin"))} {i:04d}.bin'
+                    for i in range(len(manifest['files']))]
+        argv = sftp_command(connection) if _argv is None else _argv
+        key = connection['ssh_host_key'] if _argv is None else _host_key
+        run_sftp(argv, ('\n'.join(commands) + '\nbye\n').encode(), cwd=incoming / 'data', host_key=key,
+                 timeout=download_deadline(manifest) if timeout is None else timeout)
+        return _publish_download(receipt, manifest, destination, incoming, parent_identity, _before_publish=_before_publish)
+    except BaseException:
+        _discard_incoming(incoming, staging)
+        raise
 
 
 def download_local_fetch(receipt, destination, *, _before_publish=None):
     """Explicit local-node copy; remote-looking paths never implicitly use it."""
     manifest, destination, incoming, parent_identity = _destination(receipt, destination)
-    for index, item in enumerate(manifest['files']):
-        source = _private(Path(receipt['export_path']) / 'files' / f'{index:04d}.bin')
-        observed = _capture(source, incoming / 'data' / f'{index:04d}.bin', _identity(source.stat()),
-                            stable=True, maximum=item['bytes'])
-        _require(observed['sha256'] == item['sha256'] and observed['bytes'] == item['bytes'],
-                 'Local export differs from the capture manifest', 'DIGEST_MISMATCH')
-    return _publish_download(receipt, manifest, destination, incoming, parent_identity, _before_publish=_before_publish)
+    staging = _directory_id(incoming)
+    try:
+        for index, item in enumerate(manifest['files']):
+            source = _private(Path(receipt['export_path']) / 'files' / f'{index:04d}.bin')
+            observed = _capture(source, incoming / 'data' / f'{index:04d}.bin', _identity(source.stat()),
+                                stable=True, maximum=item['bytes'])
+            _require(observed['sha256'] == item['sha256'] and observed['bytes'] == item['bytes'],
+                     'Local export differs from the capture manifest', 'DIGEST_MISMATCH')
+        return _publish_download(receipt, manifest, destination, incoming, parent_identity, _before_publish=_before_publish)
+    except BaseException:
+        _discard_incoming(incoming, staging)
+        raise

@@ -504,6 +504,15 @@ replica qualification. It conveys no source inode, process, staging or
 original-location finalization authority. Adoption and finalizer relocation are
 outside this MVP. Export evidence is retained for inspection and recovery.
 
+The SFTP download has a whole-transfer deadline: the larger of 120 s and the
+capture's total bytes at an 8 MiB/s floor (4 GiB allows 512 s). No SFTP transfer
+may set a deadline above 3600 s. A dead link is still detected within seconds by
+the SSH keep-alive options. If a download fails, the frontend removes its own
+`.cmw-fetch-*` staging directory beside the destination, but only when that
+directory is the one this download created and holds only this user's regular
+files and directories. Anything else is left for inspection. The destination
+and the node-side export are never removed.
+
 The frontend records capture and local promotion identity before publication.
 A lost completion acknowledgment reports `FETCHED` with
 `acknowledgment_pending: true`; it does not erase the verified local result.

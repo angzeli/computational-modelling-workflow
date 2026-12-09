@@ -307,6 +307,13 @@ class TransferTests(unittest.TestCase):
         with self.assertRaisesRegex(NodeError, 'timed out'):
             run_sftp([sys.executable, '-c', 'import time; time.sleep(2)'], b'bye\n',
                      cwd=self.root, host_key='SHA256:' + 'A' * 43, timeout=0.05)
+        for refused in (0, 3601, True, '60'):
+            with self.subTest(timeout=refused), self.assertRaisesRegex(NodeError, 'within 3600 seconds'):
+                run_sftp([sys.executable, '-c', 'pass'], b'bye\n', cwd=self.root, host_key=None, timeout=refused)
+        try:  # The cap itself is accepted; whatever this stand-in process does is not a deadline refusal.
+            run_sftp([sys.executable, '-c', 'pass'], b'bye\n', cwd=self.root, host_key=None, timeout=3600)
+        except NodeError as exc:
+            self.assertNotIn('within 3600 seconds', str(exc))
 
     def test_cleanup_removes_only_owned_staging_and_retains_success_identity(self):
         bundle, receipt = self.uploaded()
