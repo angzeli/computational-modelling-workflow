@@ -487,7 +487,8 @@ def register(subcommands):
                     "2 with any error.")
     check.add_argument("--spec", type=Path)
     check.add_argument("--manifest-project", type=Path, metavar="ROOT",
-                       help="verify native manifests in this owned project instead of a molecular spec")
+                       help="verify native manifests in this owned project instead of a molecular spec "
+                            "(or CMW_MANIFEST_PROJECT when --spec is absent)")
     check.add_argument("job_ids", nargs="*", metavar="ID",
                        help="manifest only: native J<n> or backfilled NODE/QUEUE:J<n>.<m> jobs (default: all known)")
     check.add_argument("--rehash", action="store_true",
@@ -499,7 +500,8 @@ def register(subcommands):
                     "#76). Each row is one pass of "
                     "the Phase 3b integrity check and shows only fields from verified sources; filters are exact "
                     "and combine with AND. Remote jobs' status is unavailable. Use `query` for the queue catalogue.")
-    listing.add_argument("--manifest-project", type=Path, metavar="ROOT", help="the owned native project to list")
+    listing.add_argument("--manifest-project", type=Path, metavar="ROOT",
+                         help="the owned native project to list (or CMW_MANIFEST_PROJECT)")
     listing.add_argument("--system", help="exact studied system from manifest annotations")
     listing.add_argument("--status", choices=("queued", "running", "done", "failed", "cancelled"))
     listing.add_argument("--scf-result", choices=("converged", "labort", "nelm_reached", "crashed", "unknown"))
@@ -523,8 +525,8 @@ def register(subcommands):
                     "job whose manifest annotations name a system (#41 Phase 5), from one integrity-check pass on "
                     "the project owner. Views are disposable and never authoritative; a rebuild replaces only a "
                     "views/ this command generated. Exit 0 when written (or previewed), 2 on an error.")
-    views.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
-                       help="the owned project whose views/ is regenerated")
+    views.add_argument("--manifest-project", type=Path, metavar="ROOT",
+                       help="the owned project whose views/ is regenerated (or CMW_MANIFEST_PROJECT)")
     views.add_argument("--dry-run", action="store_true", help="report the links without writing views/")
     views.add_argument("--json", action="store_true")
     views.set_defaults(handler=handle)
@@ -537,8 +539,8 @@ def register(subcommands):
                     "--apply --report (Phase 4c), the saved --json report is replanned from its sources and, only "
                     "if every reviewed ready job is unchanged, their new .cmw-manifest/ files and journal receipts "
                     "are published; existing files are never replaced (exit 0 when applied, 2 when refused).")
-    backfill.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
-                          help="the owned project whose bound legacy queues hold the jobs")
+    backfill.add_argument("--manifest-project", type=Path, metavar="ROOT",
+                          help="the owned project whose bound legacy queues hold the jobs (or CMW_MANIFEST_PROJECT)")
     backfill.add_argument("--inventory", type=Path, metavar="FILE", required=True,
                           help="reviewed JSON: schema_version, project_key and jobs [{reference, wrapper, labels}]")
     backfill.add_argument("--apply", action="store_true",
@@ -963,6 +965,16 @@ def _backfill_manifests(args):
     return 0 if args.apply or result["totals"]["ready"] == len(result["jobs"]) else 1
 
 
+def _manifest_project_from_environment(args):
+    """Owner-side manifest reads only: --manifest-project wins, else CMW_MANIFEST_PROJECT.
+
+    Never applied to add, annotate or submit, where the option changes what the command does.
+    """
+    from cmw.core.cli_defaults import option_or_environment
+    args.manifest_project = option_or_environment(args.manifest_project, "CMW_MANIFEST_PROJECT",
+                                                  "--manifest-project", required=False)
+
+
 def handle(args):
     if args.jobs_operation == "retire" and (getattr(args, "node", None) or getattr(args, "queue", None)):
         print("retire is local only; select the existing queue with --state. No endpoint operation is sent.")
@@ -971,8 +983,11 @@ def handle(args):
         print("request/fetch require an explicitly enrolled --node; no local fallback")
         return 2
     if args.jobs_operation == "check":
+        if args.spec is None:
+            _manifest_project_from_environment(args)
         if (args.spec is None) == (args.manifest_project is None):
-            print("check needs exactly one of --spec (molecular preflight) or --manifest-project ROOT")
+            print("check needs exactly one of --spec (molecular preflight) or --manifest-project ROOT "
+                  "(or CMW_MANIFEST_PROJECT)")
             return 2
         if args.spec is not None and (args.job_ids or args.rehash):
             print("Job IDs and --rehash require --manifest-project")
@@ -980,11 +995,13 @@ def handle(args):
         if args.manifest_project is not None and (getattr(args, "node", None) or getattr(args, "queue", None)):
             print("Manifest checks run on the project owner itself, without --node/--queue. No endpoint operation is sent.")
             return 2
-    if args.jobs_operation == "ls":
+    if args.jobs_operation in {"ls", "views", "backfill"}:
+        _manifest_project_from_environment(args)
         if args.manifest_project is None:
-            print("ls lists native manifest jobs and needs --manifest-project ROOT; "
-                  "use `cmw jobs query` for the queue catalogue")
+            print(f"{args.jobs_operation} needs --manifest-project ROOT or CMW_MANIFEST_PROJECT"
+                  + ("; use `cmw jobs query` for the queue catalogue" if args.jobs_operation == "ls" else ""))
             return 2
+    if args.jobs_operation == "ls":
         if getattr(args, "node", None) or getattr(args, "queue", None):
             print("Manifest listings run on the project owner itself, without --node/--queue. No endpoint operation is sent.")
             return 2

@@ -55,6 +55,10 @@ cmw structure import-cif --input ordered.cif --output inputs/POSCAR \
   --scratch-root scratch --record-directory imported --block synthetic --json
 ```
 
+Without `--scratch-root`, `CMW_SCRATCH_ROOT` supplies it, and `CMW_SCRATCH_MOUNT`
+likewise supplies an omitted `--scratch-mount`; the option always wins. There is
+no fallback for `--record-directory`, which must be new on every call.
+
 Successful materialization creates only:
 
 ```text
