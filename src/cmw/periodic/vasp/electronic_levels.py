@@ -10,18 +10,19 @@ from .analysis_context import AnalysisContext, AnalysisError, metric_call
 from .results import _same_printed, compare_geometry
 
 __all__ = ["AnalysisContext", "get_fermi_level", "get_vbm", "get_cbm", "get_band_gap",
-           "get_vacuum_level", "get_work_function", "get_ionization_energy", "get_electron_affinity"]
+           "get_vacuum_level", "get_work_function", "get_ionization_energy", "get_electron_affinity",
+           "get_band_path", "get_dos", "get_site_magnetization"]
 
 
 def _status(*statuses: str) -> str:
     return next((s for s in ("FAIL", "UNSUPPORTED", "UNKNOWN", "NOT_APPLICABLE") if s in statuses), "PASS")
 
 
-def _publish(ctx, metric, value, status, *, convention, findings=(), details=None, derived=False):
+def _publish(ctx, metric, value, status, *, convention, findings=(), details=None, derived=False, units="eV"):
     gate, gates = ctx.final_gate()
     assessment = _status(status, gate)
     visible = value if assessment == "PASS" or (ctx.diagnostic and not derived) else None
-    result = ctx.result(metric, visible, status=assessment, units="eV", convention=convention,
+    result = ctx.result(metric, visible, status=assessment, units=units, convention=convention,
                         observed=value if assessment != "PASS" else None, findings=[*findings, *gates])
     if details is not None:
         result["details"] = details
@@ -480,3 +481,151 @@ def get_ionization_energy(run: str | Path | AnalysisContext, **options) -> dict:
 def get_electron_affinity(run: str | Path | AnalysisContext, **options) -> dict:
     """Per-surface vacuum minus sampled CBM in eV, retaining negative EA."""
     return metric_call(run, "electron_affinity", lambda ctx: _derived(ctx, "electron_affinity", "cbm"), options)
+
+
+def _band_path(ctx):
+    """Requested line-mode path against the printed k points, as prepare_path arrays."""
+    from cmw.analysis.electronic import prepare_path
+    from .analysis_spectra import read_eigenval, read_kpoints_path
+
+    convention = ("Ordered KPOINTS line-mode interpolation checked against EIGENVAL k points in the "
+                  "OUTCAR cell; reciprocal basis 2*pi*inverse(A).T; labels as printed")
+    qualifications = ["A path mapping only: no SCF, band-gap or acceptance assessment is made."]
+    requested = ctx.read("kpoints_path", "KPOINTS", read_kpoints_path)["path"]
+    spectrum = ctx.read("eigenval", "EIGENVAL", read_eigenval)
+    if not spectrum["complete"]:
+        return ctx.result("band_path", None, status="UNKNOWN", units="1/Angstrom", convention=convention,
+                          findings=spectrum["findings"], qualifications=qualifications)
+    geometry = _native_geometry(ctx)
+    cell = geometry["cell"] if geometry else (ctx.native().get("cell") or {}).get("matrix")
+    if not cell:
+        return ctx.result("band_path", None, status="UNKNOWN", units="1/Angstrom", convention=convention,
+                          findings=[{"code": "lattice_unavailable"}], qualifications=qualifications)
+    endpoints = [[point["fractional"] for point in segment] for segment in requested["segments"]]
+    try:
+        path = prepare_path(cell, endpoints, [point["fractional"] for point in spectrum["kpoints"]],
+                            requested["points_per_segment"])
+    except ValueError as error:
+        return ctx.result("band_path", None, status="FAIL", units="1/Angstrom", convention=convention,
+                          findings=[{"code": "path_mismatch", "message": str(error)}], qualifications=qualifications)
+    value = {"points_per_segment": requested["points_per_segment"], "kpoint_count": len(spectrum["kpoints"]),
+             "segments": [{"start": {"label": a["label"], "fractional": a["fractional_tokens"]},
+                           "end": {"label": b["label"], "fractional": b["fractional_tokens"]},
+                           "kpoints": [part.start, part.stop]}
+                          for (a, b), part in zip(requested["segments"], path.segments)],
+             "distances": [float(distance) for distance in path.distances],
+             "disconnected_before": list(path.disconnected_before),
+             "ispin": spectrum["nspin"], "icharg": ctx.settings().get("ICHARG")}
+    return ctx.result("band_path", value, status="PASS", units="1/Angstrom", convention=convention,
+                      qualifications=qualifications)
+
+
+def get_band_path(run: str | Path | AnalysisContext, **options) -> dict:
+    """Line-mode KPOINTS path and its distances, aligned with the EIGENVAL k-point order."""
+    return metric_call(run, "band_path", _band_path, options)
+
+
+def _dos_columns(rows, fields):
+    return {field: [row[index] for row in rows] for index, field in enumerate(fields)}
+
+
+def _dos(ctx):
+    """Total and projected DOS of the selected evaluation, shaped for the array API."""
+    from .analysis_spectra import read_xml
+
+    convention = ("vasprun.xml total and projected DOS of the selected evaluation; field names as printed "
+                  "(padding stripped); the Fermi level is reported, never applied")
+    qualifications = ["Read only: no SCF, convergence, smearing or acceptance assessment is made."]
+
+    def unknown(code, **extra):
+        return ctx.result("dos", None, status="UNKNOWN", units="eV", convention=convention,
+                          findings=[{"code": code, **extra}], qualifications=qualifications)
+
+    data = ctx.read("xml_dos", "vasprun.xml", lambda p: read_xml(
+        p, evaluation_index=ctx.selected()["index"], include_spectrum=False, include_dos=True))
+    dos = data.get("dos")
+    if dos is None or (dos["total"] is None and not dos["exceeded"]):
+        return unknown("xml.dos_absent")
+    if dos["exceeded"]:
+        return unknown("xml.dos_exceeds_bound")
+    if not dos["complete"]:
+        return unknown("xml.incomplete_or_invalid", detail=data["findings"])
+    # The DOS must belong to the selected OUTCAR evaluation, as for every XML-derived metric.
+    status, findings = _xml_correspondence(ctx, data)
+    if status != "PASS":
+        return ctx.result("dos", None, status=status, units="eV", convention=convention,
+                          findings=findings, qualifications=qualifications)
+    total = dos["total"]
+    if not total["fields"] or total["fields"][0] != "energy" or not total["spins"]:
+        return unknown("xml.dos_layout_unsupported")
+    spins = {spin: _dos_columns(rows, total["fields"]) for spin, rows in total["spins"].items()}
+    energies = next(iter(spins.values()))["energy"]
+    grids = [columns["energy"] for columns in spins.values()]
+    partial = None
+    if dos["partial"] is not None:
+        fields = dos["partial"]["fields"]
+        if not fields or fields[0] != "energy":
+            return unknown("xml.dos_layout_unsupported")
+        sites = []
+        elements = data.get("elements", [])
+        for index, ion in enumerate(dos["partial"]["ions"]):
+            channels = {spin: _dos_columns(rows, fields) for spin, rows in ion.items()}
+            grids += [columns["energy"] for columns in channels.values()]
+            sites.append({"ion": index + 1, "element": elements[index] if len(elements) == len(dos["partial"]["ions"]) else None,
+                          "spins": {spin: {k: v for k, v in columns.items() if k != "energy"}
+                                    for spin, columns in channels.items()}})
+        partial = {"fields": fields[1:], "sites": sites}
+    if any(grid != energies for grid in grids):
+        return ctx.result("dos", None, status="FAIL", units="eV", convention=convention,
+                          findings=[{"code": "dos_energy_grids_differ"}], qualifications=qualifications)
+    value = {"energies_ev": energies, "fermi_level_ev": dos["fermi"]["printed"] if dos["fermi"] else None,
+             "total": {"fields": total["fields"][1:],
+                       "spins": {spin: {k: v for k, v in columns.items() if k != "energy"}
+                                 for spin, columns in spins.items()}},
+             "partial": partial, "evaluation_index": dos["evaluation_index"]}
+    return ctx.result("dos", value, status="PASS", units="eV", convention=convention,
+                      qualifications=qualifications)
+
+
+def get_dos(run: str | Path | AnalysisContext, **options) -> dict:
+    """Total and projected DOS arrays for prepare_dos and aggregate_projections."""
+    return metric_call(run, "dos", _dos, options)
+
+
+def _table_value(table):
+    return {"axis": table["axis"], "columns": table["columns"],
+            "ions": [{"ion": row["ion"], "values": [v["printed"] for v in row["values"]]} for row in table["rows"]],
+            "total": [v["printed"] for v in table["total"]] if table["total"] else None}
+
+
+def _site_magnetization(ctx):
+    """Per-ion moments of the selected evaluation, exactly as VASP printed them."""
+    evaluation = ctx.selected()
+    tables = evaluation.get("site_magnetization_tables", [])
+    convention = ("Per-ion magnetization (x) table of the selected evaluation; printed tokens per column; "
+                  "no ground-state or magnetic-order claim")
+    if ctx.settings().get("ISPIN") == 1:
+        return _publish(ctx, "site_magnetization", None, "NOT_APPLICABLE", convention=convention,
+                        findings=[{"code": "spin_unpolarised"}], units="mu_B")
+    if any(table["axis"] != "x" for table in tables):
+        return _publish(ctx, "site_magnetization", None, "UNSUPPORTED", convention=convention,
+                        findings=[{"code": "noncollinear_magnetization"}], units="mu_B")
+    if not tables:
+        return _publish(ctx, "site_magnetization", None, "UNKNOWN", convention=convention,
+                        findings=[{"code": "magnetization_table_absent"}], units="mu_B")
+    values = [_table_value(table) for table in tables]
+    if not all(table["complete"] for table in tables):
+        return _publish(ctx, "site_magnetization", values[-1], "UNKNOWN", convention=convention,
+                        findings=[{"code": "magnetization_table_incomplete"}], units="mu_B")
+    if any(value != values[0] for value in values[1:]):
+        return _publish(ctx, "site_magnetization", None, "UNKNOWN", convention=convention,
+                        findings=[{"code": "magnetization_tables_differ", "copies": len(values)}], units="mu_B",
+                        details={"copies": values})
+    return _publish(ctx, "site_magnetization", values[0], "PASS", convention=convention, units="mu_B",
+                    details={"printed_copies": len(values), "reference": tables[0]["reference"]})
+
+
+def get_site_magnetization(run: str | Path | AnalysisContext, **options) -> dict:
+    """Per-ion OUTCAR magnetization (x) of the selected evaluation; collinear ISPIN=2 only."""
+    return metric_call(run, "site_magnetization", _site_magnetization, options)
+

@@ -94,6 +94,20 @@ class CapsuleTests(unittest.TestCase):
         original['target']['attempt_id'] = 'changed'
         self.assertNotIn('changed', snapshot.payload)
 
+    def test_free_space_and_clock_skew_evidence_are_retained(self):
+        source = report()
+        source['findings'] = [
+            {'code': 'STORAGE_FREE_SPACE', 'domain': 'storage', 'scope': 'local', 'severity': 'INFO',
+             'capability': None, 'summary': 'Queue volume has 1.0 GiB free of 8.0 GiB.', 'caused_by': None,
+             'next_check': GUIDANCE['SOURCE_PENDING'],
+             'evidence': {'free_bytes': 1024**3, 'total_bytes': 8 * 1024**3}},
+            {'code': 'CLOCK_SKEW_OBSERVED', 'domain': 'transport', 'scope': 'endpoint', 'severity': 'INFO',
+             'capability': 'doctor', 'summary': 'skew', 'caused_by': None, 'next_check': GUIDANCE['SOURCE_PENDING'],
+             'evidence': {'skew_seconds': 11.0, 'uncertainty_seconds': 1.0, 'level': 'AMBER'}}]
+        findings = project_capsule(source).to_dict()['findings']
+        self.assertEqual(findings[0]['evidence'], {'free_bytes': 1024**3, 'total_bytes': 8 * 1024**3})
+        self.assertEqual(findings[1]['evidence'], {'skew_seconds': 11.0, 'uncertainty_seconds': 1.0, 'level': 'AMBER'})
+
     def test_remote_ownership_clock_coverage_and_source_identity_are_retained(self):
         source = report()
         source['scope'] = 'node'
