@@ -737,6 +737,10 @@ cmw jobs ls --manifest-project ROOT --status done --scf-result converged --paren
   the executing node and never match those filters.
 - Exit 0 whenever the project is readable, including with integrity errors. Plain `ls`
   needs `--manifest-project`; use `query` for the queue catalogue.
+- `CMW_MANIFEST_PROJECT` supplies an omitted `--manifest-project` to the owner-side
+  reads `ls`, `views`, `backfill` and `check` (without `--spec`); the option always
+  wins. It is never read by `add`, `annotate` or `submit`, where `--manifest-project`
+  changes what the command does.
 
 **Legacy queue bindings (Phase 4a, [#76](https://github.com/angzeli/computational-modelling-workflow/issues/76)).**
 Separate queue databases reuse the same local integers, so a legacy job is named by

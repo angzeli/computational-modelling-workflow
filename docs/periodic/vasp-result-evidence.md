@@ -544,6 +544,9 @@ limit. Finalization accepts optional `--scratch-mount` and requires a new record
 directory under an existing explicit Scratch root. Missing Scratch, symlinks,
 source overlap and existing destinations are refused. There is no overwrite,
 resume, force-success or missing-Scratch fallback.
+Without `--scratch-root`, `CMW_SCRATCH_ROOT` supplies it, and `CMW_SCRATCH_MOUNT`
+likewise supplies an omitted `--scratch-mount`; the option always wins. There is
+no fallback for `--record-directory`, which must be new on every call.
 
 The strict example policies intentionally return `UNKNOWN` when inspected without
 adequate execution/input binding. Supplying `--spec` performs that read-only check;
