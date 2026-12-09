@@ -18,6 +18,7 @@ FINDING_GUIDANCE = {
     'SOURCE_BUILD_DIRTY': 'Review changes in this exact source checkout before building a new isolated candidate.',
     'DEPENDENCY_MISSING': 'Inspect the named dependency in this interpreter; do not repair an active runtime in place.',
     'OPTIONAL_UI_MISSING': 'Use the core doctor JSON view; inspect the selected installation jobs extra separately.',
+    'OPTIONAL_STRUCTURE_MISSING': 'Structure and VASP result commands need the structure extra; install it in a separate environment, not into an active runtime.',
     'ASSET_MISSING': 'Inspect the selected package runner assets; do not execute or substitute a runner.',
     'CAPABILITY_UNAVAILABLE': 'Compare this loaded implementation with the qualified candidate; check queue compatibility before any switch.',
     'THERMAL_NOT_PROBED': 'Inspect optional thermal configuration separately; temperature availability does not determine calculation readiness.',
@@ -275,6 +276,10 @@ def inspect_local(state=None, job_id=None, expected_attempt_id=None, capability=
                     'runtime', severity='INFO'))
     for dep in runtime['dependencies']:
         if dep['status'] != 'MISSING':
+            continue
+        if dep['name'] in {'ase', 'gemmi'}:  # The optional structure extra; no doctor capability needs it.
+            add(finding('OPTIONAL_STRUCTURE_MISSING', 'runtime', severity='INFO',
+                        evidence=dep, capability=dep['required_for']))
             continue
         optional = dep['name'] in {'textual', 'rich'}
         add(finding('OPTIONAL_UI_MISSING' if optional else 'DEPENDENCY_MISSING', 'runtime',

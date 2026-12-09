@@ -295,19 +295,30 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(len(runtime['assets']), 9)
         self.assertEqual(runtime['protocols']['node'], 1)
 
-    def test_doctor_still_explains_missing_scientific_dependency(self):
-        script = """import sys,importlib.abc,json
-class MissingASE(importlib.abc.MetaPathFinder):
+    def doctor_without(self, *packages):
+        script = f"""import sys,importlib.abc,json
+class Missing(importlib.abc.MetaPathFinder):
  def find_spec(self, fullname, path=None, target=None):
-  if fullname.split('.')[0]=='ase': raise ModuleNotFoundError('fixture missing ASE')
-sys.meta_path.insert(0,MissingASE())
+  if fullname.split('.')[0] in {set(packages)!r}: raise ModuleNotFoundError('fixture missing '+fullname)
+sys.meta_path.insert(0,Missing())
 from cmw.cli import main
 raise SystemExit(main(['doctor','--json']))
 """
         result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=15)
+        return result, json.loads(result.stdout)
+
+    def test_doctor_still_explains_missing_required_dependency(self):
+        result, report = self.doctor_without('numpy')
         self.assertEqual(result.returncode, 1, result.stderr)
-        report = json.loads(result.stdout)
-        self.assertIn('DEPENDENCY_MISSING', [x['code'] for x in report['findings']])
+        self.assertIn(('DEPENDENCY_MISSING', 'ERROR', 'numpy'),
+                      [(x['code'], x['severity'], x['evidence'].get('name')) for x in report['findings']])
+
+    def test_missing_structure_extra_is_informational(self):
+        result, report = self.doctor_without('ase', 'gemmi')
+        structure = [(x['code'], x['severity'], x['evidence'].get('name')) for x in report['findings']
+                     if x['evidence'].get('name') in {'ase', 'gemmi'}]
+        self.assertEqual(sorted(structure), [('OPTIONAL_STRUCTURE_MISSING', 'INFO', 'ase'),
+                                             ('OPTIONAL_STRUCTURE_MISSING', 'INFO', 'gemmi')], result.stderr)
 
     def test_core_does_not_import_ui_or_launch_any_program(self):
         script = '''import sys,importlib.abc,subprocess

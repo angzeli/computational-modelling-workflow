@@ -35,8 +35,8 @@ Tests live under `tests/`, mirroring `src/`. Supported platforms are listed in
 
 | Task | Entry point | Status and key boundary | Contract |
 | --- | --- | --- | --- |
-| Put an ordinary molecule in a periodic box | `cmw structure embed-molecule` | IMPLEMENTED; explicit cell, charge and vacuum intent | [Guide](docs/structure/xyz-to-poscar.md) |
-| Import an ordered periodic CIF | `cmw structure import-cif` | IMPLEMENTED; ordered, fully occupied CIF only | [Guide](docs/structure/cif-import.md) |
+| Put an ordinary molecule in a periodic box | `cmw structure embed-molecule` | IMPLEMENTED; explicit cell, charge and vacuum intent; needs the `structure` extra | [Guide](docs/structure/xyz-to-poscar.md) |
+| Import an ordered periodic CIF | `cmw structure import-cif` | IMPLEMENTED; ordered, fully occupied CIF only; needs the `structure` extra | [Guide](docs/structure/cif-import.md) |
 | Validate molecular XYZ / keep geometry identity | `cmw.structure.xyz.read_xyz`, `geometry_hash`; `structure_artifact_from_file` | IMPLEMENTED (API) | [Contract](docs/architecture/orca-status-and-xyz.md) |
 | Find distance-based covalent bonds in an ordered XYZ geometry | `cmw.structure.connectivity.covalent_bonds`, `COVALENT_RADII_ANGSTROM` | IMPLEMENTED (API); scaled summed radii for a fixed element table; unknown elements fail; no bond orders | [Source](src/cmw/structure/connectivity.py) |
 | Consume imported periodic geometry | `PeriodicStructure`, `PeriodicAtom` | IMPLEMENTED (API) | [Model](docs/structure/periodic-model.md) |
@@ -52,10 +52,10 @@ Tests live under `tests/`, mirroring `src/`. Supported platforms are listed in
 | Prepare fixed-cell relaxation | `cmw vasp prepare --spec …` (`calculation: fixed-cell-relaxation`) | IMPLEMENTED; no variable-cell relaxation | [Guide](docs/periodic/vasp-preparation.md) |
 | Check an existing four-file bundle | `cmw vasp check-inputs DIRECTORY [--preparation-record …]` | IMPLEMENTED, read-only; a pass is not scientific validation | [Contract](docs/periodic/vasp-input-checking.md) |
 | Compare a baseline / retain structure lineage | spec `baseline` / `source_record`; `compare_inputs` | IMPLEMENTED; needs complete hash-matched records | [Guide](docs/periodic/vasp-preparation.md#baseline-comparison-and-structure-lineage) |
-| Inspect or assess native VASP result evidence | `cmw vasp inspect-result DIRECTORY [--policy …] [--spec …]`; `inspect_result` / `assess_result` | IMPLEMENTED; bounded 6.6.1 static/fixed-cell; no policy means no acceptance | [Contract](docs/periodic/vasp-result-evidence.md) |
+| Inspect or assess native VASP result evidence | `cmw vasp inspect-result DIRECTORY [--policy …] [--spec …]`; `inspect_result` / `assess_result` | IMPLEMENTED; bounded 6.6.1 static/fixed-cell; no policy means no acceptance; needs the `structure` extra | [Contract](docs/periodic/vasp-result-evidence.md) |
 | Analyze SCF or independent electronic levels | `cmw vasp analyze-scf DIRECTORY`; `analyze-electronic DIRECTORY --only …`; `scf_analysis` / `electronic_levels` | IMPLEMENTED; analysis only, no artifact acceptance | [Contract](docs/periodic/vasp-analysis.md) |
 | Classify one bound VASP invocation's SCF outcome | `scf_classifier.classify(outcar_lines, stdout_lines, invocation_bound=…)` / `classify_run(OUTCAR, stdout, …)` | IMPLEMENTED (API), #41 Phase 2a: diagnostic `scf_result` and final-row metrics; never completion, signal policy or acceptance; recorded in native `state.json` at terminal status (2b) | [Rules](docs/design/job-manifests.md#scientific-result-classification) |
-| Finalize accepted VASP energies or periodic endpoint | `cmw vasp finalize-result DIRECTORY --policy … --spec …`; `verify-result-record RECORD` | IMPLEMENTED; explicit retrospective binding; no relocation or wavefunction finalization | [Contract](docs/periodic/vasp-result-evidence.md#commands-output-and-reuse) |
+| Finalize accepted VASP energies or periodic endpoint | `cmw vasp finalize-result DIRECTORY --policy … --spec …`; `verify-result-record RECORD` | IMPLEMENTED; explicit retrospective binding; no relocation or wavefunction finalization; needs the `structure` extra | [Contract](docs/periodic/vasp-result-evidence.md#commands-output-and-reuse) |
 | Execute prepared VASP inputs | Caller-supplied foreground runner, optionally through Jobs | EXTERNAL INTEGRATION; no native VASP launcher | [Runner integration](docs/cmw-jobs.md#integration-and-foreground-command-contract) |
 | Check the selected managed VASP port interface | `cmw vasp check-runner --runner … [--project-root …] -- <port arguments>` | IMPLEMENTED, read-only; exit 0 means argument compatibility only; warm restart from `--input` accepted, not finalizable | [Contract](docs/periodic/vasp-result-evidence.md#check-a-managed-runner-interface) |
 

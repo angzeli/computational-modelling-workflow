@@ -30,4 +30,20 @@ def fail(code: str, reason: str, *, exit_code: int, **legacy: object) -> int:
     return int(exit_code)
 
 
-__all__ = ["fail", "print_json"]
+STRUCTURE_EXTRA_HINT = (
+    "This command needs the optional structure extra (ASE and Gemmi); "
+    "install it with: pip install 'computational-modelling-workflow[structure]'"
+)
+_STRUCTURE_PACKAGES = frozenset({"ase", "gemmi"})
+
+
+def missing_structure_dependency(exc: BaseException) -> str | None:
+    """The install hint when ``exc`` is a missing ASE/Gemmi import, else None."""
+
+    name = getattr(exc, "name", None) if isinstance(exc, ModuleNotFoundError) else None
+    if isinstance(name, str) and name.split(".", 1)[0] in _STRUCTURE_PACKAGES:
+        return STRUCTURE_EXTRA_HINT
+    return None
+
+
+__all__ = ["STRUCTURE_EXTRA_HINT", "fail", "missing_structure_dependency", "print_json"]

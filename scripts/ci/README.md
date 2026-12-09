@@ -14,7 +14,8 @@ The ordinary suite uses the representative ownership-fault slice.
 unfiltered baseline read occurrences × fault types, with zero missing, extra or
 duplicate rows. Report unittest methods and injected rows separately.
 [check_artifacts.sh](check_artifacts.sh) validates fresh core wheel, Jobs wheel,
-sdist and editable installations outside the checkout. Publication hygiene also
+sdist and editable installations outside the checkout. The core wheel has no
+extras; the other modes install the `jobs` and `structure` extras. Publication hygiene also
 screens tracked source and built artifacts for private identifiers.
 [check_campaign.sh](check_campaign.sh) is the opt-in, out-of-band
 [integrated correctness campaign](../../docs/evaluations/integrated-correctness.md);
