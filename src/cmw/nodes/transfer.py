@@ -655,10 +655,15 @@ def sftp_command(connection):
             '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=1', '--', alias]
 
 
+# A whole-transfer wall-clock bound. A dead link is caught within seconds by the
+# ServerAlive/ConnectTimeout options above, so the cap only bounds slow transfers.
+MAX_SFTP_SECONDS = 3600
+
+
 def run_sftp(argv, batch, *, cwd, host_key, timeout=120):
     """Bound all pipes and verify this SSH channel before sending any batch data."""
-    if type(timeout) not in (int, float) or not 0 < timeout <= 300:
-        _error('INVALID_CONNECTION', 'SFTP timeout must be within 300 seconds')
+    if type(timeout) not in (int, float) or not 0 < timeout <= MAX_SFTP_SECONDS:
+        _error('INVALID_CONNECTION', f'SFTP timeout must be within {MAX_SFTP_SECONDS} seconds')
     if not isinstance(batch, bytes) or len(batch) > 128 * 1024:
         _error('TRANSFER_LIMIT', 'SFTP batch exceeds its bound')
     process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
