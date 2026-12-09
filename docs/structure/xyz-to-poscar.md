@@ -1,6 +1,6 @@
 # Molecular XYZ to VASP POSCAR
 
-`cmw structure embed-molecule` uses ASE and the existing CMW conversion algorithm
+`cmw structure embed-molecule` uses ASE (the optional `structure` extra) and the existing CMW conversion algorithm
 to prepare one finite molecular XYZ structure in a centered periodic vacuum cell.
 This is a modeling transformation, not preservation of an existing periodic cell.
 It accepts ordinary `.xyz` with Cartesian coordinates in ångström; CIF, `.extxyz`,
@@ -103,7 +103,7 @@ XYZ composition. Changing the default request from `orthorhombic` to `auto`
 does not change the generated cell for a neutral molecule; existing explicit
 `orthorhombic` and `cubic` selections retain their behavior.
 
-After `uv sync`, run from the repository root with an explicit absolute
+After `uv sync --extra structure`, run from the repository root with an explicit absolute
 `PYTHON_BIN`, even when the environment is activated. Shell entrypoints do not
 find Python through `PATH`. Keep the virtual environment's executable symlink
 path rather than resolving it to the underlying interpreter:

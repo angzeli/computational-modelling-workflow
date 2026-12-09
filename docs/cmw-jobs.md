@@ -23,12 +23,16 @@ Scientific shell workflows also require `scripts/` from a checkout or extracted
 sdist and separately installed engines. This remains `0.1.0` / Pre-Alpha; use an
 exact tested commit for wider dogfood. Formal release is a separate gate.
 
-Install the existing checkout, including the optional console:
+Install the existing checkout, including the optional console and the
+`structure` extra (ASE, Gemmi) that VASP result review, studies and successors use:
 
 ```sh
-python3 -m pip install -e '.[jobs]'
+python3 -m pip install -e '.[jobs,structure]'
 cmw jobs status
 ```
+
+Without the `structure` extra, those VASP result commands report
+`DEPENDENCY_MISSING` with an install hint; queueing, ORCA and VASP progress work.
 
 Without the `jobs` extra, non-interactive commands still work; `watch` reports the
 missing optional dependency. Importing `cmw` and using existing commands do not

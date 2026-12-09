@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 
 import numpy as np
-from ase.geometry import find_mic
 
 from cmw.core.provenance import stable_hash
 from .inputs import parse_incar, parse_poscar
@@ -460,6 +459,9 @@ def compare_geometry(first, second, *, position_tolerance=POSITION_TOLERANCE, ce
         difference = float(np.max(np.abs(cell - np.asarray(second["cell"], float))))
         if not math.isfinite(float(np.linalg.det(cell))) or np.linalg.det(cell) <= 0:
             return dict(result, status="unsupported", reason="nonpositive or singular cell")
+        # ASE is the optional `structure` extra; a missing install is reported by the CLI.
+        from ase.geometry import find_mic
+
         _, distances = find_mic(np.asarray(first["cartesian"]) - np.asarray(second["cartesian"]), cell, pbc=True)
         maximum = float(np.max(distances))
         return dict(result, status="match" if difference <= cell_tolerance and maximum <= position_tolerance else "mismatch",

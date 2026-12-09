@@ -75,7 +75,9 @@ this syntax coverage adds no MD or restart support.
 The native OUTCAR species/counts determine the evaluated species identity.
 
 Comparisons preserve cell basis and atom order. ASE's general minimum-image
-calculation handles skew periodic cells; there is no sorting, rotation, symmetry
+calculation handles skew periodic cells; ASE is the optional `structure` extra, and
+without it result commands report `DEPENDENCY_MISSING` rather than skipping a
+comparison; there is no sorting, rotation, symmetry
 matching or standardization. Default representation tolerances are 2e-5 Angstrom
 for positions and 2e-6 Angstrom for cell components, reflecting observed printed
 precision. A policy may require a stricter comparison when the native printed
