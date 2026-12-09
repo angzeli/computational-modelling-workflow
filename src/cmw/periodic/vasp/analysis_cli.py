@@ -13,14 +13,15 @@ def _analyze(args: argparse.Namespace) -> int:
     getters = {"fermi": levels.get_fermi_level, "vbm": levels.get_vbm,
                "cbm": levels.get_cbm, "gap": levels.get_band_gap,
                "vacuum": levels.get_vacuum_level, "work-function": levels.get_work_function,
-               "ionization-energy": levels.get_ionization_energy, "electron-affinity": levels.get_electron_affinity}
+               "ionization-energy": levels.get_ionization_energy, "electron-affinity": levels.get_electron_affinity,
+               "band-path": levels.get_band_path}
     try:
         options = {k: getattr(args, k) for k in ("segment", "evaluation", "stdout", "outcar", "oszicar", "diagnostic")}
         if args.analysis_kind == "electronic":
             requested = args.only.split(",")
             if not requested or len(set(requested)) != len(requested) or any(k not in getters for k in requested):
                 raise ValueError("--only requires unique comma-separated names: " + ",".join(getters))
-            options.update({k: getattr(args, k) for k in ("xml", "eigenval", "locpot", "eigenvalue_source", "fermi_source", "vacuum_source",
+            options.update({k: getattr(args, k) for k in ("xml", "eigenval", "locpot", "kpoints", "eigenvalue_source", "fermi_source", "vacuum_source",
                            "locpot_policy", "axis", "occupation_tolerance", "energy_tolerance_ev", "all_points", "no_vacuum")})
             options["intervals"] = {side: getattr(args, side + "_interval") for side in ("upper", "lower") if getattr(args, side + "_interval") is not None}
             options["thresholds"] = {key: getattr(args, key) for key in ("min_width_angstrom", "max_variation_ev", "max_abs_slope_ev_per_angstrom",
@@ -67,7 +68,7 @@ def register(commands: argparse._SubParsersAction) -> None:
         parser.add_argument("--only", required=kind == "electronic", help="comma-separated requested metric names")
         if kind == "scf":
             continue
-        for source in ("xml", "eigenval", "locpot"):
+        for source in ("xml", "eigenval", "locpot", "kpoints"):
             parser.add_argument("--" + source, help="explicit source path; never silently substituted")
         parser.add_argument("--eigenvalue-source", choices=("auto", "xml", "eigenval"), default="auto")
         parser.add_argument("--fermi-source", choices=("outcar", "xml"), default="outcar")

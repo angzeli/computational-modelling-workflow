@@ -10,7 +10,8 @@ from .analysis_context import AnalysisContext, AnalysisError, metric_call
 from .results import _same_printed, compare_geometry
 
 __all__ = ["AnalysisContext", "get_fermi_level", "get_vbm", "get_cbm", "get_band_gap",
-           "get_vacuum_level", "get_work_function", "get_ionization_energy", "get_electron_affinity"]
+           "get_vacuum_level", "get_work_function", "get_ionization_energy", "get_electron_affinity",
+           "get_band_path"]
 
 
 def _status(*statuses: str) -> str:
@@ -480,3 +481,46 @@ def get_ionization_energy(run: str | Path | AnalysisContext, **options) -> dict:
 def get_electron_affinity(run: str | Path | AnalysisContext, **options) -> dict:
     """Per-surface vacuum minus sampled CBM in eV, retaining negative EA."""
     return metric_call(run, "electron_affinity", lambda ctx: _derived(ctx, "electron_affinity", "cbm"), options)
+
+
+def _band_path(ctx):
+    """Requested line-mode path against the printed k points, as prepare_path arrays."""
+    from cmw.analysis.electronic import prepare_path
+    from .analysis_spectra import read_eigenval, read_kpoints_path
+
+    convention = ("Ordered KPOINTS line-mode interpolation checked against EIGENVAL k points in the "
+                  "OUTCAR cell; reciprocal basis 2*pi*inverse(A).T; labels as printed")
+    qualifications = ["A path mapping only: no SCF, band-gap or acceptance assessment is made."]
+    requested = ctx.read("kpoints_path", "KPOINTS", read_kpoints_path)["path"]
+    spectrum = ctx.read("eigenval", "EIGENVAL", read_eigenval)
+    if not spectrum["complete"]:
+        return ctx.result("band_path", None, status="UNKNOWN", units="1/Angstrom", convention=convention,
+                          findings=spectrum["findings"], qualifications=qualifications)
+    geometry = _native_geometry(ctx)
+    cell = geometry["cell"] if geometry else (ctx.native().get("cell") or {}).get("matrix")
+    if not cell:
+        return ctx.result("band_path", None, status="UNKNOWN", units="1/Angstrom", convention=convention,
+                          findings=[{"code": "lattice_unavailable"}], qualifications=qualifications)
+    endpoints = [[point["fractional"] for point in segment] for segment in requested["segments"]]
+    try:
+        path = prepare_path(cell, endpoints, [point["fractional"] for point in spectrum["kpoints"]],
+                            requested["points_per_segment"])
+    except ValueError as error:
+        return ctx.result("band_path", None, status="FAIL", units="1/Angstrom", convention=convention,
+                          findings=[{"code": "path_mismatch", "message": str(error)}], qualifications=qualifications)
+    value = {"points_per_segment": requested["points_per_segment"], "kpoint_count": len(spectrum["kpoints"]),
+             "segments": [{"start": {"label": a["label"], "fractional": a["fractional_tokens"]},
+                           "end": {"label": b["label"], "fractional": b["fractional_tokens"]},
+                           "kpoints": [part.start, part.stop]}
+                          for (a, b), part in zip(requested["segments"], path.segments)],
+             "distances": [float(distance) for distance in path.distances],
+             "disconnected_before": list(path.disconnected_before),
+             "ispin": spectrum["nspin"], "icharg": ctx.settings().get("ICHARG")}
+    return ctx.result("band_path", value, status="PASS", units="1/Angstrom", convention=convention,
+                      qualifications=qualifications)
+
+
+def get_band_path(run: str | Path | AnalysisContext, **options) -> dict:
+    """Line-mode KPOINTS path and its distances, aligned with the EIGENVAL k-point order."""
+    return metric_call(run, "band_path", _band_path, options)
+
