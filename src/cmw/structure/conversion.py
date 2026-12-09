@@ -19,13 +19,11 @@ from ase.io import write as ase_write
 from cmw.core.fsio import atomic_write_bytes
 from cmw.core.provenance import atomic_write_json, file_hash
 
+from .cell_modes import CELL_MODES, DEFAULT_VACUUM_ANGSTROM, RequestedCellMode
 from .ordering import group_species
 
 
-RequestedCellMode = Literal["auto", "orthorhombic", "cubic"]
 ResolvedCellMode = Literal["orthorhombic", "cubic"]
-CELL_MODES: tuple[RequestedCellMode, ...] = ("auto", "orthorhombic", "cubic")
-DEFAULT_VACUUM_ANGSTROM = 10.0
 VALIDATION_TOLERANCE_ANGSTROM = 1.0e-8
 CONVERSION_SCHEMA_VERSION = 1
 MAPPING_FILENAME = "atom_mapping.json"

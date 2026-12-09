@@ -42,6 +42,22 @@ assert cli._LARGE_RECORD_POLICIES == (
 assert set(cli._MUTABLE_POLICY_OPTIONS) <= set(MutableBackupPolicy.__dataclass_fields__)
 """)
 
+    def test_parser_does_not_load_scientific_stack(self):
+        # Every non-delegated command, including the node endpoint, builds
+        # this parser; ASE-backed work must load only when a command runs.
+        self.run_isolated("""
+import sys
+from cmw import cli
+cli.build_parser()
+heavy = ('ase', 'scipy', 'numpy', 'gemmi', 'cmw.structure.conversion')
+loaded = sorted(name for name in heavy if name in sys.modules)
+assert not loaded, loaded
+from cmw.structure import cell_modes, conversion, embedding
+assert conversion.CELL_MODES is cell_modes.CELL_MODES
+assert conversion.DEFAULT_VACUUM_ANGSTROM == cell_modes.DEFAULT_VACUUM_ANGSTROM == 10.0
+assert {'CELL_MODES', 'DEFAULT_VACUUM_ANGSTROM'} <= set(conversion.__all__)
+""")
+
     def test_public_analysis_exports_keep_identity_and_star_imports(self):
         self.run_isolated("""
 import importlib
