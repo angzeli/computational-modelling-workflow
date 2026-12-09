@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "statement": "Scientific text was copied verbatim from the listed ORCA output without numerical editing.",
+  "fixtures": [
+    {
+      "reduced_fixture": "orca_6_1_1_freq_thermochemistry.out",
+      "reduced_fixture_sha256": "ec114c00a253f71eb31d00f099b9d926e7e1d1e7e392add72256ea87bd6ad0d6",
+      "reduced_fixture_size_bytes": 7135,
+      "source_description": "ORCA 6.1.1 r2SCAN-3c optimisation plus frequency calculation of neutral phenol with implicit water solvation, run by the repository owner.",
+      "source_sha256": "01013a4bcd647b4f6dcab8250e1b13a26825cf9755eef641489a675566a531a2",
+      "source_size_bytes": 341943,
+      "retained_section_headings": [
+        "THERMOCHEMISTRY AT 298.15K",
+        "INNER ENERGY",
+        "ENTHALPY",
+        "ENTROPY",
+        "GIBBS FREE ENERGY"
+      ],
+      "extraction_method": "sed selection from the immutable source: line 54 (program version banner), then the contiguous lines 6397-6562, from the dashes above the THERMOCHEMISTRY AT header through the G-E(el) line, in original order."
+    }
+  ]
+}

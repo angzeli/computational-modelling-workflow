@@ -307,6 +307,16 @@ def _materialize_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _summarize(args: argparse.Namespace) -> int:
+    from .summary import summarize, write_csv
+
+    result = summarize(args.root)
+    if args.csv:
+        result["csv"] = str(write_csv(result, args.csv))
+    print_json(result)
+    return 0
+
+
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -338,6 +348,18 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     status.add_argument("--require-minimum", action="store_true")
     status.add_argument("--imaginary-tolerance", type=float, default=0.0)
     status.set_defaults(handler=_status)
+
+    summary = sub.add_parser(
+        "summarize",
+        help="read-only table of finalized ORCA stage records under a directory",
+        description="List every ORCA stage job.json under ROOT with its recorded verdicts, final energy, "
+                    "imaginary-frequency count, ORCA's printed thermochemistry and the restricted HOMO/LUMO "
+                    "gap. Output files are read only while they match their recorded SHA-256; validity is "
+                    "never re-judged and nothing is written except the optional new CSV.",
+    )
+    summary.add_argument("root", help="absolute directory to search (symbolic links are not followed)")
+    summary.add_argument("--csv", help="also write the table to this new absolute file; never overwritten")
+    summary.set_defaults(handler=_summarize)
 
     finalize = sub.add_parser("finalize")
     finalize.add_argument("--target", required=True)

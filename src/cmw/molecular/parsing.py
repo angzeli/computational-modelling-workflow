@@ -21,6 +21,20 @@ def parse_number(text: str) -> float:
     return float(text.replace("D", "E").replace("d", "e"))
 
 
+def printed_number(text: str) -> dict[str, object]:
+    """Keep a printed token next to its value, so reports can show it unchanged.
+
+    Raises ``ValueError`` unless the token is a complete, finite number.
+    """
+
+    if not re.fullmatch(NUMBER, text):
+        raise ValueError(f"not a printed number: {text!r}")
+    value = parse_number(text)
+    if not math.isfinite(value):
+        raise ValueError(f"not a finite number: {text!r}")
+    return {"printed": text, "value": value}
+
+
 class NumberFieldError(ValueError):
     """A required numeric field is missing, repeated, malformed or not finite.
 
@@ -77,4 +91,4 @@ def single_number(
     return values[0]
 
 
-__all__ = ["NUMBER", "NumberFieldError", "parse_number", "single_number"]
+__all__ = ["NUMBER", "NumberFieldError", "parse_number", "printed_number", "single_number"]

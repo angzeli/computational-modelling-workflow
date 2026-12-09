@@ -1,0 +1,167 @@
+                         Program Version 6.1.1  -  RELEASE   -
+--------------------------
+THERMOCHEMISTRY AT 298.15K
+--------------------------
+
+Temperature         ...   298.15 K
+Pressure            ...     1.00 atm
+Total Mass          ...    94.11 AMU
+Quasi RRHO          ...     True
+Cut-Off Frequency   ...     1.00 cm^-1
+
+Throughout the following assumptions are being made:
+  (1) The electronic state is orbitally nondegenerate
+  (2) There are no thermally accessible electronically excited states
+  (3) Hindered rotations indicated by low frequency modes are not
+      treated as such but are treated as vibrations and this may
+      cause some error
+  (4) All equations used are the standard statistical mechanics
+      equations for an ideal gas
+  (5) All vibrations are strictly harmonic
+
+freq.     225.93  E(vib)   ...       0.33 
+freq.     395.98  E(vib)   ...       0.20 
+freq.     416.80  E(vib)   ...       0.18 
+freq.     418.16  E(vib)   ...       0.18 
+freq.     506.76  E(vib)   ...       0.14 
+freq.     538.98  E(vib)   ...       0.12 
+freq.     634.74  E(vib)   ...       0.09 
+freq.     690.50  E(vib)   ...       0.07 
+freq.     758.15  E(vib)   ...       0.06 
+freq.     819.74  E(vib)   ...       0.05 
+freq.     830.48  E(vib)   ...       0.04 
+freq.     891.95  E(vib)   ...       0.03 
+freq.     971.46  E(vib)   ...       0.03 
+freq.     982.71  E(vib)   ...       0.02 
+freq.    1020.17  E(vib)   ...       0.02 
+freq.    1043.48  E(vib)   ...       0.02 
+freq.    1094.39  E(vib)   ...       0.02 
+freq.    1167.08  E(vib)   ...       0.01 
+freq.    1182.24  E(vib)   ...       0.01 
+freq.    1191.14  E(vib)   ...       0.01 
+freq.    1251.82  E(vib)   ...       0.01 
+freq.    1359.83  E(vib)   ...       0.01 
+freq.    1381.79  E(vib)   ...       0.01 
+freq.    1494.70  E(vib)   ...       0.00 
+freq.    1515.72  E(vib)   ...       0.00 
+freq.    1625.61  E(vib)   ...       0.00 
+freq.    1639.85  E(vib)   ...       0.00 
+freq.    3167.38  E(vib)   ...       0.00 
+freq.    3172.19  E(vib)   ...       0.00 
+freq.    3179.82  E(vib)   ...       0.00 
+freq.    3186.56  E(vib)   ...       0.00 
+freq.    3194.90  E(vib)   ...       0.00 
+freq.    3780.74  E(vib)   ...       0.00 
+
+------------
+INNER ENERGY
+------------
+
+The inner energy is: U= E(el) + E(ZPE) + E(vib) + E(rot) + E(trans)
+    E(el)   - is the total energy from the electronic structure calculation
+              = E(kin-el) + E(nuc-el) + E(el-el) + E(nuc-nuc)
+    E(ZPE)  - the the zero temperature vibrational energy from the frequency calculation
+    E(vib)  - the the finite temperature correction to E(ZPE) due to population
+              of excited vibrational states
+    E(rot)  - is the rotational thermal energy
+    E(trans)- is the translational thermal energy
+
+Summary of contributions to the inner energy U:
+Electronic energy                ...   -307.41544546 Eh
+Zero point energy                ...      0.10418456 Eh      65.38 kcal/mol
+Thermal vibrational correction   ...      0.00265580 Eh       1.67 kcal/mol
+Thermal rotational correction    ...      0.00141627 Eh       0.89 kcal/mol
+Thermal translational correction ...      0.00141627 Eh       0.89 kcal/mol
+-----------------------------------------------------------------------
+Total thermal energy                   -307.30577256 Eh
+
+
+Summary of corrections to the electronic energy:
+(perhaps to be used in another calculation)
+Total thermal correction                  0.00548834 Eh       3.44 kcal/mol
+Non-thermal (ZPE) correction              0.10418456 Eh      65.38 kcal/mol
+-----------------------------------------------------------------------
+Total correction                          0.10967290 Eh      68.82 kcal/mol
+
+
+--------
+ENTHALPY
+--------
+
+The enthalpy is H = U + kB*T
+                kB is Boltzmann's constant
+Total thermal energy              ...   -307.30577256 Eh 
+Thermal Enthalpy correction       ...      0.00094421 Eh       0.59 kcal/mol
+-----------------------------------------------------------------------
+Total Enthalpy                    ...   -307.30482835 Eh
+
+
+Note: Only C1 symmetry has been detected, increase convergence thresholds 
+      if your molecule has a higher symmetry. Symmetry factor of 1.0 is   
+      used for the rotational entropy correction. 
+ 
+
+Note: Rotational entropy computed according to Herzberg 
+Infrared and Raman Spectra, Chapter V,1, Van Nostrand Reinhold, 1945 
+Point Group:  C1, Symmetry Number:   1  
+Rotational constants in cm-1:     0.188574     0.087343     0.059694 
+
+Vibrational entropy computed according to the QRRHO of S. Grimme
+Chem.Eur.J. 2012 18 9955 using a reference frequency of 100.0 cm-1
+
+
+-------
+ENTROPY
+-------
+
+The entropy contributions are T*S = T*(S(el)+S(vib)+S(rot)+S(trans))
+     S(el)   - electronic entropy
+     S(vib)  - vibrational entropy
+     S(rot)  - rotational entropy
+     S(trans)- translational entropy
+The entropies will be listed as multiplied by the temperature to get
+units of energy
+
+Electronic entropy                ...      0.00000000 Eh      0.00 kcal/mol
+Vibrational entropy               ...      0.00383280 Eh      2.41 kcal/mol
+Rotational entropy                ...      0.01277990 Eh      8.02 kcal/mol
+Translational entropy             ...      0.01878531 Eh     11.79 kcal/mol
+-----------------------------------------------------------------------
+Final entropy term                ...      0.03539801 Eh     22.21 kcal/mol
+
+In case the symmetry of your molecule has not been determined correctly
+or in case you have a reason to use a different symmetry number we print 
+out the resulting rotational entropy values for sn=1,12:
+
+ non-linear molecules -----------------------------------
+|  sn= 1 | S(rot)=       0.01277990 Eh      8.02 kcal/mol|
+|  sn= 2 | S(rot)=       0.01212544 Eh      7.61 kcal/mol|
+|  sn= 3 | S(rot)=       0.01174261 Eh      7.37 kcal/mol|
+|  sn= 4 | S(rot)=       0.01147098 Eh      7.20 kcal/mol|
+|  sn= 5 | S(rot)=       0.01126030 Eh      7.07 kcal/mol|
+|  sn= 6 | S(rot)=       0.01108815 Eh      6.96 kcal/mol|
+|  sn= 7 | S(rot)=       0.01094261 Eh      6.87 kcal/mol|
+|  sn= 8 | S(rot)=       0.01081653 Eh      6.79 kcal/mol|
+|  sn= 9 | S(rot)=       0.01070532 Eh      6.72 kcal/mol|
+|  sn=10 | S(rot)=       0.01060584 Eh      6.66 kcal/mol|
+|  sn=11 | S(rot)=       0.01051585 Eh      6.60 kcal/mol|
+|  sn=12 | S(rot)=       0.01043369 Eh      6.55 kcal/mol|
+ linear molecules ---------------------------------------
+|  Dinfh | S(rot)=       0.00798700 Eh      5.01 kcal/mol|
+|  Cinfv | S(rot)=       0.00864146 Eh      5.42 kcal/mol|
+ --------------------------------------------------------
+
+
+-------------------
+GIBBS FREE ENERGY
+-------------------
+
+The Gibbs free energy is G = H - T*S
+
+Total enthalpy                    ...   -307.30482835 Eh 
+Total entropy correction          ...     -0.03539801 Eh    -22.21 kcal/mol
+-----------------------------------------------------------------------
+Final Gibbs free energy         ...   -307.34022636 Eh
+
+For completeness - the Gibbs free energy minus the electronic energy
+G-E(el)                           ...      0.07521910 Eh     47.20 kcal/mol
