@@ -37,6 +37,9 @@ _OPTIONS = {'tightscf', 'verytightscf', 'normalscf', 'loosescf',
             'tightopt', 'verytightopt', 'normalopt', 'looseopt', 'rijcosx', 'rijk',
             'd3bj', 'd4', 'grid4', 'grid5', 'grid6', 'defgrid1', 'defgrid2', 'defgrid3',
             'smallprint', 'normalprint', 'largeprint', 'noautostart', 'angstrom'}
+# Implicit solvation as a keyword with an explicit solvent, e.g. CPCM(water) or
+# SMD(water). %cpcm blocks (custom epsilon, SMD switches) are not admitted.
+_SOLVATION = re.compile(r'(cpcm|smd)\(([a-z0-9][a-z0-9,+\-\']*)\)', re.I)
 # Explicit all-electron scope avoids claiming parity for ECP/ghost/fragment cases.
 _ATOMIC_NUMBER = {element: index + 1 for index, element in enumerate(
     'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn'.split())}
@@ -82,6 +85,13 @@ def _dependency(path):
 
 def _keywords(keywords):
     tokens = keywords.split()
+    solvation = [token for token in tokens if _SOLVATION.fullmatch(token)]
+    if len(solvation) > 1:
+        raise ValueError('At most one implicit solvation keyword is allowed: ' + ', '.join(solvation))
+    bare = [token for token in tokens if token.casefold() in {'cpcm', 'smd'}]
+    if bare:
+        raise Unsupported('Implicit solvation needs an explicit solvent, e.g. CPCM(water); none is assumed')
+    tokens = [token for token in tokens if token not in solvation]
     unknown = [token for token in tokens if token.casefold() not in _METHODS | _BASES | _OPTIONS]
     if unknown:
         raise Unsupported('Unsupported ORCA keyword or dependency construct: ' + ', '.join(unknown))

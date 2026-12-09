@@ -64,6 +64,8 @@ PROTOCOL_KEYS = {
     "expected_fragments",
     "optimization_required",
     "frequency_required",
+    "solvation_model",
+    "solvent",
 }
 
 
