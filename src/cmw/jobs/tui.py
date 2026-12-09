@@ -47,6 +47,16 @@ def _database_identity(store):
     return value.st_dev, value.st_ino
 
 
+# Read states in which another bounded catch-up poll can make progress.
+_CATCHUP_HEALTH = frozenset({'OK', 'DEGRADED', 'PARTIAL'})
+
+
+def _catching_up(snapshot):
+    """Whether a live snapshot still has bounded backlog to read."""
+    return snapshot is not None and (snapshot.completeness == 'CATCHING_UP'
+                                     or any(source.has_more for source in snapshot.sources))
+
+
 def literal(value):
     return Text(safe_text(value))
 
@@ -488,6 +498,8 @@ class ScientificProgress(SelectableStatic):
 
 class JobsApp(LocalCatalogue, NavigationApp):
     TITLE = "CMW / JOBS"
+    # Consecutive bounded polls per catch-up worker run, before yielding for 50 ms.
+    PROGRESS_CATCHUP_SECONDS = .1
     CSS = """
     Screen { background: #111820; color: #d7e0e8; }
     #heading { height: 1; padding: 0 1; color: #b7d8dd; text-style: bold; }
@@ -955,6 +967,15 @@ class JobsApp(LocalCatalogue, NavigationApp):
                     snapshot = self.progress_service.snapshot(context)
                 else:
                     snapshot = self.progress_service.poll(context)
+                    # While catching up, keep taking bounded polls for a short budget
+                    # instead of one 64 KiB slice per timer hop. Only thread-safe state
+                    # is consulted; any change of selection or view ends the run.
+                    deadline = time.monotonic() + self.PROGRESS_CATCHUP_SECONDS
+                    while (_catching_up(snapshot) and snapshot.read_health in _CATCHUP_HEALTH
+                           and time.monotonic() < deadline and not self.progress_closed
+                           and generation == self.progress_generation and self.sources_request is None
+                           and self.history_view is history_view):
+                        snapshot = self.progress_service.poll(context)
             except Exception as exc:
                 error = f'{type(exc).__name__}: {exc}'
             database_changed = database_identity != _database_identity(self.store)
@@ -1016,7 +1037,7 @@ class JobsApp(LocalCatalogue, NavigationApp):
                            and (history_request is None or current_history is not history_request[0]
                                 or current_history.request_generation != history_request[1]
                                 or history_page is not None and history_page.status == 'LOADING'))
-        if history_pending or snapshot is not None and (snapshot.completeness == 'CATCHING_UP' or any(source.has_more for source in snapshot.sources)):
+        if history_pending or _catching_up(snapshot):
             # Catch up once in bounded background slices, then return to 4s polls.
             self.schedule_progress()
 
