@@ -23,13 +23,23 @@ def _check_inputs(args: argparse.Namespace) -> int:
     return result["exit_code"]
 
 
+def _scratch_root(args):
+    from cmw.core.cli_defaults import option_or_environment
+    return option_or_environment(args.scratch_root, "CMW_SCRATCH_ROOT", "--scratch-root")
+
+
+def _scratch_mount(args):
+    from cmw.core.cli_defaults import option_or_environment
+    return option_or_environment(args.scratch_mount, "CMW_SCRATCH_MOUNT", "--scratch-mount", required=False)
+
+
 def _prepare(args: argparse.Namespace) -> int:
     from cmw.core.preparation_publication import PublicationError
     from .preparation import PreparationError, prepare
 
     try:
-        result = prepare(args.spec, output=args.output, scratch_root=args.scratch_root,
-                         record_directory=args.record_directory, scratch_mount=args.scratch_mount,
+        result = prepare(args.spec, output=args.output, scratch_root=_scratch_root(args),
+                         record_directory=args.record_directory, scratch_mount=_scratch_mount(args),
                          dry_run=args.dry_run)
     except (OSError, ValueError) as error:
         result = {"status": "error", "code": getattr(error, "code", "PREPARATION_REJECTED"), "message": str(error)}
@@ -218,8 +228,8 @@ def _finalize(args: argparse.Namespace) -> int:
 
     try:
         result = finalize_result(args.directory, policy_path=args.policy, spec_path=args.spec,
-                                 scratch_root=args.scratch_root, record_directory=args.record_directory,
-                                 scratch_mount=args.scratch_mount, segment=args.segment, stdout=args.stdout,
+                                 scratch_root=_scratch_root(args), record_directory=args.record_directory,
+                                 scratch_mount=_scratch_mount(args), segment=args.segment, stdout=args.stdout,
                                  dry_run=args.dry_run)
         if args.json:
             _json(result)
@@ -267,9 +277,9 @@ def _register_results(commands: argparse._SubParsersAction) -> None:
     finalizing.add_argument("directory", type=Path, help="existing run directory")
     finalizing.add_argument("--policy", type=Path, required=True, help="explicit JSON acceptance policy")
     finalizing.add_argument("--spec", type=Path, required=True, help="execution/input binding and artifact specification")
-    finalizing.add_argument("--scratch-root", type=Path, required=True, help="existing explicit Scratch root")
+    finalizing.add_argument("--scratch-root", type=Path, help="existing explicit Scratch root (or CMW_SCRATCH_ROOT)")
     finalizing.add_argument("--record-directory", type=Path, required=True, help="new record directory; relative to Scratch root")
-    finalizing.add_argument("--scratch-mount", type=Path, help="optional required mounted filesystem containing Scratch")
+    finalizing.add_argument("--scratch-mount", type=Path, help="optional required mounted filesystem containing Scratch (or CMW_SCRATCH_MOUNT)")
     finalizing.add_argument("--dry-run", action="store_true", help="validate and preview without writing")
     finalizing.set_defaults(handler=_finalize)
     for parser in (inspecting, finalizing):
@@ -302,9 +312,9 @@ def register(subcommands: argparse._SubParsersAction) -> None:
     preparing = commands.add_parser("prepare", help="prepare explicit static/fixed-cell inputs and a separate Scratch record")
     preparing.add_argument("--spec", type=Path, required=True, help="JSON preparation specification")
     preparing.add_argument("--output", type=Path, required=True, help="new calculation input directory (exactly four files)")
-    preparing.add_argument("--scratch-root", type=Path, required=True, help="existing explicit Scratch root")
+    preparing.add_argument("--scratch-root", type=Path, help="existing explicit Scratch root (or CMW_SCRATCH_ROOT)")
     preparing.add_argument("--record-directory", type=Path, required=True, help="new record directory; relative to Scratch root")
-    preparing.add_argument("--scratch-mount", type=Path, help="optional required mounted filesystem containing Scratch")
+    preparing.add_argument("--scratch-mount", type=Path, help="optional required mounted filesystem containing Scratch (or CMW_SCRATCH_MOUNT)")
     preparing.add_argument("--dry-run", action="store_true", help="resolve and validate without any writes")
     preparing.add_argument("--json", action="store_true")
     preparing.set_defaults(handler=_prepare)

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from cmw.doctor.nodes import inspect_connected, inspect_node
+from cmw.doctor.nodes import compose_report, inspect_connected, inspect_node
 from cmw.jobs.locations import _read_job
 from cmw.jobs.store import Store
 from cmw.nodes.backend import LocalBackend
@@ -193,6 +193,23 @@ class DoctorBackendTests(unittest.TestCase):
         self.assertEqual(report['observation']['status'], 'UNAVAILABLE')
         self.assertIn('schema', report['findings'][-1]['evidence']['error'].lower())
         self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_clock_skew_is_reported_as_information_from_the_send_time(self):
+        client = self.connected()
+        envelope = client.call('doctor.inspect')
+        observed = envelope['observed_at']
+        def skew(report):
+            return [(x['severity'], x['evidence']) for x in report['findings'] if x['code'] == 'CLOCK_SKEW_OBSERVED']
+        report = compose_report(client, envelope, sent_at=observed - 12.0, received_at=observed - 10.0)
+        [(severity, evidence)] = skew(report)
+        self.assertEqual((severity, evidence['level']), ('INFO', 'AMBER'))
+        self.assertAlmostEqual(evidence['skew_seconds'], 11.0, places=5)
+        self.assertAlmostEqual(evidence['uncertainty_seconds'], 1.0, places=5)
+        self.assertEqual(skew(compose_report(client, envelope, received_at=observed)), [])
+        self.assertEqual(skew(compose_report(client, envelope, sent_at=observed, received_at=observed - 1)), [])
+        live = skew(inspect_connected(client))
+        self.assertEqual(len(live), 1)
+        self.assertIn(live[0][1]['level'], {'NONE', 'AMBER', 'RED'})
 
     def test_cached_endpoint_provenance_is_never_reported_as_fresh(self):
         client = self.connected()

@@ -348,74 +348,74 @@ def partition_records() -> dict[str, str]:
 
 EXPECTED: dict[str, str] = {
     'status/excited_states/orca_6_1_1_tda_mixed.out':
-        'e9d0a99229498ed0c418ff9904db4526ea3d5fcd62eb858544e0fed6330ffcb1',
+        '7f1fd467780dcc994d999c19712c6be04bfd376255febc1db7069a131acf4dc0',
     'properties/excited_states/orca_6_1_1_tda_mixed.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/excited_states/orca_6_1_1_tda_singlets.out':
-        'fab715517360537fa4fb9897d9bd7f9785a0b93411a03b72d58e8196e0a5e6b1',
+        'cee936154b7bf8c7a7c7f0c522db14aa6812d51e6f8c6fa589cace7a300acf6e',
     'properties/excited_states/orca_6_1_1_tda_singlets.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
-    'status/fatal.out': '572cea783e09d792eeb2fca54420aee5d233043761a40d08c8636401ea891187',
+    'status/fatal.out': '971ee8c741d586e739ad755b34b7215e698a7e01e977c40258471c5d3ca85263',
     'properties/fatal.out': 'ValueError: ORCA ground-state properties require normal termination',
     'status/frequency_with_small_imaginary.out':
-        '03d59b079bc0dab37784acf83d369ff69bfedf8b4a92bedc501767f19c612ca8',
+        'f430d7c388b10387303c7c86b94575e9408316495eaf600af15892f900b8c7a9',
     'properties/frequency_with_small_imaginary.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
     'status/hfld/water_dimer_6_1_1_excerpt.out':
-        'a8ca3ca9f04165043a3ceef98d5efa291878c6343af29c8057251da887cdb1fa',
+        '6a6d4113f286716b21a75b814f9f9f3511df09e45f7bc801018eadf1226d83e2',
     'properties/hfld/water_dimer_6_1_1_excerpt.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/led/h4tabapy_dimer.out':
-        '84b624de6b9aac9f526e45924e96444f0c3a38b5b911781e6d5bf0c1b49c7e28',
+        '618e9816a3468785b4867ac19f6f7207107252f086d8d8744c381745e440847a',
     'properties/led/h4tabapy_dimer.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/led/h4tabapy_fragment_a.out':
-        'b32b82bdfcd733d6673f2561ab0aab5702d6f5c3f9b60d6bf48b7071409b53ad',
+        'eca123ad5be270f99fff7847afaaa63e532a09bbc1e443faee191a5531ff06c1',
     'properties/led/h4tabapy_fragment_a.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/led/h4tabapy_fragment_b.out':
-        'd8d35fdad64f6ce7afc3d505e9fb681dd1637f61135775054465bf2166518c09',
+        'b04a0e0ec2deb87424a1ee52e754893a20b85c84e6837e1467d29da2aff353a0',
     'properties/led/h4tabapy_fragment_b.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/led/h4tbapy_dimer.out':
-        'c797dcac77397c1237ade848dcb0469b6a2f333366ad34183d7fe31877632e27',
+        'bcdf3c9fc1980a52e440d6c6d14bf8841b6bf17d2cd37d549af8cd1cca29decb',
     'properties/led/h4tbapy_dimer.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/led/h4tbapy_fragment_a.out':
-        'c517cb16bc6a2c93f501b14bb50f4ece94c643934f47833dc626d2ff164c85e1',
+        'b1affb03efe0f43e680fe3c1aeb284f2645a25348e8146eb92b4c7941c6c5ee7',
     'properties/led/h4tbapy_fragment_a.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/led/h4tbapy_fragment_b.out':
-        '7f2c0fd82812100c1728991c578bfe74b2b2458a40a28bdc8bdf769f1cb33cb1',
+        'ee8556c0f0f373ae9493a0114902a7bb430defbbc31304549d8c6396a3084e21',
     'properties/led/h4tbapy_fragment_b.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/normal_but_invalid_freq.out':
-        'ac58b02484be5056cdab3ccf57a78b9d343075a43f1aa123be8d231c37ee7c30',
+        'c727ad9bdf14c62b353474d687bd03f18bbeee4aa3b8ab6de275141ceac108ff',
     'properties/normal_but_invalid_freq.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
     'status/normal_but_invalid_opt.out':
-        'ac58b02484be5056cdab3ccf57a78b9d343075a43f1aa123be8d231c37ee7c30',
+        'c727ad9bdf14c62b353474d687bd03f18bbeee4aa3b8ab6de275141ceac108ff',
     'properties/normal_but_invalid_opt.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
     'status/normal_but_invalid_scf.out':
-        'f6985cb0db75e8a22ee9ad3b845fef4929f78bf9d458a7db4d1c81a566e99b2f',
+        'ac20e6abc1d545627160e9e6c1c7b574dd697b02cbac0fc149f70f1ae8448896',
     'properties/normal_but_invalid_scf.out':
         'ValueError: ORCA ground-state properties require unambiguous SCF convergence',
     'status/protocol_dlpno_led.out':
-        '4bff04065917749ab454b9e6f1f12024c0d00b69355eaa3ccd118f3c0e1e1e05',
+        '95b29e4adbf7bea33d63faab592ceff4269f146b8718459089ab23793f50ea8e',
     'properties/protocol_dlpno_led.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
     'status/protocol_wrong_method.out':
-        '2b56a117f960277180b6b7e472d85ed3031c7f790c2dff577f4534963bbeef57',
+        '810db829dc5472b4668a78fc84e71672757c3b6facc806afab00582db69f7629',
     'properties/protocol_wrong_method.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
-    'status/truncated.out': 'db3f40d2c97189b13594d13397e7b6b2f6bc981de28ea70c5c6133940c9b677d',
+    'status/truncated.out': '13e06b49689762d58e7f6bd671f53e526404b45b9d4f721f51384ade1a179f0c',
     'properties/truncated.out':
         'ValueError: ORCA ground-state properties require normal termination',
-    'status/valid_opt.out': 'e83750d4f9c14f4db9111445553987f98813a7bc66f339643ed1c83d90308821',
+    'status/valid_opt.out': '7e3318de036cddbec4551d7afc4d61c17172965bd386b91d849bf3c15b943e46',
     'properties/valid_opt.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
-    'status/valid_sp.out': '550729ed429b6285eb4a55ad2948a31abf1aab09367eda0fec3b4f565b37966a',
+    'status/valid_sp.out': 'e4e4bb00fc1c761f5c20a3396e2359b46dedf622fdfa82717417dbc35ebdcc93',
     'properties/valid_sp.out':
         'ValueError: ORCA output lacks one unambiguous orbital-energy table',
     'excited_states/orca_6_1_1_tda_mixed.out':
@@ -572,6 +572,10 @@ EXPECTED: dict[str, str] = {
         'FragmentContractError: fragment definitions require unique zero-based atom indices',
     'fragment_definition/empty':
         'FragmentContractError: fragment definitions require unique zero-based atom indices',
+    'status/solvation/orca_6_1_1_smd_water.out':
+        'fe4c634858f76d6ecb8aa6f7b4a15abec28f5a7d4c6c08f28568387da1d927db',
+    'properties/solvation/orca_6_1_1_smd_water.out':
+        'ValueError: ORCA ground-state properties require normal termination',
 }
 
 

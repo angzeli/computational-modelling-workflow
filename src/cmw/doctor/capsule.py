@@ -115,7 +115,9 @@ _EVIDENCE = {**_TARGET, **_SOURCE, 'expected': 'identity', 'actual': 'identity',
     'name': _DEPENDENCIES | _ASSETS, 'required_for': _CAPABILITIES, 'error_type': 'context',
     'binding_id': 'identity', 'generation': 'number', 'source_count': 'number', 'declared_count': 'number',
     'adapter': 'context', 'metric_count': 'number', 'group_count': 'number',
-    'error': 'context', 'detail': 'context', 'qualification': 'context', 'coverage': _COVERAGE}
+    'error': 'context', 'detail': 'context', 'qualification': 'context', 'coverage': _COVERAGE,
+    'free_bytes': 'number', 'total_bytes': 'number', 'skew_seconds': 'number',
+    'uncertainty_seconds': 'number', 'level': ('NONE', 'AMBER', 'RED')}
 _ENVELOPE = {'node_id': 'identity', 'queue_id': 'identity', 'session_id': 'identity',
     'sequence': 'number', 'observed_at': 'number', 'clock_id': 'identity'}
 _SCOPES = ('local', 'node', 'job', 'capability', 'caller', 'endpoint')

@@ -35,6 +35,7 @@ class AnalysisContext:
     xml: str | Path | None = None
     eigenval: str | Path | None = None
     locpot: str | Path | None = None
+    kpoints: str | Path | None = None
     eigenvalue_source: str = "auto"
     fermi_source: str = "outcar"
     diagnostic: bool = False
@@ -55,7 +56,7 @@ class AnalysisContext:
 
     def path(self, role: str) -> Path:
         names = {"OUTCAR": "outcar", "OSZICAR": "oszicar", "stdout": "stdout",
-                 "vasprun.xml": "xml", "EIGENVAL": "eigenval", "LOCPOT": "locpot"}
+                 "vasprun.xml": "xml", "EIGENVAL": "eigenval", "LOCPOT": "locpot", "KPOINTS": "kpoints"}
         override = getattr(self, names[role])
         return Path(override) if override is not None else Path(self.directory) / role
 

@@ -28,6 +28,7 @@ NODE_FINDING_GUIDANCE = {
     'QUEUE_SCHEMA_UNSUPPORTED': 'Inspect the queue using its recorded compatible runtime; do not migrate or point older workers at it.',
     'NODE_REFUSED': 'Read the selected endpoint diagnostic and queue schema without changing configuration or state.',
     'REMOTE_OBSERVATION_CACHED': 'Retry this explicit selected-node doctor to obtain fresh owning-node evidence.',
+    'CLOCK_SKEW_OBSERVED': 'Compare node and frontend clock synchronisation; the estimate is display-only and never changes freshness.',
     'FRONTEND_ENDPOINT_RUNTIME_DIFFER': 'Compare supported capabilities on each runtime; a difference alone does not establish worker incompatibility.',
     'UNREACHABLE': 'Check connectivity to the explicitly enrolled endpoint with the fixed read-only doctor route.',
     'DISCONNECTED': 'Retry the selected read-only endpoint observation; retain last-reported timestamp qualifications.',
@@ -121,11 +122,11 @@ def inspect_connected(backend, *, target=None, job_id=None, capability=None):
         params['job_id'] = job_id
     if capability is not None:
         params['capability'] = capability
-    started = time.monotonic()
+    started, sent_at = time.monotonic(), time.time()
     try:
         envelope = backend.call('doctor.inspect', params, target=target)
         return compose_report(backend, envelope, target=target,
-            request_seconds=max(0., time.monotonic() - started), caller_report=report)
+            request_seconds=max(0., time.monotonic() - started), caller_report=report, sent_at=sent_at)
     except (NodeError, OSError, ValueError, RuntimeError) as exc:
         return _refusal(report, exc, cached)
 
@@ -143,8 +144,13 @@ def compose_refusal(backend, error, *, target=None, cached=None, capability=None
     return _refusal(report, error, deepcopy(cached))
 
 
-def compose_report(backend, envelope, *, target=None, request_seconds=0., received_at=None, caller_report=None):
-    """Compose a captured verified reply without opening or calling a connection."""
+def compose_report(backend, envelope, *, target=None, request_seconds=0., received_at=None, caller_report=None,
+                   sent_at=None):
+    """Compose a captured verified reply without opening or calling a connection.
+
+    With the frontend's wall-clock ``sent_at``, a display-only clock-skew
+    estimate is added as an INFO finding; it never changes freshness or exit.
+    """
     from cmw.nodes.protocol import validate_envelope
     validate_envelope(envelope, 'doctor.inspect')
     if envelope['node_id'] != backend.node_id or envelope['queue_id'] != backend.queue_id:
@@ -168,14 +174,27 @@ def compose_report(backend, envelope, *, target=None, request_seconds=0., receiv
     endpoint['caller_capabilities'] = report['caller_capabilities']
     endpoint['scope'] = 'node'
     endpoint['target'].update(node_alias=backend.alias, queue_alias=backend.queue)
+    received = time.time() if received_at is None else received_at
     endpoint['observation']['transport'] = {
         'status': 'fresh', 'cached': False, 'request_seconds': max(0., request_seconds),
-        'received_at': time.time() if received_at is None else received_at,
+        'received_at': received,
         **{key: envelope[key] for key in ('node_id', 'queue_id', 'session_id', 'sequence', 'observed_at', 'clock_id')},
         'qualification': 'Observation timestamps belong to the endpoint clock; receipt does not refresh source evidence.'}
     for finding in endpoint['findings']:
         finding['scope'] = 'endpoint'
     endpoint['findings'] = report['findings'] + endpoint['findings']
+    if sent_at is not None:
+        from cmw.nodes.contracts import estimate_clock_skew
+        try:
+            skew = estimate_clock_skew(sent_at, received, envelope['observed_at'])
+        except NodeError:  # A wall clock stepped backwards during the request.
+            skew = None
+        if skew is not None:
+            endpoint['findings'].append(_finding('CLOCK_SKEW_OBSERVED', 'transport',
+                f'Node clock differs from this frontend by about {skew.seconds:+.1f} s '
+                f'(\u00b1{skew.uncertainty_seconds:.1f} s).',
+                {'skew_seconds': skew.seconds, 'uncertainty_seconds': skew.uncertainty_seconds,
+                 'level': skew.level.value}, severity='INFO'))
     caller_id = (report['runtime'].get('identity') or {}).get('fingerprint')
     endpoint_id = (endpoint['endpoint_runtime'].get('identity') or {}).get('fingerprint')
     if caller_id and endpoint_id and caller_id != endpoint_id:

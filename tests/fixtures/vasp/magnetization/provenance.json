@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "statement": "Scientific text was copied verbatim from the listed VASP output without numerical editing.",
+  "fixtures": [
+    {
+      "reduced_fixture": "vasp_6_6_1_ispin2_site_magnetization.txt",
+      "reduced_fixture_sha256": "b196a60c5183407b7902494dda348ddf78fffbbcd49ca482926137fd84dc9445",
+      "reduced_fixture_size_bytes": 802,
+      "source_description": "VASP 6.6.1 spin-polarised (ISPIN = 2, LORBIT = 11) r2SCAN single point of a 14-ion cell from the repository owner's published calculation records; the OUTCAR prints this table twice, identically.",
+      "source_sha256": "aebe9c9ed82632b60252c89abd98269e8b5f423144dbb500db1d7408ecec296f",
+      "source_size_bytes": 134963,
+      "retained_section_headings": ["magnetization (x)"],
+      "extraction_method": "sed selection of the contiguous source lines 3065-3084, from the magnetization (x) header through the tot row. No POTCAR or other licensed content is included."
+    }
+  ]
+}

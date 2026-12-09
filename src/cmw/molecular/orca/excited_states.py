@@ -16,7 +16,7 @@ from cmw.molecular.excited_states import (
 )
 from cmw.molecular.parsing import NUMBER, parse_number
 
-from .status import parse_orca_input_echo, parse_orca_output
+from .status import SMD_MODEL_RE, parse_orca_input_echo, parse_orca_output
 
 
 ORCA_EXCITED_STATE_PARSER_VERSION = "1.0.1"
@@ -350,7 +350,10 @@ def _parse_protocol(text: str, version: str) -> OrcaTDAProtocolMetadata:
     tprint_values = tuple(_number(value) for value in INPUT_TPRINT_RE.findall(text))
     if len(tprint_values) > 1:
         raise ExcitedStateParseError("TPrint threshold is ambiguous")
-    solvent = re.search(r"\b(SMD)\(([^)]+)\)", keyword_line, re.I)
+    solvent = re.search(r"\b(SMD|CPCM)\(([^)]+)\)", keyword_line, re.I)
+    solvent_model = solvent.group(1).upper() if solvent else None
+    if solvent_model == "CPCM" and SMD_MODEL_RE.search(text):
+        solvent_model = "SMD"  # CPCM(solvent) with SMD enabled by a %cpcm block, as ORCA reports.
     return OrcaTDAProtocolMetadata(
         orca_version=version,
         theory="TDA",
@@ -360,7 +363,7 @@ def _parse_protocol(text: str, version: str) -> OrcaTDAProtocolMetadata:
         requested_singlet_roots=roots[0],
         requested_triplet_roots=roots[1] if triplets_enabled else 0,
         triplets_enabled=triplets_enabled,
-        solvent_model=solvent.group(1).upper() if solvent else None,
+        solvent_model=solvent_model,
         solvent_name=solvent.group(2) if solvent else None,
         tprint_threshold=tprint_values[0] if tprint_values else None,
         input_keyword_line=keyword_line,

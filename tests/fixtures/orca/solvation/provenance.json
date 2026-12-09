@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "statement": "Scientific text was copied verbatim from the listed ORCA output without numerical editing.",
+  "fixtures": [
+    {
+      "reduced_fixture": "orca_6_1_1_smd_water.out",
+      "reduced_fixture_sha256": "808e9ccfcbf843121f2130732f13eef2167ad6a3a11536b27428a97ed2b99cf1",
+      "reduced_fixture_size_bytes": 1648,
+      "source_description": "ORCA 6.1.1 r2SCAN-3c optimisation plus frequency calculation of neutral phenol with SMD water solvation (CPCM(water) keyword with a %cpcm block enabling SMD), run by the repository owner.",
+      "source_sha256": "01013a4bcd647b4f6dcab8250e1b13a26825cf9755eef641489a675566a531a2",
+      "source_size_bytes": 341943,
+      "retained_section_headings": ["INPUT FILE", "CPCM SOLVATION MODEL"],
+      "extraction_method": "sed selection from the immutable source, in original order: line 54 (program version banner), line 188 (SMD module banner), lines 220-222 (input file header), lines 225-229 (keyword line and %cpcm block of the input echo; the comment line 224 and geometry lines are omitted), line 250 (end of input marker) and lines 722-742 (CPCM solvation model block through the first SMD-CDS descriptors)."
+    }
+  ]
+}
