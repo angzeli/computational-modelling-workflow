@@ -119,7 +119,8 @@ class AnalysisContext:
         return self._cache[key]
 
     def native(self) -> dict:
-        segments, _ = self.read("native", "OUTCAR", lambda p: parse_outcar(p, analysis=True))
+        segments, _ = self.read("native", "OUTCAR", lambda p: parse_outcar(
+            p, analysis=True, band_evaluation=self.evaluation if type(self.evaluation) is int else None))
         if not segments:
             raise AnalysisError("no_segment", "OUTCAR has no execution segment")
         if self.segment is None and len(segments) != 1:

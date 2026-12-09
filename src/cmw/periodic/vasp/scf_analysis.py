@@ -9,10 +9,15 @@ from .analysis_context import AnalysisContext, metric_call
 __all__ = ["AnalysisContext", "get_scf_history", "get_scf_convergence", "get_scf_timing", "get_scf_summary"]
 
 
+# Band tables belong to the electronic-level metrics; the rest are parser state.
+_NOT_HISTORY = frozenset({"band_points", "band_table_open", "band_spin", "_vacuum_warning_block"})
+
+
 def _history(ctx: AnalysisContext) -> dict:
     native, tables = ctx.native(), ctx.tables()
     evaluations = native["evaluations"] if ctx.evaluation is None else [ctx.selected()]
-    value = [{**e, "electronic_table": tables[e["index"]]} for e in evaluations]
+    value = [{**{k: v for k, v in e.items() if k not in _NOT_HISTORY}, "electronic_table": tables[e["index"]]}
+             for e in evaluations]
     conflict = any(t["correspondence"] == "conflict" for t in tables)
     scope = ctx.scope()
     return ctx.result("scf_history", value, status="FAIL" if conflict or native["conflicts"] else "PASS" if scope["supported"] else "UNSUPPORTED",

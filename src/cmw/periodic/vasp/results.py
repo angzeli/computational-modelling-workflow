@@ -155,8 +155,11 @@ def _force_summary(vectors, flags=None):
             "partial": [i for i, f in enumerate(flags) if any(f) and not all(f)]}
 
 
-def parse_outcar(path, *, max_bytes=None, analysis=False):
+def parse_outcar(path, *, max_bytes=None, analysis=False, band_evaluation=None):
     # Optional observations do not alter the established acceptance dialect.
+    # Analysis reads band tables only for the selected evaluation: the explicit
+    # zero-based `band_evaluation`, else the latest one of a segment. Earlier
+    # evaluations' tables are dropped as parsing moves on, bounding memory.
     if analysis:
         from .analysis_outcar import collect_analysis_line
     segments, current, evaluation = [], None, None
@@ -223,6 +226,8 @@ def parse_outcar(path, *, max_bytes=None, analysis=False):
                 if evaluation is None or electronic == 1 or ionic != evaluation["native_ionic_label"]:
                     if evaluation is not None and not evaluation["complete"]:
                         current["trailing_incomplete"] = True
+                    if analysis and current["evaluations"] and current["evaluations"][-1]["index"] != band_evaluation:
+                        current["evaluations"][-1].pop("band_points", None)
                     evaluation = _evaluation(len(current["evaluations"]), ionic, line)
                     if electronic != 1:
                         current["conflicts"].append({"code": "missing_electronic_prefix", "reference": reference(line)})
