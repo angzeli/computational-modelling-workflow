@@ -96,7 +96,7 @@ def handle(args):
             return federation(args)
         if args.jobs_operation == 'watch':
             return watch(args)
-        if args.jobs_operation == 'status' and args.all_nodes:
+        if args.jobs_operation == 'status' and getattr(args, 'all_nodes', False):
             return status_all(args)
         if not args.node:
             raise NodeError('INVALID_SELECTION', '--queue and --all-nodes require explicit node selection')
