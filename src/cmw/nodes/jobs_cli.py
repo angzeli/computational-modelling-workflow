@@ -58,6 +58,9 @@ def handle(args):
         if operation in {'plan-next', 'materialize-next', 'register-next'}:
             from cmw.jobs.successor_cli import remote
             return remote(backend, args)
+        if operation == 'wait':
+            from cmw.jobs.wait import remote
+            return remote(backend, args)
         if operation == 'study':
             from cmw.jobs.study_cli import remote
             return remote(backend, args)
