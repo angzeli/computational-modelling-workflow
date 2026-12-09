@@ -765,7 +765,11 @@ lane shows the command that opens the session.
 An unreachable/changed address is a transport failure; a presented key differing
 from the pinned key is a security refusal, never an automatic pin update.
 
-Recovery uses a new compatible capabilities handshake and fresh status. A reply
+Recovery uses a new compatible capabilities handshake and fresh status. Within
+one endpoint session, read-only study, successor, catalogue and review calls check
+their contract against that session's last verified handshake. Every mutation
+fetches capabilities first, and every reply is still checked against the pinned
+host and runtime. Closing or reconnecting drops the reused handshake. A reply
 from before a newer refusal cannot restore controls. Unsent requests are abandoned;
 mutations never replay. Unknown mutation outcomes are queried by their original
 request ID on a separate verified connection. Transport failures retry after 5 s;

@@ -208,11 +208,27 @@ class ConnectedBackend:
         else:
             self.backend, self.transport = None, SSHTransport({**entry, 'queue': self.queue})
         self.last_envelope = None
+        self._capabilities = None  # This endpoint session's last verified handshake.
 
     @property
     def poll_interval(self):
         """The lane's status cadence: D11's 5 s, or the pinned scheduler interval (S05)."""
         return self.connection.get('poll_interval_seconds', POLL_INTERVAL_SECONDS)
+
+    def _read_capabilities(self):
+        """The handshake a read-only call checks its contract against.
+
+        Reads reuse this endpoint session's last verified ``capabilities`` reply;
+        mutations and explicit ``capabilities`` calls always fetch a fresh one.
+        Every reply is still checked against the pinned host and runtime, and
+        the node verifies its runtime on every request, so the reuse grants no
+        trust across sessions: close() and reconnect() drop it.
+        """
+        cached = self._capabilities
+        if (cached is not None and self.last_envelope is not None
+                and cached['session_id'] == self.last_envelope['session_id']):
+            return cached
+        return self.call('capabilities')
 
     def call(self, operation, params=None, target=None, *, request_id=None):
         from .protocol import is_mutation
@@ -234,23 +250,23 @@ class ConnectedBackend:
                 'clock_id': verified['clock_id']}}
         if operation.startswith('study.'):
             from .study import CAPABILITY
-            capability = (verified if mutation else self.call('capabilities'))['result'].get('convergence_study')
+            capability = (verified if mutation else self._read_capabilities())['result'].get('convergence_study')
             if (type(capability) is not dict or capability != CAPABILITY or
                     type(capability.get('schema')) is not int or type(capability.get('max_cases')) is not int):
                 raise NodeError('UNSUPPORTED_STUDY', 'Endpoint does not advertise the supported convergence-study contract')
         if operation.startswith('successor.'):
             from .successor import CAPABILITY
-            capability = (verified if mutation else self.call('capabilities'))['result'].get('successor_planner')
+            capability = (verified if mutation else self._read_capabilities())['result'].get('successor_planner')
             if (type(capability) is not dict or capability != CAPABILITY or
                     type(capability.get('schema')) is not int or type(capability.get('geometry_only')) is not bool):
                 raise NodeError('UNSUPPORTED_SUCCESSOR', 'Endpoint does not advertise the supported successor planning contract')
         if operation.startswith('catalogue.'):
             from .catalogue import CAPABILITY
-            capability = (verified if mutation else self.call('capabilities'))['result'].get('research_catalogue')
+            capability = (verified if mutation else self._read_capabilities())['result'].get('research_catalogue')
             if type(capability) is not dict or capability != CAPABILITY or type(capability.get('schema')) is not int:
                 raise NodeError('UNSUPPORTED_CATALOGUE', 'Endpoint does not advertise the supported research catalogue contract')
         if operation in {'review.preview', 'review.start', 'review.poll', 'review.cancel'}:
-            capability = (verified if mutation else self.call('capabilities'))['result'].get('result_review')
+            capability = (verified if mutation else self._read_capabilities())['result'].get('result_review')
             expected = {'schema': 1, 'async': True, 'model': 'ReviewRecord'}
             if (type(capability) is not dict or capability != expected or
                     type(capability.get('schema')) is not int or type(capability.get('async')) is not bool):
@@ -301,6 +317,8 @@ class ConnectedBackend:
             self.close()
             raise NodeError('RUNTIME_MISMATCH', 'Pinned endpoint runtime differs; inspect compatibility before any runtime switch')
         self.last_envelope = value
+        if operation == 'capabilities':
+            self._capabilities = value
         return value
 
     def reconnect(self):
@@ -312,6 +330,7 @@ class ConnectedBackend:
             self.backend = LocalBackend(self.connection['config_root'], self.queue, defer_check=True)
 
     def close(self):
+        self._capabilities = None
         if self.transport:
             self.transport.close()
         elif self.backend:
