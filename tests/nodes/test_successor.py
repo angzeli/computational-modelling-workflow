@@ -39,6 +39,27 @@ class SuccessorNodeTests(OwnerNodeTestCase):
         self.assertFalse(is_mutation('successor.plan'))
         self.assertEqual(client.transport.calls, ['capabilities', 'successor.plan'])
 
+    def test_reads_reuse_the_session_handshake_until_the_session_changes(self):
+        later = uuid4().hex
+        def transform(operation, value):
+            if transform.moved:
+                value['session_id'] = later
+            return value
+        transform.moved = False
+        client = self.client(transform=transform)
+        plan = lambda: client.call('successor.plan', {'spec_path': '/owner/spec.json'}, self.target)
+        for _ in range(3):
+            plan()
+        self.assertEqual(client.transport.calls, ['capabilities'] + ['successor.plan'] * 3)
+        client.call('capabilities')  # Explicit handshakes always reach the endpoint.
+        self.assertEqual(client.transport.calls[-1], 'capabilities')
+        transform.moved = True  # A reply from another endpoint session invalidates the reuse.
+        plan()
+        plan()
+        self.assertEqual(client.transport.calls[-3:], ['successor.plan', 'capabilities', 'successor.plan'])
+        client.close()
+        self.assertIsNone(client._capabilities)
+
     def test_publication_and_registration_require_verified_write_endpoint(self):
         for action, params in (
             ('materialize', {'spec_path': '/owner/spec.json', 'approved_digest': self.digest}),
