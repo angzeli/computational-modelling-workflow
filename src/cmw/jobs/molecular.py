@@ -213,7 +213,9 @@ def lookup_request(store, request_id):
     return None
 
 
-def submit(store, spec, *, preview=False):
+def submit(store, spec, *, preview=False, checked=None):
+    """Register on Hold. ``checked`` is an already approved READY check (batch registration):
+    it is used instead of a new check, and preparation must keep its exact dependency identities."""
     spec = normalize(spec)
     if not preview:
         previous = lookup_request(store, spec['request_id'])
@@ -221,10 +223,15 @@ def submit(store, spec, *, preview=False):
             if previous['molecular_submission']['digest'] != digest(spec):
                 raise JobsError('Request ID already belongs to a different molecular submission')
             return {'status': 'REGISTERED', 'replayed': True, 'job': previous}
-    checked = check(spec)
+    approved = checked
+    checked = check(spec) if approved is None else approved
     if preview or checked['status'] != 'READY':
         return checked
     plan = prepare(spec, checked)
+    if approved is not None:
+        prepared = {item['path']: item['sha256'] for item in plan['dependencies']}
+        if any(prepared.get(item['path']) != item['sha256'] for item in approved['plan']['dependencies']):
+            raise JobsError('Prepared dependencies differ from the approved review')
     value = binding(spec, plan)
     # Retain the exact review if queue registration fails after preparation.
     evidence = Path(spec['workdir']) / 'cmw-submission.json'

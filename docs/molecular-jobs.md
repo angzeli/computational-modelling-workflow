@@ -54,6 +54,53 @@ Only READY can prepare/register. Missing evidence is not a guessed scientific
 failure. A synthetic qualification labels test substitutes; it does not relax
 source, resource, byte identity, menu or validation checks.
 
+## Batches of ORCA workflow jobs
+
+`cmw jobs batch plan --spec BATCH.json [--json]` and
+`cmw jobs batch register --spec BATCH.json --approve-digest DIGEST [--json]`
+register one ORCA workflow profile for up to 64 structures on the local queue:
+
+```json
+{
+  "schema": 1,
+  "batch_id": "5d2f0c8e-7a51-4c55-9a61-0f4d7c1f3b2a",
+  "engine": "ORCA",
+  "name": "aromatics",
+  "intent": "held",
+  "resources": {"cpus": 8, "memory_gib": 20, "mpi_ranks": 8, "threads_per_rank": 1},
+  "runtime": {},
+  "batch_root": "/absolute/existing/batch-directory",
+  "scientific": {"workflow": true, "profile": "opt+freq", "config": "/absolute/workflow-config.json"},
+  "structures": [{"name": "phenol", "path": "/absolute/phenol.xyz", "sha256": "…"}]
+}
+```
+
+Each structure becomes one ordinary submission as above, with `scientific.structure`
+set to its path and three derivations: request ID `uuid5(batch_id, name)`, working
+directory `batch_root/name`, and job name `<batch name>/<name>`. Names are 1–64 of
+`A–Z a–z 0–9 . _ -`, starting alphanumeric, and unique. Profiles are `opt`, `opt+sp`,
+`opt+freq` and `opt+freq+sp`.
+
+- `plan` checks every structure's SHA-256 and runs the ordinary read-only check on
+  each derived submission. It prints one row per structure and a digest, and writes
+  nothing. The digest covers the batch, every derived submission and each job's
+  dependency identities as the check reports them (structure, workflow configuration
+  and runtime files), so editing any of them after review invalidates the approval.
+- `register` recomputes the plan. It refuses unless the digest is the approved one and
+  every row is `READY` (or already registered). Each job is then registered on Hold
+  with the existing `submit` path, from exactly the approved check: if preparation
+  yields any different dependency identity, that job is not registered. Nothing is
+  released or started.
+- A row already registered is `REGISTERED` only while its job recorded the structure
+  SHA-256 the batch declares and the current configuration; otherwise it is
+  `CONFLICT`, and a changed structure or configuration needs a new batch.
+- Rows end as `REGISTERED`, `REPLAYED` or `FAILED`. A partial batch exits 2; fixing
+  the cause and rerunning the same `register` command resumes it, replaying the jobs
+  already registered. A working directory that a failed preparation left empty is
+  reused; one with files in it blocks its row (`EXISTS`) and is never overwritten.
+- Exit 0 for `READY` (plan) or `REGISTERED` (register), 2 otherwise. Remote nodes are
+  not supported: `--node`/`--queue` are refused.
+
 ## Execution and observation
 
 The immutable Jobs record binds resources, argv, environment, working directory,

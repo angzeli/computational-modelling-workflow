@@ -713,6 +713,21 @@ def register(subcommands):
     register_catalogue(operations, handle)
     from .study_cli import register as register_study
     register_study(operations, handle)
+    batch = operations.add_parser("batch", help="reviewed ORCA workflow batches: plan with a digest, then register on Hold",
+        description="A batch file names one ORCA workflow profile and config for up to 64 structures, each with "
+                    "its SHA-256. `plan` derives and checks one reviewed submission per structure and prints a "
+                    "digest; it writes nothing. `register` recomputes the plan and, only for that exact digest and "
+                    "a fully ready plan, registers every job on Hold on the local queue. Rerunning register "
+                    "resumes a partial batch. Exit 0 when READY or REGISTERED, 2 otherwise.")
+    batch_operations = batch.add_subparsers(dest="batch_operation", required=True)
+    for action, text in (("plan", "check every derived submission and print the digest; writes nothing"),
+                         ("register", "register the approved batch on Hold; never releases or starts")):
+        command = batch_operations.add_parser(action, help=text)
+        command.add_argument("--spec", type=Path, required=True, help="the reviewed batch JSON file")
+        if action == "register":
+            command.add_argument("--approve-digest", required=True, help="the digest printed by batch plan")
+        command.add_argument("--json", action="store_true", help="machine-readable output")
+        command.set_defaults(handler=handle)
     from .successor_cli import register as register_successor
     register_successor(operations, handle)
 
@@ -979,6 +994,9 @@ def handle(args):
     if args.jobs_operation == "retire" and (getattr(args, "node", None) or getattr(args, "queue", None)):
         print("retire is local only; select the existing queue with --state. No endpoint operation is sent.")
         return 2
+    if args.jobs_operation == "batch" and (getattr(args, "node", None) or getattr(args, "queue", None)):
+        print("Batches register on the local queue only; select it with --state. No endpoint operation is sent.")
+        return 2
     if args.jobs_operation in {"request", "fetch"} and not getattr(args, "node", None):
         print("request/fetch require an explicitly enrolled --node; no local fallback")
         return 2
@@ -1101,6 +1119,9 @@ def handle(args):
         if operation in {"plan-next", "materialize-next", "register-next"}:
             from .successor_cli import local
             return local(store, args)
+        if operation == "batch":
+            from .batch import cli as batch_cli
+            return batch_cli(store, args)
         if operation == "study":
             from .study_cli import local
             return local(store, args)
