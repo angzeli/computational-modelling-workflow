@@ -72,8 +72,11 @@ IDs above are illustrative; use IDs returned by `add`. Options for `add` precede
 `--`; the remainder is an explicit argv array, not a shell command string.
 Relative or empty `PATH` entries are evaluated from the job working directory;
 internal receipt/ownership helpers do not depend on the payload search path.
-`--state DIRECTORY` goes immediately after `jobs`, before the operation. The
-`CMW_JOBS_STATE` environment variable applies the same isolation to all clients.
+`--state DIRECTORY`, `--node`, `--queue` and `--nodes-config` may go either right
+after `jobs` or after the operation (`cmw jobs status --state DIR`); when both are
+given, the later one wins. `manifest bind-queue` keeps its own `--node`/`--queue`
+tokens. The `CMW_JOBS_STATE` environment variable applies the same isolation to
+all clients.
 
 `add` only enqueues. `status`, `show`, `logs` and `watch` never start or resume
 execution. `start` explicitly starts a detached controller and enables dispatch
