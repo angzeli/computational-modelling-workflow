@@ -148,8 +148,10 @@ class LegacyQueueTests(ManifestCase):
                     self.assertEqual(str(outcome), str(exc))
                 else:
                     self.assertEqual(outcome, single)
-        self.assertEqual(manifest_legacy.resolve_many(self.project, references[:2], volume_uuid_of=volume),
-                         dict(zip(references[:2], batch[:2])))
+        def comparable(outcomes):  # Exceptions compare by identity; compare their messages.
+            return {key: str(value) if isinstance(value, ManifestError) else value for key, value in outcomes.items()}
+        self.assertEqual(comparable(manifest_legacy.resolve_many(self.project, references[:2], volume_uuid_of=volume)),
+                         comparable(dict(zip(references[:2], batch[:2]))))
         flips = iter([VOLUME, VOLUME.replace('1', '9')])
         changed = manifest_legacy.resolve_many(self.project, ['node-a/research:J1.1', 'node-a/research:J2.1'],
                                                volume_uuid_of=lambda path: next(flips))
