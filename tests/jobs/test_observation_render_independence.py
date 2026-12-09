@@ -108,11 +108,12 @@ class ObservationRenderIndependenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_collection_and_catchup_continue_without_base_render_widgets(self):
         context = object()
-        snapshot = SimpleNamespace(completeness='CATCHING_UP', sources=())
+        snapshot = SimpleNamespace(completeness='CATCHING_UP', sources=(), read_health='OK')
         service = Mock()
         service.poll.return_value = snapshot
         resolver = Mock(return_value=context)
         app = JobsApp(self.store, progress_service=service, progress_resolver=resolver)
+        app.PROGRESS_CATCHUP_SECONDS = 0  # One poll per run here; the catch-up loop is tested below.
         with patch.object(app, 'set_interval'), patch.object(app, 'set_timer') as timer:
             async with app.run_test():
                 selection = app.progress_identity()
@@ -133,6 +134,78 @@ class ObservationRenderIndependenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(app.progress_snapshot, snapshot)
                 self.assertFalse(app.progress_busy)
                 timer.assert_called_once_with(.05, app.collect_progress)
+
+    async def run_catchup(self, polls, *, budget=10.0, monotonic=None):
+        """One synchronous worker run; `polls(app, call)` returns each poll's snapshot."""
+        context, calls = object(), []
+        service = Mock()
+        def poll(observed):
+            calls.append(observed)
+            return polls(app, len(calls))
+        service.poll.side_effect = poll
+        resolver = Mock(return_value=context)
+        app = JobsApp(self.store, progress_service=service, progress_resolver=resolver)
+        app.PROGRESS_CATCHUP_SECONDS = budget
+        with patch.object(app, 'set_interval'), patch.object(app, 'set_timer') as timer:
+            async with app.run_test():
+                app.progress_selection = app.progress_identity()
+                timer.reset_mock()
+                with patch.object(app, 'run_worker') as worker:
+                    self.collect_progress(app)
+                    with patch.object(app, 'call_from_thread', side_effect=lambda callback, *args: callback(*args)):
+                        if monotonic is None:
+                            worker.call_args.args[0]()
+                        else:
+                            with patch('cmw.jobs.tui.time.monotonic', side_effect=monotonic):
+                                worker.call_args.args[0]()
+                self.assertEqual(calls, [context] * len(calls))
+                resolver.assert_called_once()
+                service.retain.assert_any_call((context,))
+                return app, len(calls), timer
+
+    @staticmethod
+    def snapshot(completeness='CATCHING_UP', health='OK'):
+        return SimpleNamespace(completeness=completeness, sources=(), read_health=health)
+
+    async def test_catchup_polls_until_caught_up_within_one_worker_run(self):
+        done = self.snapshot('COMPLETE')
+        app, polls, timer = await self.run_catchup(lambda app, call: self.snapshot() if call < 4 else done)
+        self.assertEqual(polls, 4)
+        self.assertIs(app.progress_snapshot, done)
+        timer.assert_not_called()
+
+    async def test_catchup_stops_when_the_selection_generation_changes(self):
+        def polls(app, call):
+            if call == 2:
+                app.progress_generation += 1
+            return self.snapshot()
+        app, polls, _ = await self.run_catchup(polls)
+        self.assertEqual(polls, 2)
+        self.assertIsNone(app.progress_snapshot)  # The superseded result is discarded.
+
+    async def test_catchup_does_not_spin_on_unhealthy_reads(self):
+        app, polls, timer = await self.run_catchup(lambda app, call: self.snapshot(health='READ_ERROR'))
+        self.assertEqual(polls, 1)
+        timer.assert_called_once_with(.05, app.collect_progress)
+
+    async def test_catchup_stops_when_closed_or_sources_are_requested(self):
+        def closing(app, call):
+            app.progress_closed = True
+            return self.snapshot()
+        _, polls, _ = await self.run_catchup(closing)
+        self.assertEqual(polls, 1)
+        def sources(app, call):
+            app.sources_request = (SimpleNamespace(closed=True, expired=False, selection=None),)
+            return self.snapshot()
+        _, polls, _ = await self.run_catchup(sources)
+        self.assertEqual(polls, 1)
+
+    async def test_catchup_yields_when_its_time_budget_is_spent(self):
+        clock = iter([0.0, 0.05])
+        app, polls, timer = await self.run_catchup(lambda app, call: self.snapshot(), budget=.1,
+                                                   monotonic=lambda: next(clock, 1e9))
+        self.assertEqual(polls, 2)
+        timer.assert_called_once_with(.05, app.collect_progress)
 
     async def test_shutdown_still_rejects_late_evidence_and_does_not_restart_collection(self):
         app = JobsApp(self.store)
