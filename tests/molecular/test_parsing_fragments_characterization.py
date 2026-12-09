@@ -572,6 +572,10 @@ EXPECTED: dict[str, str] = {
         'FragmentContractError: fragment definitions require unique zero-based atom indices',
     'fragment_definition/empty':
         'FragmentContractError: fragment definitions require unique zero-based atom indices',
+    'status/thermochemistry/orca_6_1_1_freq_thermochemistry.out':
+        '2815a0c158310ddbc5d8cef8fd5075b71f80af4505dea7fe49e3f8b373339aef',
+    'properties/thermochemistry/orca_6_1_1_freq_thermochemistry.out':
+        'ValueError: ORCA ground-state properties require normal termination',
 }
 
 
