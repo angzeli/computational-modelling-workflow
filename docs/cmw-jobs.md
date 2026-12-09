@@ -758,7 +758,10 @@ cmw jobs manifest resolve node-a/research:J27.1 --project-root ROOT --json
 - `resolve` returns the one record the reference names. Before and after reading,
   it checks the volume UUID, the root and database inodes, and the enrolled UUID
   recorded in the queue. Device numbers are diagnostic only, so a remount that
-  changes them still resolves.
+  changes them still resolves. `check`, `ls`, `views` and `backfill` resolve all
+  of a pass's references to one queue in a single read, with the same checks
+  before and after it, so each queue's volume is observed twice per pass rather
+  than twice per job.
 - `resolve` refuses:
   - a moved or replaced queue;
   - bare `J27.1` and short `node-a:J27.1` forms;

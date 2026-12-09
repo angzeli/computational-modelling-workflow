@@ -30,7 +30,7 @@ import stat
 from uuid import UUID, uuid5
 
 from .manifest_hashing import stable_digest
-from .manifest_legacy import QUALIFIED, order_key, resolve
+from .manifest_legacy import QUALIFIED, order_key, resolve_many
 from .manifest_state import RESTART_ROLES, STATUS, TERMINAL, _scf, _utc
 from .manifests import (ENVIRONMENT_PREFIXES, MANIFEST_DIR, SCHEMA_VERSION, VASP_INPUTS, ManifestError,
                         _publish_new, _require_owner, append_journal, canonical, load_project, read_journal)
@@ -236,16 +236,15 @@ def _state_fields(project, reference, job, engine, staged, issue):
     return fields, document, set(scf['restart_outputs'])
 
 
-def _candidate(root, project, entry, manifested, volume_uuid_of, resume):
+def _candidate(root, project, entry, manifested, resolution, resume):
     reference = entry['reference']
     row = {'reference': reference, 'state': 'deferred', 'reasons': [], 'wrapper': entry['wrapper'],
            'aliases': [{'label': label, 'target': reference} for label in entry['labels']],
            'fields': {}, 'documents': None}
-    try:
-        job = resolve(root, reference, volume_uuid_of=volume_uuid_of)['job']
-    except ManifestError as exc:
-        row['reasons'].append(f'unresolved: {exc}')
+    if isinstance(resolution, ManifestError):
+        row['reasons'].append(f'unresolved: {resolution}')
         return row, None
+    job = resolution['job']
     if job.get('status') not in TERMINAL:
         row['reasons'].append(f'queue status {job.get("status")!r} is not terminal; only terminated jobs are '
                               'backfilled')
@@ -337,8 +336,11 @@ def plan(store, root, inventory, *, volume_uuid_of=None, resume=False):
     entries = load_inventory(inventory, project['project_key'])
     manifested = {record['payload']['id'] for record in read_journal(root) if record['event'] == 'manifest'}
     rows, candidates = [], []
-    for entry in sorted(entries, key=lambda item: order_key(item['reference'])):
-        row, candidate = _candidate(root, project, entry, manifested, volume_uuid_of, resume)
+    entries = sorted(entries, key=lambda item: order_key(item['reference']))
+    # One read per bound queue, observed before and after, for the whole inventory.
+    resolved = resolve_many(root, [entry['reference'] for entry in entries], volume_uuid_of=volume_uuid_of)
+    for entry in entries:
+        row, candidate = _candidate(root, project, entry, manifested, resolved[entry['reference']], resume)
         rows.append(row)
         if candidate is not None:
             candidates.append(candidate)

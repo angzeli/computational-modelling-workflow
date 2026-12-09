@@ -24,7 +24,7 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .manifest_legacy import QUALIFIED, VOLUME_UUID, order_key, resolve
+from .manifest_legacy import QUALIFIED, VOLUME_UUID, order_key, resolve, resolve_many
 from .manifests import (KEY, LEDGER, MANIFEST_DIR, NATIVE_ID, NODE_UUID, SCHEMA_VERSION, ManifestError,
                         journal_prefix, load_project)
 
@@ -347,16 +347,26 @@ def _named(path):
     return document.get('id') if isinstance(document, dict) else None
 
 
-def _locator(root, by_event, volume_uuid_of):
-    """Find a backfilled job's sidecar beside its bound queue record: (sidecar, code, message)."""
+def _locator(root, by_event, volume_uuid_of, prefetch=()):
+    """Find a backfilled job's sidecar beside its bound queue record: (sidecar, code, message).
+
+    ``prefetch`` IDs are resolved together, one read per bound queue; any other
+    ID (such as a lineage parent outside the selection) is resolved on demand.
+    """
     from .manifest_backfill import _route
     cache = {}
+    resolved = resolve_many(root, prefetch, volume_uuid_of=volume_uuid_of) if prefetch else {}
 
     def locate(job_id):
         if job_id in cache:
             return cache[job_id]
         try:
-            record = resolve(root, job_id, volume_uuid_of=volume_uuid_of)['job']
+            outcome = resolved.get(job_id)
+            if outcome is None:
+                outcome = resolve(root, job_id, volume_uuid_of=volume_uuid_of)
+            elif isinstance(outcome, ManifestError):
+                raise outcome
+            record = outcome['job']
         except ManifestError as exc:
             cache[job_id] = (None, 'legacy_unresolved', f'Its legacy queue record cannot be verified here: {exc}')
             return cache[job_id]
@@ -450,7 +460,6 @@ def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None):
     for target in sorted(set(labels) - {job_id for event, job_id in by_event if event == 'manifest'}, key=order_key):
         project_findings.append({'level': 'notice', 'code': 'alias_unanchored',
                                  'message': f'Legacy alias receipts name {target}, which no manifest receipt anchors'})
-    locate = _locator(root, by_event, volume_uuid_of)
     jobs = root / 'jobs'
     present = {path.name for path in jobs.iterdir() if NATIVE_ID.fullmatch(path.name)} if jobs.is_dir() else set()
     known = present | {f'J{number}' for number in reserved} | {job_id for _, job_id in by_event if job_id}
@@ -463,6 +472,9 @@ def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None):
                                 f'IDs (<node>/<queue>:J<n>.<m>): {", ".join(map(str, invalid))}')
     else:
         selected = sorted(known, key=order_key)
+    # Only anchored backfilled IDs reach the locator (see _backfilled); resolve them together.
+    locate = _locator(root, by_event, volume_uuid_of,
+                      [job_id for job_id in selected if QUALIFIED.fullmatch(job_id) and by_event.get(('manifest', job_id))])
     results = []
     for job_id in selected:
         job = _Job(job_id)

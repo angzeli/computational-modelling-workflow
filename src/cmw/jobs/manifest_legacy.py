@@ -7,7 +7,8 @@ integrity journal: the state root, the root and database ``[device, inode]``
 pairs and the containing volume UUID. Device numbers are diagnostic only;
 identity is volume UUID plus inode, which survives an external-volume remount.
 The resolver reads a bound queue database without writing and returns its one
-matching record. Short ``<node>:J<n>.<m>`` forms, relocation (``queue_locator``),
+matching record; ``resolve_many`` reads each bound queue once for all of a
+pass's references, between one pair of identity observations. Short ``<node>:J<n>.<m>`` forms, relocation (``queue_locator``),
 other nodes' queues and the project file's legacy maps are deferred.
 """
 from __future__ import annotations
@@ -150,54 +151,132 @@ def bind_queue(store, root, *, node, queue, state_root, request=None, volume_uui
             'request_uuid': request, 'binding': record['payload']['binding']}
 
 
-def resolve(root, reference, *, volume_uuid_of=None):
-    """The one queue record a ``<node>/<queue>:J<n>.<m>`` reference names, read without writing."""
-    root, project = load_project(root)
-    match = QUALIFIED.fullmatch(reference) if isinstance(reference, str) else None
-    if match is None:
-        raise ManifestError('Legacy references are queue-qualified <node>/<queue>:J<n>.<m>; '
-                            'bare and short node-qualified forms are not resolved')
-    node, queue, number, display = match[1], match[2], int(match[3]), reference.split(':', 1)[1]
-    binding = bindings(read_journal(root)).get((node, queue))
-    if binding is None:
-        raise ManifestError(f'Queue {node}/{queue} has no binding in this project (cmw jobs manifest bind-queue)')
+def _error(message, cause=None):
+    error = ManifestError(message)
+    error.__cause__ = cause
+    return error
+
+
+def _resolve_queue(node, queue, binding, wanted, volume_uuid_of):
+    """Resolve one bound queue's (index, number, display) references in a single read.
+
+    The volume UUID and inodes are observed before and after that one read, so a
+    database swapped in between is refused for every reference read from it.
+    """
     state_root = Path(binding['state_root'])
+    results = {}
 
-    def differs(reason):
-        return ManifestError(f'Queue {node}/{queue} at {state_root} no longer matches its binding ({reason}); '
-                             'relocation needs a reviewed queue_locator, which is not available yet')
+    def differs(reason, cause=None):
+        return _error(f'Queue {node}/{queue} at {state_root} no longer matches its binding ({reason}); '
+                      'relocation needs a reviewed queue_locator, which is not available yet', cause)
 
-    def verify():  # Before and after the read, so a database swapped in between is refused.
+    def verify():
         try:
             resolved, observed = _observe(state_root, volume_uuid_of)
         except ManifestError as exc:
-            raise differs(exc) from exc
+            return differs(exc, exc)
         if resolved != state_root or not _same(binding, observed):
-            raise differs('volume UUID or inode differs')
+            return differs('volume UUID or inode differs')
+        return None
 
-    verify()
+    failure = verify()
+    if failure is not None:
+        return {index: failure for index, _, _ in wanted}
+    rows = {}
     try:
         with Store(state_root).read_transaction() as con:
             queue_id = _recorded_queue_id(con)
-            rows = [json.loads(row[0]) for row in con.execute(
-                "SELECT data FROM jobs WHERE id=? OR json_extract(data, '$.display_id')=?", (number, display))]
+            for index, number, display in wanted:
+                raw = con.execute("SELECT data FROM jobs WHERE id=? OR json_extract(data, '$.display_id')=?",
+                                  (number, display)).fetchall()
+                try:
+                    rows[index] = [json.loads(row[0]) for row in raw]
+                except ValueError as exc:  # One unreadable record does not hide its neighbours.
+                    results[index] = _error(f'Queue {node}/{queue} is not readable: {exc}', exc)
     except (JobsError, sqlite3.Error, ValueError) as exc:
-        raise ManifestError(f'Queue {node}/{queue} is not readable: {exc}') from exc
-    verify()
-    if binding['queue_id'] is not None and queue_id != binding['queue_id']:
-        raise differs('enrolled queue UUID differs')
-    if not rows:
-        raise ManifestError(f'Queue {node}/{queue} has no job {display}')
-    if len(rows) > 1:
-        raise ManifestError(f'Queue {node}/{queue} has {len(rows)} records for {display}; '
-                            'duplicate display IDs are refused')
-    job = rows[0]
-    if not isinstance(job, dict) or job.get('id') != number or job.get('display_id') != display:
-        shown = job.get('display_id') if isinstance(job, dict) else None
-        raise ManifestError(f'Queue {node}/{queue} job {number} is displayed as {shown!r}, not {display}; '
-                            'renamed display IDs need explicit mapping review')
-    return {'reference': reference, 'node': node, 'queue': queue, 'binding_sequence': binding['sequence'],
-            'job': job}
+        failure = _error(f'Queue {node}/{queue} is not readable: {exc}', exc)
+        return {index: failure for index, _, _ in wanted}
+    failure = verify()
+    if failure is None and binding['queue_id'] is not None and queue_id != binding['queue_id']:
+        failure = differs('enrolled queue UUID differs')
+    for index, number, display in wanted:
+        if index in results:
+            continue
+        if failure is not None:
+            results[index] = failure
+            continue
+        found = rows[index]
+        if not found:
+            results[index] = _error(f'Queue {node}/{queue} has no job {display}')
+        elif len(found) > 1:
+            results[index] = _error(f'Queue {node}/{queue} has {len(found)} records for {display}; '
+                                    'duplicate display IDs are refused')
+        elif (not isinstance(found[0], dict) or found[0].get('id') != number
+              or found[0].get('display_id') != display):
+            shown = found[0].get('display_id') if isinstance(found[0], dict) else None
+            results[index] = _error(f'Queue {node}/{queue} job {number} is displayed as {shown!r}, not {display}; '
+                                    'renamed display IDs need explicit mapping review')
+        else:
+            results[index] = {'node': node, 'queue': queue, 'binding_sequence': binding['sequence'],
+                              'job': found[0]}
+    return results
+
+
+def _resolve_all(root, references, volume_uuid_of):
+    """Results aligned with references: a resolution dict or the ManifestError that refuses it.
+
+    The project and its strict journal are read once, and each bound queue is
+    observed and read once for all of its references, so a pass over many
+    backfilled jobs costs two volume observations per queue, not per job.
+    """
+    references = list(references)
+    try:
+        root, _ = load_project(root)
+    except ManifestError as exc:
+        return [exc] * len(references)
+    results = [None] * len(references)
+    parsed = {}
+    for index, reference in enumerate(references):
+        match = QUALIFIED.fullmatch(reference) if isinstance(reference, str) else None
+        if match is None:
+            results[index] = ManifestError('Legacy references are queue-qualified <node>/<queue>:J<n>.<m>; '
+                                           'bare and short node-qualified forms are not resolved')
+        else:
+            parsed[index] = (match[1], match[2], int(match[3]), reference.split(':', 1)[1])
+    if not parsed:
+        return results
+    try:
+        bound = bindings(read_journal(root))
+    except ManifestError as exc:
+        for index in parsed:
+            results[index] = exc
+        return results
+    queues = {}
+    for index, (node, queue, number, display) in parsed.items():
+        if (node, queue) not in bound:
+            results[index] = ManifestError(f'Queue {node}/{queue} has no binding in this project '
+                                           '(cmw jobs manifest bind-queue)')
+        else:
+            queues.setdefault((node, queue), []).append((index, number, display))
+    for (node, queue), wanted in queues.items():
+        for index, outcome in _resolve_queue(node, queue, bound[(node, queue)], wanted, volume_uuid_of).items():
+            results[index] = outcome if isinstance(outcome, ManifestError) else {
+                'reference': references[index], **outcome}
+    return results
+
+
+def resolve_many(root, references, *, volume_uuid_of=None):
+    """``{reference: resolution or ManifestError}`` for queue-qualified references, read without writing."""
+    references = list(references)
+    return dict(zip(references, _resolve_all(root, references, volume_uuid_of)))
+
+
+def resolve(root, reference, *, volume_uuid_of=None):
+    """The one queue record a ``<node>/<queue>:J<n>.<m>`` reference names, read without writing."""
+    result = _resolve_all(root, [reference], volume_uuid_of)[0]
+    if isinstance(result, ManifestError):
+        raise result
+    return result
 
 
 def summary(resolved):

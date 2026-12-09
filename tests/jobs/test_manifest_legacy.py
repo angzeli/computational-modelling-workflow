@@ -129,6 +129,35 @@ class LegacyQueueTests(ManifestCase):
         with self.assertRaisesRegex(ManifestError, 'no longer matches'):
             self.resolve('node-a/research:J2.1')
 
+    def test_batch_resolution_matches_single_and_observes_each_queue_twice(self):
+        self.bind()
+        references = ['node-a/research:J2.1', 'node-a/research:J3.1', 'node-a/other:J2.1', 'J2.1',
+                      'node-a/research:J1.1', 42]
+        calls = []
+        def counting(path):
+            calls.append(path)
+            return VOLUME
+        batch = manifest_legacy._resolve_all(self.project, references, counting)
+        self.assertEqual(len(calls), 2)  # One bound queue, observed before and after its one read.
+        for reference, outcome in zip(references, batch):
+            with self.subTest(reference=reference):
+                try:
+                    single = self.resolve(reference)
+                except ManifestError as exc:
+                    self.assertIsInstance(outcome, ManifestError)
+                    self.assertEqual(str(outcome), str(exc))
+                else:
+                    self.assertEqual(outcome, single)
+        def comparable(outcomes):  # Exceptions compare by identity; compare their messages.
+            return {key: str(value) if isinstance(value, ManifestError) else value for key, value in outcomes.items()}
+        self.assertEqual(comparable(manifest_legacy.resolve_many(self.project, references[:2], volume_uuid_of=volume)),
+                         comparable(dict(zip(references[:2], batch[:2]))))
+        flips = iter([VOLUME, VOLUME.replace('1', '9')])
+        changed = manifest_legacy.resolve_many(self.project, ['node-a/research:J1.1', 'node-a/research:J2.1'],
+                                               volume_uuid_of=lambda path: next(flips))
+        self.assertTrue(all(isinstance(outcome, ManifestError) and 'no longer matches' in str(outcome)
+                            for outcome in changed.values()), changed)
+
     def test_check_reports_conflicting_and_malformed_bindings(self):
         record = self.bind()
         key = manifests.load_project(self.project)[1]['project_key']
