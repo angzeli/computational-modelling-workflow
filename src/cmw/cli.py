@@ -57,7 +57,7 @@ DELEGATED_COMMANDS = {
     ('storage',): 'cmw.core.storage_cli',
 }
 _DELEGATED_GROUP_HELP = {
-    'orca': "ORCA stage bridge (prepare, status, finalize, reuse, lock, …); 'orca convert' converts wavefunctions",
+    'orca': "ORCA stage bridge (prepare, status, finalize, reuse, summarize, lock, …); 'orca convert' converts wavefunctions",
     'multiwfn': "Multiwfn runtime bridge (prepare, health); 'multiwfn ifct' prepares/finalizes IFCT",
     'workflows': "OPT/FREQ/SP workflow state (plan, init, next, advance); 'workflows downstream' and "
                  "'workflows intermolecular-led' for cube and LED bridges",
