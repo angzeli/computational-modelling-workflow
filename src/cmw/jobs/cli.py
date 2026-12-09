@@ -386,7 +386,8 @@ def status_text(state):
     for job in state["jobs"]:
         cpu_now, ram_now = usage_cells(job.get("usage"))
         lines.append(f"{str(job['order'] or '—'):>5}  {job['display_id']:<10}  {name_text(job['name'])}  {safe_text(job['engine'])[:10]:10}  "
-                     f"{effective_status(job):11}  {str(job['resources']['cpus'] or '—'):>4}  {cpu_now:>7}  {ram_now:>15}  {elapsed(job['elapsed']):>10}  {safe_text(job['reason'])}  ROLE {job.get('scheduling', {}).get('role', 'primary')}")
+                     f"{effective_status(job):11}  {str(job['resources']['cpus'] or '—'):>4}  {cpu_now:>7}  {ram_now:>15}  {elapsed(job['elapsed']):>10}  {safe_text(job['reason'])}  ROLE {job.get('scheduling', {}).get('role', 'primary')}"
+                     + (f"  NATIVE {safe_text(job['manifest']['id'])}" if (job.get('manifest') or {}).get('id') else ""))
         if suspension_summary(job):
             lines.append("       " + suspension_summary(job))
     if not state["jobs"]:
@@ -504,8 +505,18 @@ def register(subcommands):
     listing.add_argument("--scf-result", choices=("converged", "labort", "nelm_reached", "crashed", "unknown"))
     listing.add_argument("--outcome", choices=("reported", "superseded", "checkpoint-only", "discarded"))
     listing.add_argument("--parent", metavar="ID", help="jobs restarted from this native or backfilled parent")
+    listing.add_argument("--engine", choices=("VASP", "ORCA", "Multiwfn", "Command"))
     listing.add_argument("--json", action="store_true")
     listing.set_defaults(handler=handle)
+    viewer = operations.add_parser("annotations", help="show a manifest job's annotations and their history; read-only",
+        description="Run the integrity check for one native (J<n>) or backfilled job and show its current label, "
+                    "purpose, system, outcome and note, with each receipt-matched annotation event (sequence, "
+                    "timestamp, author node, changed fields). Exit 0 when the job verifies, 2 otherwise.")
+    viewer.add_argument("job_id", metavar="ID", help="native J<n> or backfilled NODE/QUEUE:J<n>.<m>")
+    viewer.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
+                             help="the owned project the job belongs to")
+    viewer.add_argument("--json", action="store_true")
+    viewer.set_defaults(handler=handle)
     views = operations.add_parser("views", help="regenerate disposable by-system symlink views of manifest jobs",
         description="Rebuild <project>/views/system/<system>/<job ID> symlinks to each verified native or backfilled "
                     "job whose manifest annotations name a system (#41 Phase 5), from one integrity-check pass on "
@@ -902,13 +913,25 @@ def _list_manifests(args):
     from .manifest_list import list_jobs, summary_text
     try:
         result = list_jobs(Store(args.state), args.manifest_project, system=args.system, status=args.status,
-                           scf_result=args.scf_result, outcome=args.outcome, parent=args.parent)
+                           scf_result=args.scf_result, outcome=args.outcome, parent=args.parent, engine=args.engine)
     except (JobsError, OSError) as exc:
         payload = {"status": "FAILED", "code": "JOBS_ERROR", "reason": str(exc), "exit_code": 2}
         print(json.dumps(payload, ensure_ascii=True) if args.json else f"cmw jobs: {safe_text(exc)}")
         return 2
     print(json.dumps(result, indent=2, ensure_ascii=True) if args.json else safe_text(summary_text(result)))
     return 0
+
+
+def _show_annotations(args):
+    from .manifest_list import annotation_text, annotation_view
+    try:
+        view = annotation_view(Store(args.state), args.manifest_project, args.job_id)
+    except (JobsError, OSError) as exc:
+        payload = {"status": "FAILED", "code": "JOBS_ERROR", "reason": str(exc), "exit_code": 2}
+        print(json.dumps(payload, ensure_ascii=True) if args.json else f"cmw jobs: {safe_text(exc)}")
+        return 2
+    print(json.dumps(view, indent=2, ensure_ascii=True) if args.json else safe_text(annotation_text(view)))
+    return 0 if view["integrity"] == "verified" else 2
 
 
 def _manifest_views(args):
@@ -965,6 +988,12 @@ def handle(args):
             print("Manifest listings run on the project owner itself, without --node/--queue. No endpoint operation is sent.")
             return 2
         return _list_manifests(args)
+    if args.jobs_operation == "annotations":
+        if getattr(args, "node", None) or getattr(args, "queue", None):
+            print("Manifest annotations are read on the project owner itself, without --node/--queue. "
+                  "No endpoint operation is sent.")
+            return 2
+        return _show_annotations(args)
     if args.jobs_operation == "views":
         if getattr(args, "node", None) or getattr(args, "queue", None):
             print("Views are generated on the project owner itself, without --node/--queue. No endpoint operation is sent.")

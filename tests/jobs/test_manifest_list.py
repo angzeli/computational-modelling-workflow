@@ -84,6 +84,46 @@ class ManifestListTests(test_manifest_check.ManifestCheckTests):
             with self.subTest(arguments=arguments):
                 self.assertEqual(run_jobs(arguments, self.base / 'state')[0], 2)
 
+    def test_engine_filter_and_queue_cross_reference(self):
+        self.populate()
+        self.assertEqual(self.ids(engine='VASP'), ['J1', 'J2'])
+        self.assertEqual(self.ids(engine='Command', system='GaAs'), ['J3'])
+        with self.assertRaises(manifests.ManifestError):
+            manifest_list.list_jobs(self.store, self.project, engine='vasp')
+        rows = {row['id']: row for row in manifest_list.list_jobs(self.store, self.project)['records']}
+        with self.store.read_transaction() as con:
+            expected = {record['manifest']['id']: record['display_id'] for record in self.store.rows(con)
+                        if record.get('manifest')}
+        self.assertEqual({key: rows[key]['queue_job_id'] for key in expected}, expected)
+        self.assertIsNone(rows['J11']['queue_job_id'])
+        code, output = run_jobs(['ls', '--manifest-project', str(self.project), '--engine', 'Command'],
+                                self.base / 'state')
+        self.assertEqual(code, 0)
+        self.assertIn(f'queue {expected["J3"]}', output.splitlines()[1])
+        from cmw.jobs.cli import status_text
+        rows = {line.split()[1]: line for line in status_text(self.store.snapshot()).splitlines()
+                if line.strip().split(' ')[0].isdigit() or line.strip().startswith('—')}
+        self.assertTrue(rows[expected['J3']].endswith('NATIVE J3'), rows)
+
+    def test_annotation_viewer_shows_verified_history(self):
+        self.populate()
+        manifest_annotations.annotate(self.store, self.project, 'J1', {'outcome': 'superseded', 'note': ''})
+        before = self.project.joinpath('jobs', 'J1', manifests.MANIFEST_DIR, 'annotations.json').read_bytes()
+        code, output = run_jobs(['annotations', 'J1', '--manifest-project', str(self.project), '--json'],
+                                self.base / 'state')
+        view = json.loads(output)
+        self.assertEqual((code, view['integrity'], view['revision']), (0, 'verified', 2), output)
+        self.assertEqual((view['current']['system'], view['current']['outcome']), ('Si', 'superseded'))
+        self.assertEqual([event['changes'] for event in view['history']],
+                         [{'system': 'Si', 'outcome': 'reported'}, {'outcome': 'superseded', 'note': ''}])
+        self.assertEqual(self.project.joinpath('jobs', 'J1', manifests.MANIFEST_DIR, 'annotations.json').read_bytes(),
+                         before)
+        code, output = run_jobs(['annotations', 'J4', '--manifest-project', str(self.project)], self.base / 'state')
+        self.assertEqual(code, 2)  # reserved only: nothing to verify
+        code, output = run_jobs(['annotations', 'J1', '--manifest-project', str(self.project)], self.base / 'state')
+        self.assertEqual(code, 0)
+        self.assertIn('outcome=superseded, note cleared', output)
+
     def test_vocabularies_match_their_sources(self):
         self.assertEqual(manifest_list.SCF_RESULTS, scf_classifier.RESULTS)
         self.assertEqual(manifest_list.STATUSES, ('queued', 'running', 'done', 'failed', 'cancelled'))
