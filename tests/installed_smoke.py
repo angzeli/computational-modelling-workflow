@@ -710,8 +710,8 @@ def main():
     structure = args.kind != 'core'
     assert (importlib.util.find_spec('ase') is not None) == structure
     assert (importlib.util.find_spec('gemmi') is not None) == structure
-    if structure:
-        import cmw.structure.conversion  # noqa: F401  The extra makes the converter importable.
+    if structure:  # The extra makes the ASE-backed converter importable.
+        importlib.import_module('cmw.structure.conversion')
     setup = (settle_installed_runtime(args.output/'runtime-setup.json')
              if os.environ.get('CMW_ARTIFACT_QUIET') == '1' else None)
     from tests.nodes.bytecode_acceptance import installed_bytecode_surface
