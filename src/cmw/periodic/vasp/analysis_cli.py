@@ -15,7 +15,8 @@ def _analyze(args: argparse.Namespace) -> int:
                "vacuum": levels.get_vacuum_level, "work-function": levels.get_work_function,
                "ionization-energy": levels.get_ionization_energy, "electron-affinity": levels.get_electron_affinity,
                "band-path": levels.get_band_path,
-               "dos": levels.get_dos}
+               "dos": levels.get_dos,
+               "magnetization": levels.get_site_magnetization}
     try:
         options = {k: getattr(args, k) for k in ("segment", "evaluation", "stdout", "outcar", "oszicar", "diagnostic")}
         if args.analysis_kind == "electronic":

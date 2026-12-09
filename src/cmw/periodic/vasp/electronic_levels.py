@@ -11,18 +11,18 @@ from .results import _same_printed, compare_geometry
 
 __all__ = ["AnalysisContext", "get_fermi_level", "get_vbm", "get_cbm", "get_band_gap",
            "get_vacuum_level", "get_work_function", "get_ionization_energy", "get_electron_affinity",
-           "get_band_path", "get_dos"]
+           "get_band_path", "get_dos", "get_site_magnetization"]
 
 
 def _status(*statuses: str) -> str:
     return next((s for s in ("FAIL", "UNSUPPORTED", "UNKNOWN", "NOT_APPLICABLE") if s in statuses), "PASS")
 
 
-def _publish(ctx, metric, value, status, *, convention, findings=(), details=None, derived=False):
+def _publish(ctx, metric, value, status, *, convention, findings=(), details=None, derived=False, units="eV"):
     gate, gates = ctx.final_gate()
     assessment = _status(status, gate)
     visible = value if assessment == "PASS" or (ctx.diagnostic and not derived) else None
-    result = ctx.result(metric, visible, status=assessment, units="eV", convention=convention,
+    result = ctx.result(metric, visible, status=assessment, units=units, convention=convention,
                         observed=value if assessment != "PASS" else None, findings=[*findings, *gates])
     if details is not None:
         result["details"] = details
@@ -590,4 +590,42 @@ def _dos(ctx):
 def get_dos(run: str | Path | AnalysisContext, **options) -> dict:
     """Total and projected DOS arrays for prepare_dos and aggregate_projections."""
     return metric_call(run, "dos", _dos, options)
+
+
+def _table_value(table):
+    return {"axis": table["axis"], "columns": table["columns"],
+            "ions": [{"ion": row["ion"], "values": [v["printed"] for v in row["values"]]} for row in table["rows"]],
+            "total": [v["printed"] for v in table["total"]] if table["total"] else None}
+
+
+def _site_magnetization(ctx):
+    """Per-ion moments of the selected evaluation, exactly as VASP printed them."""
+    evaluation = ctx.selected()
+    tables = evaluation.get("site_magnetization_tables", [])
+    convention = ("Per-ion magnetization (x) table of the selected evaluation; printed tokens per column; "
+                  "no ground-state or magnetic-order claim")
+    if ctx.settings().get("ISPIN") == 1:
+        return _publish(ctx, "site_magnetization", None, "NOT_APPLICABLE", convention=convention,
+                        findings=[{"code": "spin_unpolarised"}], units="mu_B")
+    if any(table["axis"] != "x" for table in tables):
+        return _publish(ctx, "site_magnetization", None, "UNSUPPORTED", convention=convention,
+                        findings=[{"code": "noncollinear_magnetization"}], units="mu_B")
+    if not tables:
+        return _publish(ctx, "site_magnetization", None, "UNKNOWN", convention=convention,
+                        findings=[{"code": "magnetization_table_absent"}], units="mu_B")
+    values = [_table_value(table) for table in tables]
+    if not all(table["complete"] for table in tables):
+        return _publish(ctx, "site_magnetization", values[-1], "UNKNOWN", convention=convention,
+                        findings=[{"code": "magnetization_table_incomplete"}], units="mu_B")
+    if any(value != values[0] for value in values[1:]):
+        return _publish(ctx, "site_magnetization", None, "UNKNOWN", convention=convention,
+                        findings=[{"code": "magnetization_tables_differ", "copies": len(values)}], units="mu_B",
+                        details={"copies": values})
+    return _publish(ctx, "site_magnetization", values[0], "PASS", convention=convention, units="mu_B",
+                    details={"printed_copies": len(values), "reference": tables[0]["reference"]})
+
+
+def get_site_magnetization(run: str | Path | AnalysisContext, **options) -> dict:
+    """Per-ion OUTCAR magnetization (x) of the selected evaluation; collinear ISPIN=2 only."""
+    return metric_call(run, "site_magnetization", _site_magnetization, options)
 

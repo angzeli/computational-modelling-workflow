@@ -154,6 +154,19 @@ are `FAIL`; at most 8,000,000 DOS numbers are retained per evaluation, and a lar
 block is `UNKNOWN` rather than partly read. Reading DOS makes no SCF, smearing or
 acceptance assessment.
 
+## Per-ion magnetization
+
+`--only magnetization` reports the OUTCAR `magnetization (x)` table of the selected
+evaluation exactly as VASP printed it: the column names (for example `s p d tot`),
+each ion's printed tokens and the `tot` row, in Bohr magnetons. VASP prints the
+table more than once per evaluation (after the SCF loop and at the end of the
+step); identical copies are reported once with `printed_copies`, differing copies
+are `UNKNOWN`. A spin-unpolarised run (`ISPIN = 1`) is `NOT_APPLICABLE`; any
+`magnetization (y)` or `(z)` table means a noncollinear run and is `UNSUPPORTED`.
+The moments are VASP's sphere-projected values; no magnetic order, ground state or
+total-moment consistency is claimed. Like band tables, the tables are kept only for
+the evaluation that can be selected and never appear in SCF history.
+
 ## Vacuum references
 
 Native LVACPOTAV upper/lower records and warnings stay separate. Supported
@@ -243,6 +256,7 @@ cmw vasp analyze-scf RUN_DIRECTORY --only history,convergence,timing --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only fermi,vbm,cbm,gap --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only band-path --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only dos --json
+cmw vasp analyze-electronic RUN_DIRECTORY --only magnetization --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only work-function --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only gap --eigenvalue-source eigenval --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only vacuum,work-function \
