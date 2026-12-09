@@ -9,6 +9,10 @@ from typing import Any, Mapping
 from .status import OrcaEvidence, StageType
 
 
+# Implicit solvation models a protocol may declare; each needs an explicit solvent.
+SOLVATION_MODELS = ("CPCM", "SMD")
+
+
 class ProtocolValidationStatus(str, Enum):
     PASSED = "PASSED"
     FAILED_PROTOCOL_MISMATCH = "FAILED_PROTOCOL_MISMATCH"
@@ -37,9 +41,11 @@ class ProtocolIntent:
     frequency_required: bool | None = None
     excited_state_required: bool | None = None
     minimum_excited_states: int | None = None
+    solvation_model: str | None = None
+    solvent: str | None = None
 
     def __post_init__(self) -> None:
-        for name in ("method", "basis", "reference_approximation", "pno"):
+        for name in ("method", "basis", "reference_approximation", "pno", "solvation_model", "solvent"):
             value = getattr(self, name)
             if isinstance(value, str):
                 object.__setattr__(self, name, value.strip() or None)
@@ -52,6 +58,13 @@ class ProtocolIntent:
         ):
             raise ValueError("minimum_excited_states must be a positive integer")
         object.__setattr__(self, "auxiliary_basis", dict(self.auxiliary_basis))
+        if self.solvation_model is not None:
+            model = self.solvation_model.upper()
+            if model not in SOLVATION_MODELS:
+                raise ValueError("solvation_model must be one of " + ", ".join(SOLVATION_MODELS))
+            object.__setattr__(self, "solvation_model", model)
+        if (self.solvation_model is None) != (self.solvent is None):
+            raise ValueError("solvation_model and solvent must be declared together; no solvent is assumed")
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "ProtocolIntent":
@@ -107,10 +120,15 @@ class ProtocolIntent:
                 else None
             ),
             minimum_excited_states=minimum_excited_states,
+            solvation_model=str(raw["solvation_model"]) if raw.get("solvation_model") is not None else None,
+            solvent=str(raw["solvent"]) if raw.get("solvent") is not None else None,
         )
 
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        result = asdict(self)
+        if self.solvation_model is None:  # Undeclared protocols keep their earlier record shape.
+            del result["solvation_model"], result["solvent"]
+        return result
 
 
 @dataclass(frozen=True)
@@ -146,6 +164,25 @@ class ProtocolValidation:
 
 def _normal(value: str) -> str:
     return "".join(value.casefold().split())
+
+
+def _solvation_checks(evidence: OrcaEvidence, intent: ProtocolIntent) -> dict[str, bool]:
+    """Declared implicit solvation against ORCA's printed model and solvent.
+
+    The input echo must request the solvent with ``CPCM(<solvent>)`` or
+    ``SMD(<solvent>)``; the model comes from ORCA's printed banners (an SMD run
+    also prints the CPCM block, a plain CPCM run prints no SMD lines), and the
+    printed ``Solvent:`` must name the declared solvent.
+    """
+    solvent = _normal(intent.solvent)
+    requested = {_normal(token) for token in evidence.input_keyword_tokens}
+    models = set(evidence.reported_solvation_models)
+    model = "SMD" if "SMD" in models else "CPCM" if "CPCM" in models else None
+    return {
+        "solvation_requested": bool(requested & {f"cpcm({solvent})", f"smd({solvent})"}),
+        "solvation_model_match": model == intent.solvation_model,
+        "solvent_match": {_normal(name) for name in evidence.reported_solvents} == {solvent},
+    }
 
 
 def _reported(expected: str, values: tuple[str, ...], keywords: tuple[str, ...]) -> bool:
@@ -190,6 +227,8 @@ def validate_protocol(
         checks["pno_match"] = _reported(
             intent.pno, evidence.reported_pno_settings, evidence.input_keyword_tokens
         )
+    if intent.solvation_model is not None:
+        checks.update(_solvation_checks(evidence, intent))
 
     require_optimization = (
         stage_type is StageType.OPT
@@ -248,6 +287,10 @@ def validate_protocol(
                 evidence.excited_state_analysis_completed
             ),
             "excited_state_count": evidence.excited_state_count,
+            **({"solvation_models": list(evidence.reported_solvation_models),
+                "solvents": list(evidence.reported_solvents),
+                "solvent_epsilons": list(evidence.reported_solvent_epsilons)}
+               if intent.solvation_model is not None else {}),
         },
         tuple(failures),
     )

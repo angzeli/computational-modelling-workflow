@@ -42,6 +42,9 @@ Input/output/Scratch-root paths are relative to the current working directory.
 A relative `--record-directory` is relative to `--scratch-root`. Both destination
 parents must already exist; Scratch root must be an existing direct directory.
 Use optional `--scratch-mount PATH` to require a particular mounted volume.
+Without `--scratch-root`, `CMW_SCRATCH_ROOT` supplies it, and `CMW_SCRATCH_MOUNT`
+likewise supplies an omitted `--scratch-mount`; the option always wins. There is
+no fallback for `--record-directory`, which must be new on every call.
 Paths through symlinks, overlapping source/destinations, existing output files,
 and existing record directories are refused. There is no force/overwrite option.
 Missing Scratch is also a blocker during preview, which creates no directory,
