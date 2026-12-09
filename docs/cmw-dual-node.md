@@ -362,10 +362,17 @@ from the frontend.
 
 ```console
 cmw jobs --nodes-config FRONTEND_CONFIG watch --all-nodes
+cmw jobs --nodes-config FRONTEND_CONFIG status --all-nodes [--json]
 cmw jobs --nodes-config FRONTEND_CONFIG --node mini --queue research watch
 ```
 
 `--all-nodes` observes the default queue of each explicitly enrolled connection.
+`status --all-nodes` prints one block per node, as `--node ALIAS status` does,
+in registry order. A node that cannot be reached or refuses stays in the output
+with its refusal (`code`, `message` and, for `AUTH_REQUIRED`, `command`), and the
+exit code is then 2; it is 0 only when every node answered. `--json` prints
+`{"schema": 1, "partial", "nodes": [{"alias", "node_id", "queue", "queue_id",
+"envelope", "error"}]}`.
 Use `--node` and `--queue` for another enrolled named queue. It grants no
 cross-node control authority. The compact portal preserves the existing
 Scientific formatter and adds node identity to rows and selection. Each node

@@ -469,6 +469,9 @@ def register(subcommands):
     operations = parser.add_subparsers(dest="jobs_operation", required=True)
     for name in ("status", "start", "stop", "pause", "resume", "watch"):
         command = operations.add_parser(name, help=_QUEUE_HELP[name])
+        if name == "status":
+            command.add_argument("--all-nodes", action="store_true",
+                                 help="status of every enrolled node's default queue; exit 2 if any node does not answer")
         if name == "watch":
             command.add_argument("--all-nodes", action="store_true", help="observe explicitly configured node default queues; never starts execution")
             command.description = ("Observe Jobs without starting execution. Enter: details; F: files; N: edit a managed job note. "

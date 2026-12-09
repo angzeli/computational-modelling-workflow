@@ -158,7 +158,7 @@ def remote(backend, args):
 
 def federation(args):
     from cmw.nodes.catalogue import federated_query
-    from cmw.nodes.connections import ConnectedBackend, read_connections
+    from cmw.nodes.connections import connect_all, read_connections
     from cmw.nodes.protocol import NodeError
     if args.node or args.queue or args.state is not None:
         raise NodeError('INVALID_SELECTION', '--all-nodes selects enrolled default queues and cannot also select --node, --queue or --state')
@@ -176,25 +176,8 @@ def federation(args):
         cursors[alias] = cursor
     if set(cursors) - set(entries):
         raise NodeError('INVALID_CURSOR', 'Cursor refers to an owner outside the selected federation')
-    backends = {}
-    # Local endpoint construction may itself fail. Preserve that owner as unavailable.
-    class Unavailable:
-        def __init__(self, alias, entry, exc):
-            self.alias, self.queue, self.node_id = alias, entry['default_queue'], entry['node_id']
-            self.queue_id, self.error = entry['queues'][self.queue], exc
-        def call(self, *args, **kwargs):
-            raise self.error
-        def close(self):
-            pass
-    try:
-        for alias, entry in entries.items():
-            try:
-                backends[alias] = ConnectedBackend(alias, entry)
-            except (NodeError, OSError, ValueError) as exc:
-                backends[alias] = Unavailable(alias, entry, exc)
+    # Local endpoint construction may itself fail; connect_all keeps that owner as unavailable.
+    with connect_all(entries) as backends:
         result = federated_query(backends, query, cursors=cursors)
-        _print(result, args)
-        return 2 if result['partial'] else 0
-    finally:
-        for backend in backends.values():
-            backend.close()
+    _print(result, args)
+    return 2 if result['partial'] else 0
