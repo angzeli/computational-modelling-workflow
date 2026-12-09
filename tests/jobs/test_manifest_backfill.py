@@ -409,6 +409,48 @@ class BackfillApplyTests(BackfillCase):
             self.apply(inventory, path)
         self.assertEqual((self.sidecars(), self.journal()), ([], journal))
 
+    def test_each_pass_observes_the_bound_queue_volume_twice_not_per_job(self):
+        _, inventory = self.j27()
+        calls = []
+        def counting(path):
+            calls.append(path)
+            return VOLUME
+        def observed(action):  # Helper observations made by one pass.
+            calls.clear()
+            action()
+            return len(calls)
+        report = {}
+        self.assertEqual(observed(lambda: report.update(manifest_backfill.plan(
+            self.store, self.project, inventory, volume_uuid_of=counting))), 2)
+        path = self.base / 'report-counted.json'
+        path.write_text(json.dumps(report))
+        journal = self.journal()
+        flips = iter([VOLUME, VOLUME.replace('1', '9')] * 4)
+        with self.assertRaises(ManifestError):  # The volume changed around the read: nothing is published.
+            manifest_backfill.apply(self.store, self.project, inventory, path, volume_uuid_of=lambda p: next(flips))
+        self.assertEqual((self.sidecars(), self.journal()), ([], journal))
+        flipped = manifest_backfill.plan(self.store, self.project, inventory, volume_uuid_of=lambda p: next(flips))
+        self.assertEqual({row['state'] for row in flipped['jobs']}, {'deferred'})
+        self.assertTrue(all(row['reasons'][0].startswith('unresolved:') and 'no longer matches' in row['reasons'][0]
+                            for row in flipped['jobs']), flipped['jobs'])
+        self.assertEqual(observed(lambda: manifest_backfill.apply(
+            self.store, self.project, inventory, path, volume_uuid_of=counting)), 2)
+        checked = {}
+        self.assertEqual(observed(lambda: checked.update(manifest_check.check(
+            self.store, self.project, volume_uuid_of=counting))), 2)
+        self.assertEqual((checked['status'], len(checked['jobs'])), ('VERIFIED', 3))
+        self.assertEqual(observed(lambda: manifest_list.list_jobs(self.store, self.project, volume_uuid_of=counting)), 2)
+        moved = manifest_check.check(self.store, self.project, volume_uuid_of=lambda p: next(flips))
+        self.assertEqual([job['status'] for job in moved['jobs']], ['unverifiable'] * 3)
+        self.assertTrue(all('legacy_unresolved' in {f['code'] for f in job['findings']} for job in moved['jobs']))
+        with (self.project / '.cmw' / 'integrity.jsonl').open('ab') as stream:
+            stream.write(b'{"incomplete')
+        damaged = {}
+        self.assertEqual(observed(lambda: damaged.update(manifest_check.check(
+            self.store, self.project, volume_uuid_of=counting))), 0)
+        self.assertIn('journal_damaged', {finding['code'] for finding in damaged['findings']})
+        self.assertEqual([job['status'] for job in damaged['jobs']], ['unverifiable'] * 3)
+
     def test_an_interrupted_apply_resumes_and_jobs_not_ready_at_review_are_skipped(self):
         wrappers, _ = self.j27()
         running, running_wrapper = self.vasp('converged-at-nelm', status='Run')
