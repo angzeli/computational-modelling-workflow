@@ -16,7 +16,7 @@ cmw orca summarize /absolute/project/runs --csv /absolute/reports/orca-summary.c
 | `record`, `stage_type`, `target_id`, `attempt_id` | the stage record |
 | `execution_status`, `scientific_status`, `reusable` | the verdicts recorded at finalization; never re-judged |
 | `final_energy_hartree`, `imaginary_frequency_count` | the evidence stored in the record |
-| `output_status` | `VERIFIED` when the recorded output still matches its size and SHA-256; otherwise `CHANGED`, `MISSING` or `UNRECORDED` |
+| `output_status` | `VERIFIED` when the recorded output still matches its size and SHA-256; otherwise `CHANGED`, `MISSING`, `UNRECORDED`, or `UNRESOLVED` when the record's layout cannot be resolved. Outputs are located as reuse checking locates them, including attempts moved by layout migration |
 | `thermochemistry_status` and the thermochemistry columns | ORCA's printed `THERMOCHEMISTRY AT` block, read only from a `VERIFIED` output |
 | `homo_lumo_gap_ev`, `gap_status` | the restricted frontier orbitals of a `VERIFIED` output |
 
@@ -50,7 +50,7 @@ whole output text.
 ## Bounds
 
 At most 4096 records are read per call; larger trees fail with an instruction to
-summarize a narrower directory. Records above 4 MiB, unreadable records and other
+summarize a narrower directory. Records above 4 MiB, records that cannot be read (for example, permission denied) and other
 `job.json` files (for example native job manifests) are counted in
 `skipped_records`. Symbolic links are not followed. CSV cells that look like
 spreadsheet formulas are prefixed with `'`; numbers are written as printed.

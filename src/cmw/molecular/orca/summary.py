@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 
+from cmw.core.attempt_records import record_artifact_path
 from cmw.core.provenance import file_hash
 
 from .thermochemistry import FIELDS, read_thermochemistry
@@ -54,11 +55,12 @@ def _record_paths(root: Path) -> list[Path]:
 
 
 def _load(path: Path) -> dict | None:
-    if path.stat().st_size > MAX_RECORD_BYTES:
-        return None
+    """The record document, or None when it is unreadable, oversized or not JSON."""
     try:
+        if path.stat().st_size > MAX_RECORD_BYTES:
+            return None
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError):
         return None
     return document if isinstance(document, dict) else None
 
@@ -75,11 +77,10 @@ def _output(document: dict, record: Path) -> tuple[Path | None, str]:
     artifact = document["artifacts"].get("output")
     if not isinstance(artifact, dict) or not isinstance(artifact.get("path"), str):
         return None, "UNRECORDED"
-    layout = document.get("execution_layout")
-    base = (Path(layout["working_directory"]) if isinstance(layout, dict)
-            and isinstance(layout.get("working_directory"), str) else record.parent)
-    path = Path(artifact["path"])
-    path = path if path.is_absolute() else base / path
+    try:  # As reuse checking locates it, including attempts moved by layout migration.
+        path = record_artifact_path(document, artifact, metadata_path=record)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "UNRESOLVED"
     if path.is_symlink() or not path.is_file():
         return path, "MISSING"
     if path.stat().st_size != artifact.get("size_bytes") or file_hash(path) != artifact.get("sha256"):

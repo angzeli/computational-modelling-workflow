@@ -8,8 +8,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from cmw.cli import main
+from cmw.core.execution_layout import ExecutionLayout
 from cmw.core.provenance import file_hash
 from cmw.molecular.orca.summary import COLUMNS, summarize, write_csv
 from cmw.molecular.orca.thermochemistry import parse_thermochemistry, read_thermochemistry
@@ -65,21 +67,26 @@ class SummarizeTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
 
     def record(self, name, text, *, stage="freq", imaginary=(), layout=False):
-        work = self.root / name
+        if layout:  # A real recorded attempt layout, located as reuse checking does.
+            attempt = ExecutionLayout(self.root / name, "system-a", "freq", "target-" + name, "attempt_001")
+            work, record_path = attempt.working_directory, attempt.metadata_path("job.json")
+        else:
+            attempt, work = None, self.root / name
+            record_path = work / "job.json"
         work.mkdir(parents=True)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
         output = work / "stage.out"
         output.write_text(text, encoding="utf-8")
-        metadata = work / ("provenance" if layout else "")
-        metadata.mkdir(exist_ok=True)
         document = {
             "schema_version": 1, "execution_intent": {}, "target": {"target_id": "target-" + name},
             "attempt": {"attempt_id": "attempt-" + name}, "execution": {"status": "SUCCESS"},
             "scientific": {"status": "VALID", "stage_type": stage}, "reusable": True,
-            "execution_layout": {"working_directory": str(work)} if layout else None,
+            "execution_layout": attempt.to_dict() if attempt else None,
             "evidence": {"final_energy_hartree": -100.25, "imaginary_frequencies_cm1": list(imaginary)},
             "artifacts": {"output": {"role": "output", "path": "stage.out",
                                      "size_bytes": output.stat().st_size, "sha256": file_hash(output)}}}
-        (metadata / "job.json").write_text(json.dumps(document), encoding="utf-8")
+        record_path.write_text(json.dumps(document), encoding="utf-8")
+        self.paths = getattr(self, "paths", {}) | {name: record_path}
         return output
 
     def rows(self):
@@ -89,7 +96,8 @@ class SummarizeTests(unittest.TestCase):
         self.record("freq", FRONTIER_OUTPUT + THERMO, imaginary=(-12.5,))
         self.record("layout", FRONTIER_OUTPUT + THERMO, layout=True)
         rows = self.rows()
-        self.assertEqual(set(rows), {"freq/job.json", "layout/provenance/job.json"})
+        layout_record = str(self.paths["layout"].relative_to(self.root))
+        self.assertEqual(set(rows), {"freq/job.json", layout_record})
         row = rows["freq/job.json"]
         self.assertEqual((row["output_status"], row["thermochemistry_status"], row["gap_status"]),
                          ("VERIFIED", "COMPLETE", "RESTRICTED_FRONTIER"))
@@ -97,7 +105,8 @@ class SummarizeTests(unittest.TestCase):
                          ("-307.34022636", "0.10418456", "298.15"))
         self.assertEqual((row["imaginary_frequency_count"], row["quasi_rrho"]), (1, "True"))
         self.assertAlmostEqual(row["homo_lumo_gap_ev"], 5.4422, places=3)
-        self.assertEqual(rows["layout/provenance/job.json"]["output_status"], "VERIFIED")
+        self.assertEqual((rows[layout_record]["output_status"], rows[layout_record]["thermochemistry_status"]),
+                         ("VERIFIED", "COMPLETE"))
         self.assertEqual(list(row), list(COLUMNS))
 
     def test_changed_repeated_and_foreign_records_are_never_reinterpreted(self):
@@ -109,9 +118,14 @@ class SummarizeTests(unittest.TestCase):
         (self.root / "manifest" / "job.json").write_text(json.dumps({"schema_version": 1, "id": "J1"}))
         (self.root / "broken").mkdir()
         (self.root / "broken" / "job.json").write_text("{not json")
+        self.record("bad-layout", FRONTIER_OUTPUT)
+        bad = json.loads(self.paths["bad-layout"].read_text())
+        bad["execution_layout"] = {"working_directory": "/not/a/layout"}
+        self.paths["bad-layout"].write_text(json.dumps(bad))
         result = summarize(self.root)
         rows = {row["record"]: row for row in result["rows"]}
         self.assertEqual(result["skipped_records"], 2)
+        self.assertEqual(rows["bad-layout/job.json"]["output_status"], "UNRESOLVED")
         self.assertEqual((rows["changed/job.json"]["output_status"], rows["changed/job.json"]["thermochemistry_status"],
                           rows["changed/job.json"]["final_gibbs_free_energy"]), ("CHANGED", "NOT_READ", None))
         self.assertEqual((rows["twice/job.json"]["thermochemistry_status"],
@@ -119,6 +133,9 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(rows["no-thermo/job.json"]["thermochemistry_status"], "NONE")
         self.record("partial", FRONTIER_OUTPUT.replace("ORCA TERMINATED NORMALLY", "") + THERMO)
         self.assertTrue(self.rows()["partial/job.json"]["gap_status"].startswith("UNAVAILABLE"))
+        with patch("cmw.molecular.orca.summary.Path.read_text", side_effect=PermissionError("denied")):
+            unreadable = summarize(self.root)  # One unreadable record never aborts the table.
+        self.assertEqual((unreadable["rows"], unreadable["skipped_records"]), ([], 7))
 
     def test_csv_is_new_exact_and_keeps_printed_numbers(self):
         self.record("freq", FRONTIER_OUTPUT + THERMO)
