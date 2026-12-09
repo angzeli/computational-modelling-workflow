@@ -419,6 +419,7 @@ _JOB_HELP = {
     "release": "let a held pending job be dispatched again",
     "move": "set a pending job's position in the dispatch order",
     "cancel": "cancel a pending job, or terminate a running one with --yes",
+    "wait": "block until one job ends; exit 0 Done, 1 Fail, 3 Cancelled, 75 Unknown/unverifiable, 124 timeout; reads only",
 }
 _JOB_ID_HELP = "job ID as shown by status: J1.1, the short J1, the number 1, or a renamed label such as M1.1"
 _JOBS_EPILOG = """daily loop:
@@ -427,6 +428,7 @@ _JOBS_EPILOG = """daily loop:
   cmw jobs start                     start the controller and dispatch
   cmw jobs show J1.1                 one job's record
   cmw jobs logs J1.1 --stream stderr
+  cmw jobs wait J1.1 --timeout 3600  block until it ends; the exit code is the outcome
   cmw jobs hold J2.1 / release J2.1 / move J3.1 1 / cancel J3.1
 
 --state, --node, --queue and --nodes-config may come before or after the
@@ -651,6 +653,14 @@ def register(subcommands):
             command.add_argument("--stream", choices=("stdout", "stderr"), default="stdout")
             command.add_argument("--bytes", type=int, default=16384)
         command.set_defaults(handler=handle)
+    wait = operations.add_parser("wait", help=_JOB_HELP["wait"])
+    wait.add_argument("job_id", help=_JOB_ID_HELP)
+    wait.add_argument("--timeout", type=float, help="give up after SECONDS with exit 124; default: no limit")
+    wait.add_argument("--interval", type=float,
+                      help="SECONDS between reads: default 5, minimum 1; with --node, the node's poll interval or more")
+    wait.add_argument("--expected-attempt-id", help="exit 2 unless the job is still this attempt")
+    wait.add_argument("--json", action="store_true", help="machine-readable output")
+    wait.set_defaults(handler=handle)
 
     for name in ("suspend", "continue"):
         command = operations.add_parser(name, help=f"request {name} of a supported original managed attempt",
@@ -1102,6 +1112,9 @@ def handle(args):
             print(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False) if args.json else
                   safe_text(readiness_text(result) if args.preview else submission_text(result)))
             return 0
+        if operation == "wait":
+            from .wait import local
+            return local(store, args)
         if operation == "ownership":
             return inspect_ownership(store, args)
         if operation == "observe":

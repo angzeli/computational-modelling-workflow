@@ -914,6 +914,29 @@ quality. CHECK is hidden from the main table and details say Not evaluated.
 Existing runner validation still runs; Jobs does not copy unrelated check results
 or introduce new scientific gates.
 
+### Waiting for a job to end
+
+`cmw jobs wait JOB [--timeout SECONDS] [--interval SECONDS] [--expected-attempt-id ID] [--json]`
+blocks until the job ends and returns its outcome as the exit code:
+
+| Exit | Outcome |
+| --- | --- |
+| 0 | Done |
+| 1 | Fail |
+| 3 | Cancelled |
+| 75 | Unknown, or the record stayed unreadable for three reads in a row |
+| 124 | `--timeout` reached; the last read is taken at the deadline |
+| 2 | No such job, an invalid option, or the attempt is not (or no longer) the one waited on |
+| 130 | Interrupted |
+
+It only reads: each poll is one read of the job record, with no process scan,
+history projection, reconciliation, start or release. Reads are 5 s apart by
+default (minimum 1 s). With `--node`, it uses the node's `lookup` operation no
+faster than the node's poll interval; scheduler-backed nodes refuse `lookup`.
+A held job is waited on, with one notice on stderr. There is no default timeout.
+An Unknown job ends the wait at once: inspect it with `observe` before acting.
+As above, Done is the execution outcome, not scientific validity.
+
 Default `--on-failure pause` stops later dispatch after Fail. Explicit
 `--on-failure continue` allows independent subsequent commands to run after a
 confirmed failure. It never bypasses Unknown or unconfirmed cancellation.
