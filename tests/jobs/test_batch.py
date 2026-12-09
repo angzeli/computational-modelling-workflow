@@ -30,6 +30,8 @@ class BatchTests(unittest.TestCase):
             path.write_text(f'1\n{name}\nH 0 0 0\n')
             self.structures.append({'name': name, 'path': str(path),
                                     'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+        self.config = self.root / 'config.json'
+        self.config.write_text('{"reviewed": 1}\n')
         self.batch = {'schema': 1, 'batch_id': str(uuid4()), 'engine': 'ORCA', 'name': 'aromatics', 'intent': 'held',
                       'resources': {'cpus': 1, 'memory_gib': 1, 'mpi_ranks': 1, 'threads_per_rank': 1},
                       'runtime': {}, 'batch_root': str(self.root / 'runs'),
@@ -37,7 +39,7 @@ class BatchTests(unittest.TestCase):
                       'structures': self.structures}
         self.spec_path = self.root / 'batch.json'
         self.write()
-        self.checked_specs, self.fail_prepare = [], set()
+        self.checked_specs, self.fail_prepare, self.edit_config_while_preparing = [], set(), False
         engine = SimpleNamespace(check=self.checked, prepare=self.prepared)
         patcher = patch.object(molecular, '_engine', return_value=engine)
         patcher.start()
@@ -50,12 +52,20 @@ class BatchTests(unittest.TestCase):
         self.checked_specs.append(spec)
         return {'status': 'READY', 'findings': [], 'plan': {
             'argv': [sys.executable, '-c', "print('harmless')"], 'env': {}, 'cwd': spec['workdir'],
-            'progress_sources': [], 'dependencies': [file_identity(Path(spec['scientific']['structure']))]}}
+            'progress_sources': [], 'dependencies': self.identities(spec)}}
+
+    def identities(self, spec):
+        return [file_identity(Path(spec['scientific']['structure'])), file_identity(self.config)]
 
     def prepared(self, spec, checked):
         name = Path(spec['workdir']).name
         if name in self.fail_prepare:
             raise JobsError(f'synthetic preparation failure for {name}')
+        if self.edit_config_while_preparing:
+            # As ORCA's prepare re-reads the configuration: an edit after the approved check
+            # yields a self-consistent plan with different identities.
+            self.config.write_text('{"reviewed": 2}\n')
+            return {**checked['plan'], 'dependencies': self.identities(spec)}
         return checked['plan']
 
     def cli(self, *args):
@@ -111,6 +121,39 @@ class BatchTests(unittest.TestCase):
         self.assertEqual({row['name']: row['status'] for row in blocked['rows']},
                          {'phenol': 'REGISTERED', 'anisole': 'REGISTERED', 'phenol2': 'ERROR'})
         self.assertEqual(batch.register(self.store, self.spec_path, blocked['digest'])['status'], 'BLOCKED')
+
+    def test_approval_binds_configuration_contents(self):
+        digest = batch.plan(self.store, self.spec_path)['digest']
+        self.config.write_text('{"reviewed": 2}\n')
+        refused = batch.register(self.store, self.spec_path, digest)
+        self.assertEqual(refused['status'], 'DIGEST_MISMATCH')
+        self.assertEqual(self.store.snapshot()['jobs'], [])
+        self.config.write_text('{"reviewed": 1}\n')
+        self.edit_config_while_preparing = True
+        raced = batch.register(self.store, self.spec_path, digest)
+        self.assertEqual(raced['status'], 'PARTIAL')
+        self.assertIn('approved review', raced['rows'][0]['findings'][0]['message'])
+        self.assertEqual(raced['counts'], {'FAILED': 2})
+        self.assertEqual(self.store.snapshot()['jobs'], [])
+
+    def test_registered_rows_must_match_the_declared_structure_and_configuration(self):
+        digest = batch.plan(self.store, self.spec_path)['digest']
+        self.assertEqual(batch.register(self.store, self.spec_path, digest)['status'], 'REGISTERED')
+        phenol = Path(self.structures[0]['path'])
+        phenol.write_text('1\nreplaced\nH 0 0 2\n')
+        self.batch['structures'] = [{**self.structures[0], 'sha256': hashlib.sha256(phenol.read_bytes()).hexdigest()},
+                                    self.structures[1]]
+        self.write()
+        replaced = batch.plan(self.store, self.spec_path)
+        self.assertEqual([row['status'] for row in replaced['rows']], ['CONFLICT', 'REGISTERED'])
+        self.assertEqual(batch.register(self.store, self.spec_path, replaced['digest'])['status'], 'BLOCKED')
+        self.batch['structures'] = self.structures
+        self.write()
+        self.config.write_text('{"reviewed": 2}\n')
+        edited = batch.plan(self.store, self.spec_path)
+        self.assertEqual(edited['counts'], {'CONFLICT': 2})
+        self.assertIn('configuration changed', edited['rows'][1]['findings'][0]['message'])
+        self.assertEqual(len(self.store.snapshot()['jobs']), 2)
 
     def test_invalid_batches_and_remote_selection_are_refused(self):
         variants = [

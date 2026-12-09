@@ -82,11 +82,18 @@ directory `batch_root/name`, and job name `<batch name>/<name>`. Names are 1–6
 `opt+freq` and `opt+freq+sp`.
 
 - `plan` checks every structure's SHA-256 and runs the ordinary read-only check on
-  each derived submission. It prints one row per structure and a digest over the batch
-  and every derived submission, and writes nothing.
+  each derived submission. It prints one row per structure and a digest, and writes
+  nothing. The digest covers the batch, every derived submission and each job's
+  dependency identities as the check reports them (structure, workflow configuration
+  and runtime files), so editing any of them after review invalidates the approval.
 - `register` recomputes the plan. It refuses unless the digest is the approved one and
   every row is `READY` (or already registered). Each job is then registered on Hold
-  with the existing `submit` path; nothing is released or started.
+  with the existing `submit` path, from exactly the approved check: if preparation
+  yields any different dependency identity, that job is not registered. Nothing is
+  released or started.
+- A row already registered is `REGISTERED` only while its job recorded the structure
+  SHA-256 the batch declares and the current configuration; otherwise it is
+  `CONFLICT`, and a changed structure or configuration needs a new batch.
 - Rows end as `REGISTERED`, `REPLAYED` or `FAILED`. A partial batch exits 2; fixing
   the cause and rerunning the same `register` command resumes it, replaying the jobs
   already registered. A working directory that a failed preparation left empty is

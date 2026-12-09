@@ -9,9 +9,12 @@ this module only derives those submissions and calls ``molecular.check`` and
 * working directory: ``batch_root/<structure name>``, new or empty;
 * job name: ``<batch name>/<structure name>``.
 
-Planning writes nothing. Registration recomputes the plan, refuses unless its
-digest is the approved one and every row is ready, and registers each job on
-Hold. Nothing is released or started.
+The digest also covers every job's dependency identities as the ordinary
+check reports them (structure, workflow configuration and runtime files), so
+an edited file invalidates the approval. Planning writes nothing.
+Registration recomputes the plan, refuses unless its digest is the approved
+one and every row is ready, and registers each job on Hold from exactly that
+approved check. Nothing is released or started.
 """
 from __future__ import annotations
 
@@ -87,38 +90,68 @@ def _specs(batch):
             for item in batch['structures']]
 
 
-def _row(store, item, spec):
+def _identities(dependencies):
+    return {str(Path(item['path']).resolve()): item['sha256'] for item in dependencies}
+
+
+def _row(store, item, spec, config):
+    """One plan row, and the READY check that approves it (None otherwise)."""
     from .runner_assets import file_identity
     row = {'name': item['name'], 'request_id': spec['request_id'], 'job_name': spec['name'],
-           'workdir': spec['workdir'], 'findings': []}
+           'workdir': spec['workdir'], 'findings': [], 'dependencies': []}
+
+    def refused(status, message):
+        return {**row, 'status': status, 'findings': [{'message': message}]}, None
+
+    structure = str(Path(item['path']).resolve())
     previous = molecular.lookup_request(store, spec['request_id'])
     if previous is not None:
         if previous['molecular_submission']['digest'] != molecular.digest(spec):
-            return {**row, 'status': 'CONFLICT',
-                    'findings': [{'message': 'Request ID already belongs to a different submission'}]}
-        return {**row, 'status': 'REGISTERED', 'job_id': previous['display_id']}
+            return refused('CONFLICT', 'Request ID already belongs to a different submission')
+        dependencies = previous['molecular_submission']['plan']['dependencies']
+        recorded = _identities(dependencies)
+        if recorded.get(structure) != item['sha256']:
+            return refused('CONFLICT', 'The registered job used a different structure than the batch declares')
+        if config is None or recorded.get(config[0]) != config[1]:
+            return refused('CONFLICT', 'The workflow configuration changed since this job was registered')
+        return {**row, 'status': 'REGISTERED', 'job_id': previous['display_id'],
+                'dependencies': [{'path': d['path'], 'sha256': d['sha256']} for d in dependencies]}, None
     try:
         identity = file_identity(item['path'])
     except (OSError, ValueError) as exc:
-        return {**row, 'status': 'ERROR', 'findings': [{'message': f'Structure unreadable: {exc}'}]}
+        return refused('ERROR', f'Structure unreadable: {exc}')
     if identity['sha256'] != item['sha256']:
-        return {**row, 'status': 'ERROR', 'findings': [{'message': 'Structure SHA-256 differs from the batch file'}]}
+        return refused('ERROR', 'Structure SHA-256 differs from the batch file')
     workdir = Path(spec['workdir'])
     # As molecular.prepare: an empty directory (left by a failed preparation) is reused, anything else is kept.
     if workdir.is_symlink() or (workdir.exists() and (not workdir.is_dir() or any(workdir.iterdir()))):
-        return {**row, 'status': 'EXISTS', 'findings': [{'message': 'Working directory exists and is not empty'}]}
+        return refused('EXISTS', 'Working directory exists and is not empty')
     checked = molecular.check(spec)
-    return {**row, 'status': checked['status'], 'findings': checked.get('findings', [])}
+    if checked['status'] != 'READY':
+        return {**row, 'status': checked['status'], 'findings': checked.get('findings', [])}, None
+    dependencies = checked['plan']['dependencies']
+    if _identities(dependencies).get(structure) != item['sha256']:
+        return refused('ERROR', 'The checked structure differs from the batch file SHA-256')
+    return {**row, 'status': 'READY', 'findings': checked.get('findings', []),
+            'dependencies': [{'path': d['path'], 'sha256': d['sha256']} for d in dependencies]}, checked
 
 
 def _plan(store, path):
     from .locations import read_location_metadata
+    from .runner_assets import file_identity
     batch = normalize(read_location_metadata(path, max_bytes=_LIMIT))
     specs = _specs(batch)
     for spec in specs:
         molecular.normalize(spec)  # every derived submission must itself be valid
-    digest = stable_hash({'schema': 1, 'batch': batch, 'jobs': specs})
-    rows = [_row(store, item, spec) for item, spec in zip(batch['structures'], specs)]
+    try:
+        identity = file_identity(batch['scientific']['config'])
+        config = (str(Path(identity['path']).resolve()), identity['sha256'])
+    except (OSError, ValueError):
+        config = None  # new rows report it through the ordinary check
+    planned = [_row(store, item, spec, config) for item, spec in zip(batch['structures'], specs)]
+    rows, checks = [row for row, _ in planned], [checked for _, checked in planned]
+    digest = stable_hash({'schema': 1, 'batch': batch, 'jobs': specs,
+                          'dependencies': [row['dependencies'] for row in rows]})
     ready = all(row['status'] in {'READY', 'REGISTERED'} for row in rows)
     result = {'schema': 1, 'status': 'READY' if ready else 'BLOCKED', 'batch_id': batch['batch_id'],
               'name': batch['name'], 'profile': batch['scientific']['profile'], 'digest': digest,
@@ -126,7 +159,7 @@ def _plan(store, path):
                          for status in sorted({row['status'] for row in rows})},
               'rows': rows, 'intent': 'Hold',
               'execution': 'Registration holds every job; release and dispatch are separate'}
-    return result, specs
+    return result, specs, checks
 
 
 def plan(store, path):
@@ -136,15 +169,16 @@ def plan(store, path):
 
 def register(store, path, approved_digest):
     """Register every planned job on Hold, only for the approved digest and a fully ready plan."""
-    planned, specs = _plan(store, path)
+    planned, specs, checks = _plan(store, path)
     if approved_digest != planned['digest']:
         return {**planned, 'status': 'DIGEST_MISMATCH', 'approved_digest': approved_digest}
     if planned['status'] != 'READY':
         return planned
     rows = []
-    for row, spec in zip(planned['rows'], specs):
+    for row, spec, checked in zip(planned['rows'], specs, checks):
         try:
-            result = molecular.submit(store, spec)
+            # A READY row registers from exactly its approved check; a REGISTERED row replays.
+            result = molecular.submit(store, spec, checked=checked)
         except (OSError, ValueError, KeyError, TypeError, JobsError) as exc:
             rows.append({**row, 'status': 'FAILED', 'findings': [{'message': str(exc)}]})
             continue
