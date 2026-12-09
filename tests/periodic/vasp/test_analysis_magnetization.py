@@ -60,6 +60,10 @@ class SiteMagnetizationTests(unittest.TestCase):
         self.assertEqual(absent["findings"][0]["code"], "magnetization_table_absent")
         truncated = self.run_with(TABLE.split("-" * 50)[0])
         self.assertEqual(truncated["findings"][0]["code"], "magnetization_table_incomplete")
+        # A copy cut off before its tot row, immediately followed by a complete copy.
+        unfinished = TABLE[:TABLE.rindex("tot")].rstrip("\n -") + "\n"
+        replaced = self.run_with(unfinished + TABLE)
+        self.assertEqual(replaced["findings"][0]["code"], "magnetization_table_incomplete")
 
     def test_tables_stay_out_of_history_and_cli_names_the_metric(self):
         self.run_with(TABLE, TABLE)

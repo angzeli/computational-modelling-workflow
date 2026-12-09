@@ -107,6 +107,8 @@ def _magnetization_line(evaluation: dict, line) -> bool:
     text = line.text
     header = _MAGNETIZATION.match(text)
     if header:
+        if "_magnetization_table" in evaluation:  # an unfinished copy stays as incomplete evidence
+            evaluation.setdefault("site_magnetization_tables", []).append(evaluation.pop("_magnetization_table"))
         evaluation["_magnetization_table"] = {"axis": header[1], "columns": None, "rows": [], "total": None,
                                               "complete": False, "reference": reference(line)}
         return True
