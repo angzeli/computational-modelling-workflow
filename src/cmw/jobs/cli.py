@@ -511,7 +511,8 @@ def register(subcommands):
     viewer = operations.add_parser("annotations", help="show a manifest job's annotations and their history; read-only",
         description="Run the integrity check for one native (J<n>) or backfilled job and show its current label, "
                     "purpose, system, outcome and note, with each receipt-matched annotation event (sequence, "
-                    "timestamp, author node, changed fields). Exit 0 when the job verifies, 2 otherwise.")
+                    "timestamp, author node, changed fields). Exit 0 when the job and the project verify, 2 otherwise "
+                    "(as `check` for that ID).")
     viewer.add_argument("job_id", metavar="ID", help="native J<n> or backfilled NODE/QUEUE:J<n>.<m>")
     viewer.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
                              help="the owned project the job belongs to")
@@ -931,7 +932,7 @@ def _show_annotations(args):
         print(json.dumps(payload, ensure_ascii=True) if args.json else f"cmw jobs: {safe_text(exc)}")
         return 2
     print(json.dumps(view, indent=2, ensure_ascii=True) if args.json else safe_text(annotation_text(view)))
-    return 0 if view["integrity"] == "verified" else 2
+    return 0 if view["integrity"] == "verified" and view["project_integrity"] == "VERIFIED" else 2
 
 
 def _manifest_views(args):

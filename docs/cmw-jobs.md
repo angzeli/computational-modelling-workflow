@@ -683,8 +683,9 @@ cmw jobs annotate J28 --manifest-project ROOT --outcome checkpoint-only \
   a native `J<n>` or a backfilled `NODE/QUEUE:J<n>.<m>`. It runs the integrity check for
   that one job and shows the current values with every receipt-matched event
   (sequence, timestamp, author node, changed fields; an empty value is a clear).
-  Annotations that do not match their receipts are not shown. Exit 0 when the job
-  verifies, 2 otherwise.
+  Annotations that do not match their receipts are not shown. Project-level errors
+  (a damaged journal, a foreign ledger) are shown too. Exit 0 when the job and the
+  project verify, 2 otherwise, as `check` for that ID.
 
 **Integrity check (Phase 3b).** On the project owner, verify native manifests against
 their permanent anchors without writing anything:

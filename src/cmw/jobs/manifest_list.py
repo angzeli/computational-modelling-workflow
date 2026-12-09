@@ -91,7 +91,9 @@ def annotation_view(store, root, job_id):
         current, events = dict.fromkeys(FIELDS), []  # a verified job.json that was never annotated
     else:
         current, events = None, []  # unverified: nothing is shown
+    # Project-level errors (a damaged journal, a foreign ledger) fail `check` for this ID too.
     return {'schema': 1, 'project': result['project'], 'id': job['id'], 'integrity': job['status'],
+            'project_integrity': result['status'], 'project_findings': result['findings'],
             'revision': job.get('annotation_revision', 0 if current is not None else None),
             'current': current,
             'history': [{'sequence': event['sequence'], 'timestamp': event['timestamp'],
@@ -103,7 +105,8 @@ def annotation_view(store, root, job_id):
 
 def annotation_text(view):
     from .cli import name_text
-    lines = [f'{view["id"]} · integrity {view["integrity"]} · annotation revision {view["revision"]}']
+    lines = [f'{view["id"]} · integrity {view["integrity"]} · project {view["project_integrity"]} '
+             f'· annotation revision {view["revision"]}']
     if view['current'] is None:
         lines.append('  Annotations are not shown: they could not be verified against their receipts.')
     else:
@@ -114,7 +117,7 @@ def annotation_text(view):
             changes = ', '.join(f'{key}={name_text(value)[:40]}' if value else f'{key} cleared'
                                 for key, value in event['changes'].items())
             lines.append(f'  {event["sequence"]}  {event["timestamp"]}  author {event["author_node"]}  {changes}')
-    lines += [f'  {item["level"]} {item["code"]}: {item["message"]}' for item in view['findings']
-              if item['level'] == 'error']
+    lines += [f'  {item["level"]} {item["code"]}: {item["message"]}'
+              for item in (*view['project_findings'], *view['findings']) if item['level'] == 'error']
     return '\n'.join(lines)
 

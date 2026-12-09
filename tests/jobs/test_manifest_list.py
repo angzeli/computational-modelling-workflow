@@ -1,6 +1,7 @@
 """Owner-side manifest listing (#41 Phase 3c): numeric order, exact filters, integrity on every row."""
 import json
 import unittest
+from unittest.mock import patch
 
 from cmw.jobs import manifest_annotations, manifest_list, manifests
 from cmw.periodic.vasp import scf_classifier
@@ -123,6 +124,18 @@ class ManifestListTests(test_manifest_check.ManifestCheckTests):
         code, output = run_jobs(['annotations', 'J1', '--manifest-project', str(self.project)], self.base / 'state')
         self.assertEqual(code, 0)
         self.assertIn('outcome=superseded, note cleared', output)
+
+    def test_annotation_viewer_reports_project_integrity_errors(self):
+        self.populate()
+        damaged = {'project': 'p', 'root': 'r', 'status': 'FAILED', 'errors': 1,
+                   'findings': [{'level': 'error', 'code': 'journal_damaged', 'message': 'tail damaged'}],
+                   'jobs': [{'id': 'J1', 'status': 'verified', 'job_sha256': 'x', 'findings': [],
+                             'annotations': dict.fromkeys(manifest_annotations.FIELDS), 'annotation_events': []}]}
+        with patch.object(manifest_list, 'check', return_value=damaged):
+            code, output = run_jobs(['annotations', 'J1', '--manifest-project', str(self.project)],
+                                    self.base / 'state')
+        self.assertEqual(code, 2)
+        self.assertIn('error journal_damaged: tail damaged', output)
 
     def test_vocabularies_match_their_sources(self):
         self.assertEqual(manifest_list.SCF_RESULTS, scf_classifier.RESULTS)
