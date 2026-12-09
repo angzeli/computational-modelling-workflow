@@ -522,3 +522,19 @@ def analyze_spectrum(spectrum: dict, settings: dict, *, occupation_tolerance: fl
     else:
         result["status"] = "PASS"
     return result
+
+
+MAX_KPOINTS_BYTES = 1024 * 1024
+
+
+def read_kpoints_path(path: str | Path) -> dict:
+    """Read a line-mode KPOINTS band path with its source record; never infers a path."""
+    from .inputs import parse_kpoints_path
+
+    reader = SnapshotReader(path, "KPOINTS", max_bytes=MAX_KPOINTS_BYTES)
+    with reader:
+        text = "".join(line.text for line in reader)
+    if reader.record["coverage"] != "complete":
+        raise ValueError("KPOINTS was not read completely")
+    return {"path": parse_kpoints_path(text), "source": reader.record}
+

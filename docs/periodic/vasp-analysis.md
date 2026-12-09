@@ -124,6 +124,21 @@ they need not represent an experimental chemical potential. See
 [EFERMI](https://vasp.at/wiki/EFERMI). XML can print coarser eigenvalues than
 EIGENVAL or the OUTCAR summary; do not report spurious extra precision.
 
+## Band paths
+
+`--only band-path` reads a line-mode KPOINTS file (reciprocal coordinates only;
+`--kpoints PATH` overrides `RUN/KPOINTS`) and checks that the printed EIGENVAL k
+points are exactly its ordered interpolation in the OUTCAR cell, using
+`cmw.analysis.electronic.prepare_path`. The value gives each segment's endpoints
+and labels as printed, its k-point slice in EIGENVAL order, cumulative distances in
+inverse angstrom and the segments that start a new branch. Labels are copied, never
+normalised. A k-point list that is not that interpolation is `FAIL`; a Cartesian
+path is refused because reading it would need an assumed lattice. This is a path
+mapping only: it makes no SCF, gap or acceptance assessment, so it also applies to
+non-self-consistent (`ICHARG = 11`) band runs, whose `ICHARG` is reported.
+Preparation checks are unchanged: `vasp check-inputs` still reports line mode as
+unsupported.
+
 ## Vacuum references
 
 Native LVACPOTAV upper/lower records and warnings stay separate. Supported
@@ -211,6 +226,7 @@ diagnostic mode. See [LOCPOT](https://vasp.at/wiki/LOCPOT),
 cmw vasp analyze-scf RUN_DIRECTORY --json
 cmw vasp analyze-scf RUN_DIRECTORY --only history,convergence,timing --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only fermi,vbm,cbm,gap --json
+cmw vasp analyze-electronic RUN_DIRECTORY --only band-path --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only work-function --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only gap --eigenvalue-source eigenval --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only vacuum,work-function \
