@@ -155,7 +155,7 @@ none of these.
 
 | Task | Entry point | Status and key boundary | Contract |
 | --- | --- | --- | --- |
-| Prepare DOS/projection/band-path arrays | `cmw.analysis.electronic`; band paths from VASP line-mode KPOINTS via `cmw vasp analyze-electronic --only band-path` | IMPLEMENTED (API); caller owns plotting; the band-path reader is a mapping check only | [Guide](docs/electronic-arrays.md) |
+| Prepare DOS/projection/band-path arrays | `cmw.analysis.electronic`; band paths from VASP line-mode KPOINTS via `cmw vasp analyze-electronic --only band-path`; VASP total and projected DOS via `cmw vasp analyze-electronic --only dos` | IMPLEMENTED (API); caller owns reference, grouping and plotting; the band-path reader is a mapping check only; the DOS reader keeps printed field names and applies no Fermi shift | [Guide](docs/electronic-arrays.md) |
 | Normalize/join excited-state results | `normalize_tda_manifold`, `join_excited_state_tables` | IMPLEMENTED (API) | [State contract](docs/molecular/orca-6.1-tda-excited-states.md) |
 | End-to-end periodic result reporting | VASP evidence/finalization plus array preparation | PARTIAL; general readers and reports not implemented | [Result contract](docs/periodic/vasp-result-evidence.md) |
 

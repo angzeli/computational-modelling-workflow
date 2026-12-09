@@ -11,7 +11,7 @@ from .results import _same_printed, compare_geometry
 
 __all__ = ["AnalysisContext", "get_fermi_level", "get_vbm", "get_cbm", "get_band_gap",
            "get_vacuum_level", "get_work_function", "get_ionization_energy", "get_electron_affinity",
-           "get_band_path"]
+           "get_band_path", "get_dos"]
 
 
 def _status(*statuses: str) -> str:
@@ -523,4 +523,66 @@ def _band_path(ctx):
 def get_band_path(run: str | Path | AnalysisContext, **options) -> dict:
     """Line-mode KPOINTS path and its distances, aligned with the EIGENVAL k-point order."""
     return metric_call(run, "band_path", _band_path, options)
+
+
+def _dos_columns(rows, fields):
+    return {field: [row[index] for row in rows] for index, field in enumerate(fields)}
+
+
+def _dos(ctx):
+    """Total and projected DOS of the selected evaluation, shaped for the array API."""
+    from .analysis_spectra import read_xml
+
+    convention = ("vasprun.xml total and projected DOS of the selected evaluation; field names as printed "
+                  "(padding stripped); the Fermi level is reported, never applied")
+    qualifications = ["Read only: no SCF, convergence, smearing or acceptance assessment is made."]
+
+    def unknown(code, **extra):
+        return ctx.result("dos", None, status="UNKNOWN", units="eV", convention=convention,
+                          findings=[{"code": code, **extra}], qualifications=qualifications)
+
+    data = ctx.read("xml_dos", "vasprun.xml", lambda p: read_xml(
+        p, evaluation_index=ctx.selected()["index"], include_spectrum=False, include_dos=True))
+    dos = data.get("dos")
+    if dos is None or (dos["total"] is None and not dos["exceeded"]):
+        return unknown("xml.dos_absent")
+    if dos["exceeded"]:
+        return unknown("xml.dos_exceeds_bound")
+    if not dos["complete"]:
+        return unknown("xml.incomplete_or_invalid", detail=data["findings"])
+    total = dos["total"]
+    if not total["fields"] or total["fields"][0] != "energy" or not total["spins"]:
+        return unknown("xml.dos_layout_unsupported")
+    spins = {spin: _dos_columns(rows, total["fields"]) for spin, rows in total["spins"].items()}
+    energies = next(iter(spins.values()))["energy"]
+    grids = [columns["energy"] for columns in spins.values()]
+    partial = None
+    if dos["partial"] is not None:
+        fields = dos["partial"]["fields"]
+        if not fields or fields[0] != "energy":
+            return unknown("xml.dos_layout_unsupported")
+        sites = []
+        elements = data.get("elements", [])
+        for index, ion in enumerate(dos["partial"]["ions"]):
+            channels = {spin: _dos_columns(rows, fields) for spin, rows in ion.items()}
+            grids += [columns["energy"] for columns in channels.values()]
+            sites.append({"ion": index + 1, "element": elements[index] if len(elements) == len(dos["partial"]["ions"]) else None,
+                          "spins": {spin: {k: v for k, v in columns.items() if k != "energy"}
+                                    for spin, columns in channels.items()}})
+        partial = {"fields": fields[1:], "sites": sites}
+    if any(grid != energies for grid in grids):
+        return ctx.result("dos", None, status="FAIL", units="eV", convention=convention,
+                          findings=[{"code": "dos_energy_grids_differ"}], qualifications=qualifications)
+    value = {"energies_ev": energies, "fermi_level_ev": dos["fermi"]["printed"] if dos["fermi"] else None,
+             "total": {"fields": total["fields"][1:],
+                       "spins": {spin: {k: v for k, v in columns.items() if k != "energy"}
+                                 for spin, columns in spins.items()}},
+             "partial": partial, "evaluation_index": dos["evaluation_index"]}
+    return ctx.result("dos", value, status="PASS", units="eV", convention=convention,
+                      qualifications=qualifications)
+
+
+def get_dos(run: str | Path | AnalysisContext, **options) -> dict:
+    """Total and projected DOS arrays for prepare_dos and aggregate_projections."""
+    return metric_call(run, "dos", _dos, options)
 

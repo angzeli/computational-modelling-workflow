@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "statement": "XML lines were copied verbatim from the listed VASP output without numerical editing; only whole lines were selected.",
+  "fixtures": [
+    {
+      "reduced_fixture": "vasp_6_6_1_dos_excerpt.xml",
+      "reduced_fixture_sha256": "faa4ac22ba71b3ac0ee5085821a654f4400b77cd57bb03895b8751e95948fe84",
+      "reduced_fixture_size_bytes": 2796,
+      "source_description": "VASP 6.6.1 vasprun.xml (ISPIN = 1, LORBIT = 11) of a k-point convergence calculation run by the repository owner.",
+      "source_sha256": "6b3f7e59b3a5df5cf340f93b12c4b8b7644313ba6c757e055586efed3c17f0fe",
+      "source_size_bytes": 1797738,
+      "retained_section_headings": ["dos", "total", "partial"],
+      "extraction_method": "sed selection of whole source lines, in original order: 3106-3116 (dos header, Fermi level and total-DOS fields), 3329-3334 (six total-DOS rows near the Fermi level), 3418-3439 (total closing tags, partial-DOS fields and the ion 1 spin 1 opening), 3652-3657 (the same six energies for ion 1), 3741-3744 (ion 1 closing and ion 2 opening), 3957-3962 (the same six energies for ion 2), 4046-4047 (ion 2 closing) and 5573-5576 (partial and dos closing tags). Ions 3-7 and all other energy rows are omitted."
+    }
+  ]
+}

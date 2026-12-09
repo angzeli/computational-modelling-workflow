@@ -24,6 +24,11 @@ classification, labels, styles and export remain caller responsibilities.
 For VASP band runs, `cmw vasp analyze-electronic RUN --only band-path` reads a
 line-mode KPOINTS file and returns `prepare_path`'s distances and segment slices
 in EIGENVAL k-point order; see [VASP analysis](periodic/vasp-analysis.md#band-paths).
+
+For VASP runs, `cmw vasp analyze-electronic RUN --only dos` returns the energy grid,
+total DOS per spin set and projected DOS per ion in exactly the shapes
+`prepare_dos` and `aggregate_projections` take; see
+[VASP analysis](periodic/vasp-analysis.md#density-of-states).
 No spin channel is invented, mirrored or doubled by this API.
 
 Run synthetic tests with `python -m unittest discover -s tests -p test_electronic_arrays.py`.

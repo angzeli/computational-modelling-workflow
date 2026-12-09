@@ -40,14 +40,31 @@ def _numbers(text: str, count: int) -> list[float]:
     return finite_array(values, ndim=1, name="native numeric row").tolist()
 
 
+# Bound on retained DOS numbers (all spins, ions and fields of one calculation).
+MAX_DOS_VALUES = 8_000_000
+
+
+def _dos_row(text: str, width: int) -> list[float]:
+    """One DOS row as finite floats; DOS values are arrays, not printed evidence."""
+    tokens = text.split()
+    if len(tokens) != width:
+        raise ValueError(f"expected {width} DOS columns")
+    values = [float(token) for token in tokens]
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("non-finite DOS value")
+    return values
+
+
 def read_xml(path: str | Path, evaluation_index: int | None = None, *,
-             include_spectrum: bool = True) -> dict:
-    """Stream selected XML evidence, discarding DOS/projector/grid payloads.
+             include_spectrum: bool = True, include_dos: bool = False) -> dict:
+    """Stream selected XML evidence, discarding projector/grid payloads.
 
     Only the selected calculation's eigenvalues survive; when no selection is
     supplied the latest chronological calculation is selected, even if partial.
     Earlier calculation identities and energies remain available for matching.
-    No ElementTree subtree or complete source text is retained.
+    With ``include_dos`` the selected calculation's total and projected DOS are
+    kept as ``result["dos"]``, with field names as printed; otherwise DOS rows
+    are discarded. No ElementTree subtree or complete source text is retained.
     """
     if evaluation_index is not None and (isinstance(evaluation_index, bool)
                                         or not isinstance(evaluation_index, int) or evaluation_index < 0):
@@ -67,9 +84,12 @@ def read_xml(path: str | Path, evaluation_index: int | None = None, *,
     effective_settings = set()
     closed_root = False
     atom_row = None
+    dos_section = dos_rows = None
+    dos_values = 0
 
     def consume_events():
         nonlocal calculation, structure, spin_index, kpoint_index, current_scstep, closed_root, atom_row
+        nonlocal dos_section, dos_rows, dos_values
         for event, element in parser.read_events():
             tag = element.tag
             if event == "start":
@@ -89,7 +109,18 @@ def read_xml(path: str | Path, evaluation_index: int | None = None, *,
                                    "complete": False, "spectrum": None}
                     if include_spectrum and (evaluation_index is None or evaluation_index == index):
                         calculation["spectrum"] = {"format": "xml", "eigenvalues": [], "findings": []}
+                    calculation["dos"] = None
+                    if include_dos and (evaluation_index is None or evaluation_index == index):
+                        if evaluation_index is None:
+                            for previous in result["calculations"]:
+                                previous["dos"] = None
+                        calculation["dos"] = {"total": None, "partial": None, "exceeded": False}
+                        dos_values = 0
                     result["calculations"].append(calculation)
+                elif (tag in ("total", "partial") and calculation is not None and calculation.get("dos")
+                      and not calculation["dos"]["exceeded"] and stack[-2][0] == "dos"):
+                    dos_section = {"fields": [], "spins": {}} if tag == "total" else {"fields": [], "ions": []}
+                    calculation["dos"][tag] = dos_section
                 elif tag == "structure":
                     structure = {"cell": [], "cell_tokens": [], "fractional": [],
                                  "fractional_tokens": [], "name": element.get("name"),
@@ -117,6 +148,17 @@ def read_xml(path: str | Path, evaluation_index: int | None = None, *,
                             if kpoint_index != len(eigenvalues[spin_index]):
                                 raise ValueError("XML kpoint labels are not sequential")
                             eigenvalues[spin_index].append([])
+                elif tag == "set" and dos_section is not None:
+                    comment = element.get("comment", "")
+                    if match := re.fullmatch(r"ion\s+(\d+)", comment):
+                        if int(match[1]) != len(dos_section["ions"]) + 1:
+                            raise ValueError("XML DOS ion labels are not sequential")
+                        dos_section["ions"].append({})
+                    elif re.fullmatch(r"spin\s+\d+", comment):
+                        holder = dos_section["ions"][-1] if "ions" in dos_section else dos_section["spins"]
+                        if comment in holder:
+                            raise ValueError("repeated XML DOS spin set")
+                        holder[comment] = dos_rows = []
                 continue
             tags = [t for t, _ in stack]
             text = element.text or ""
@@ -149,6 +191,19 @@ def read_xml(path: str | Path, evaluation_index: int | None = None, *,
                 elif structure is not None and array_name == "positions":
                     structure["fractional"].append(_numbers(text, 3))
                     structure["fractional_tokens"].append([number(token) for token in text.split()])
+            elif tag == "field" and dos_section is not None:
+                dos_section["fields"].append(text.strip())
+            elif tag == "r" and dos_section is not None and dos_rows is not None:
+                if not calculation["dos"]["exceeded"]:
+                    width = len(dos_section["fields"])
+                    dos_values += width
+                    if dos_values > MAX_DOS_VALUES:
+                        calculation["dos"] = {"total": None, "partial": None, "exceeded": True}
+                        dos_section = dos_rows = None
+                    else:
+                        dos_rows.append(_dos_row(text, width))
+            elif tag in ("total", "partial") and dos_section is not None:
+                dos_section = dos_rows = None
             elif tag == "c" and atom_row is not None:
                 atom_row.append(text.strip())
             elif tag == "rc" and atom_row is not None:
@@ -229,6 +284,9 @@ def read_xml(path: str | Path, evaluation_index: int | None = None, *,
                             evaluation_index=selected_index)
             spectrum["findings"].extend(result["findings"])
             result["spectrum"] = spectrum
+        if selected.get("dos") is not None:
+            result["dos"] = {**selected["dos"], "fermi": selected["fermi"], "evaluation_index": selected_index,
+                             "complete": result["complete"] and selected["complete"]}
     elif evaluation_index is not None:
         result["findings"].append({"code": "xml.evaluation_unavailable"})
     return result
