@@ -76,6 +76,17 @@ separate basis keyword. Supported extra blocks are `%scf MaxIter N end` and
 `%geom MaxIter N end`. Electron-count/multiplicity checks apply only within this
 all-electron subset.
 
+Implicit solvation is admitted as one keyword with an explicit solvent:
+`CPCM(<solvent>)` or `SMD(<solvent>)`, for example `SMD(water)`. A bare `CPCM` or
+`SMD` is refused because no solvent is assumed, and `%cpcm` blocks (custom
+dielectric constants, or enabling SMD through a block) remain UNSUPPORTED on this
+route. A protocol may declare `solvation_model` (`CPCM` or `SMD`) together with
+`solvent`; finalization then requires the input to request that solvent, ORCA's
+printed banners to show that model (an SMD run also prints the CPCM block; a plain
+CPCM run prints no SMD lines) and ORCA's printed `Solvent:` to name it. The printed
+dielectric constant is kept as evidence. Declaring solvation changes the target
+identity of that stage, as any protocol setting does.
+
 Ghosts, ECPs, fragment-labelled atoms, unknown keywords, point charges, restart
 orbitals, external basis/Hessian files and other dependency-bearing constructs are
 UNSUPPORTED for this automated route. That is not a judgment of scientific

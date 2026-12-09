@@ -332,6 +332,42 @@ def parse_kpoints(text: str) -> dict:
     return _finish(result)
 
 
+def parse_kpoints_path(text: str) -> dict:
+    """Read a line-mode KPOINTS band path: endpoints and labels exactly as printed.
+
+    Only reciprocal (fractional) coordinates are read; a Cartesian path would need
+    a lattice to interpret and is refused. Endpoints come in consecutive pairs,
+    one pair per segment, each segment sampled with the same number of points.
+    ``parse_kpoints`` and its input checks are unchanged: they still treat line
+    mode as unsupported for preparation.
+    """
+    lines = text.splitlines()
+    if len(lines) < 4:
+        raise ValueError("Line-mode KPOINTS needs a comment, a point count, 'Line-mode' and a coordinate mode")
+    count = lines[1].split()[:1]
+    if not count or not re.fullmatch(r"\+?\d+", count[0]) or int(count[0]) < 2:
+        raise ValueError("Line-mode KPOINTS needs at least two points per segment")
+    if lines[2].strip()[:1].lower() != "l":
+        raise ValueError("Not a line-mode KPOINTS file")
+    if lines[3].strip()[:1].lower() != "r":
+        raise ValueError("Only reciprocal line-mode coordinates are read; Cartesian paths are refused")
+    points = []
+    for line_number, line in enumerate(lines[4:], 5):
+        body, marker, comment = line.partition("!")
+        tokens = body.split()
+        if not tokens:
+            continue
+        if len(tokens) < 3:
+            raise ValueError(f"KPOINTS line {line_number} needs three reciprocal coordinates")
+        label = comment.strip() if marker else " ".join(tokens[3:])
+        points.append({"fractional_tokens": tokens[:3], "fractional": [_float(token) for token in tokens[:3]],
+                       "label": label or None, "line": line_number})
+    if not points or len(points) % 2:
+        raise ValueError("Line-mode KPOINTS endpoints must come in start/end pairs")
+    return {"points_per_segment": int(count[0]), "coordinates": "reciprocal",
+            "segments": [points[index:index + 2] for index in range(0, len(points), 2)]}
+
+
 def _cross_checks(inputs: dict, findings: list) -> None:
     settings = inputs.get("INCAR", {}).get("settings", {})
     structure = inputs.get("POSCAR", {})

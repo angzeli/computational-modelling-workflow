@@ -1,0 +1,32 @@
+                         Program Version 6.1.1  -  RELEASE   -
+Your calculation utilizes the SMD solvation module
+================================================================================
+                                       INPUT FILE
+================================================================================
+|  2> ! r2SCAN-3c TightOpt Freq TightSCF CPCM(water)
+|  3> %cpcm
+|  4>   smd true
+|  5>   SMDsolvent "water"
+|  6> end
+| 27>                          ****END OF INPUT****
+
+--------------------
+CPCM SOLVATION MODEL
+--------------------
+CPCM parameters:
+  Epsilon                                         ...      78.3550
+  Refrac                                          ...       1.3328
+  Rsolv                                           ...       1.3000
+  Surface type                                    ... GAUSSIAN VDW
+  Discretization scheme                           ... Constant charge density
+    Threshold for H atoms                         ...       5.0000 (charges/Ang^2)
+    Threshold for non-H atoms                     ...       5.0000 (charges/Ang^2)
+  Epsilon function type                           ...         CPCM
+Solvent:                                          ... WATER
+SMD-CDS solvent descriptors:
+  Soln                                            ...       1.3328
+  Soln25                                          ...       1.3323
+  Sola                                            ...       0.0000
+  Solb                                            ...       0.0000
+  Solg                                            ...       0.0000
+  Solc                                            ...       0.0000

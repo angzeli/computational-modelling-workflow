@@ -166,10 +166,13 @@ PyYAML is used with `safe_load` for explicit adapter configuration. ASE and Gemm
 are the optional `structure` extra: structure import and embedding, and VASP result
 inspection, finalization, review, studies and successors need it. ORCA, Multiwfn,
 VASP preparation and progress, and the Jobs commands do not.
-Inspect a public synthetic example without launching ORCA:
+Inspect a public synthetic example without launching ORCA. Shell entrypoints
+need an explicit absolute `PYTHON_BIN`; they never pick an interpreter from
+`PATH`. Use the environment's own `bin/python` path (inside the environment,
+`python -c 'import sys; print(sys.executable)'` prints it):
 
 ```sh
-./examples/molecular/orca/opt_freq_sp/run.sh --plan
+PYTHON_BIN=/absolute/environment/bin/python ./examples/molecular/orca/opt_freq_sp/run.sh --plan
 ```
 
 The four modes, JSON configuration, override precedence, validation policy,

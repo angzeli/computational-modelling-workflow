@@ -77,6 +77,17 @@ attempt, envelope and finding checks fail closed. Doctor readiness checks only
 selected queue/host/runtime identity; unrelated storage/runner/thermal checks are
 not performed. Other operations retain their existing full checks.
 
+Two readings are reported as information only; neither applies a threshold or
+changes the exit code:
+
+- `STORAGE_FREE_SPACE`: free and total bytes of the selected queue's volume, read
+  when a queue is selected (`--state`, or the node's queue with `--node`). External
+  scratch volumes are not known to doctor and are not read.
+- `CLOCK_SKEW_OBSERVED` (selected node only): the node's clock minus this
+  frontend's, estimated from the request's wall-clock send and receive times, with
+  its uncertainty and the portal's `NONE`/`AMBER`/`RED` label. It is display-only and
+  never replaces monotonic freshness.
+
 ## Bounded observations and qualification
 
 Selected-job inspection reuses automatic source resolution, the shared reader and

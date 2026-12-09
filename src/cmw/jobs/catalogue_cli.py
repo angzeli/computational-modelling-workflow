@@ -31,8 +31,13 @@ def register(operations, handler):
     query.set_defaults(handler=handler)
     catalogue = operations.add_parser('catalogue', help='explicit human organization and attempt relationships')
     actions = catalogue.add_subparsers(dest='catalogue_operation', required=True)
+    helps = {'show': "show one job's catalogue record; reads only",
+             'edit': 'replace human catalogue fields of one attempt',
+             'relations': "list one job's explicit relationships; reads only",
+             'relate': 'record an explicit relationship to a parent attempt',
+             'retract': 'retract a recorded relationship; history is kept'}
     for operation in ('show', 'edit', 'relations', 'relate', 'retract'):
-        action = actions.add_parser(operation)
+        action = actions.add_parser(operation, help=helps[operation])
         action.add_argument('job_id')
         action.add_argument('--json', action='store_true')
         if operation in ('edit', 'relate', 'retract'):

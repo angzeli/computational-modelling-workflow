@@ -78,10 +78,14 @@ def import_cif(
 
 
 def _handle(args: argparse.Namespace) -> int:
+    from cmw.core.cli_defaults import option_or_environment
     try:
         result = import_cif(
-            args.input, args.output, scratch_root=args.scratch_root,
-            record_directory=args.record_directory, scratch_mount=args.scratch_mount,
+            args.input, args.output,
+            scratch_root=option_or_environment(args.scratch_root, "CMW_SCRATCH_ROOT", "--scratch-root"),
+            record_directory=args.record_directory,
+            scratch_mount=option_or_environment(args.scratch_mount, "CMW_SCRATCH_MOUNT", "--scratch-mount",
+                                                required=False),
             block=args.block, dry_run=args.dry_run,
         )
     except (OSError, UnicodeError, ValueError, TypeError, RuntimeError) as exc:
@@ -119,10 +123,10 @@ def register(operations: argparse._SubParsersAction) -> None:
     )
     parser.add_argument("--input", type=Path, required=True, help="source ordered periodic CIF")
     parser.add_argument("--output", type=Path, required=True, help="new POSCAR file; parent must exist")
-    parser.add_argument("--scratch-root", type=Path, required=True, help="existing explicit Scratch root")
+    parser.add_argument("--scratch-root", type=Path, help="existing explicit Scratch root (or CMW_SCRATCH_ROOT)")
     parser.add_argument("--record-directory", type=Path, required=True,
                         help="new record directory; relative paths use Scratch root; parent must exist")
-    parser.add_argument("--scratch-mount", type=Path, help="optional expected mounted volume for Scratch")
+    parser.add_argument("--scratch-mount", type=Path, help="optional expected mounted volume for Scratch (or CMW_SCRATCH_MOUNT)")
     parser.add_argument("--block", help="exact CIF block name; required when multiple structural blocks are present")
     parser.add_argument("--dry-run", action="store_true", help="parse, expand and validate in memory; write no files")
     parser.add_argument("--json", action="store_true")

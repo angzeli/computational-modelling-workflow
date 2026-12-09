@@ -227,6 +227,7 @@ def parse_outcar(path, *, max_bytes=None, analysis=False, band_evaluation=None):
                         current["trailing_incomplete"] = True
                     if analysis and current["evaluations"] and current["evaluations"][-1]["index"] != band_evaluation:
                         current["evaluations"][-1].pop("band_points", None)
+                        current["evaluations"][-1].pop("site_magnetization_tables", None)
                     evaluation = _evaluation(len(current["evaluations"]), ionic, line)
                     if electronic != 1:
                         current["conflicts"].append({"code": "missing_electronic_prefix", "reference": reference(line)})

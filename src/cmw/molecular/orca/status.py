@@ -55,6 +55,13 @@ EXCITED_STATE_HEADER_RE = re.compile(
     re.I,
 )
 EXCITED_STATE_RE = re.compile(r"^\s*STATE\s+(\d+)\s*:", re.I | re.M)
+# Implicit solvation as ORCA reports it. SMD runs also print the CPCM block.
+CPCM_MODEL_RE = re.compile(r"^\s*CPCM SOLVATION MODEL\s*$", re.M)
+SMD_MODEL_RE = re.compile(
+    r"^\s*(?:Your calculation utilizes the SMD solvation module|SMD-CDS solvent descriptors:)\s*$", re.M
+)
+SOLVENT_REPORT_RE = re.compile(r"^\s*Solvent:\s+\.{3}\s+(\S.*?)\s*$", re.M)
+SOLVENT_EPSILON_RE = re.compile(rf"^\s*Epsilon\s+\.{{3}}\s+({NUMBER})\s*$", re.M)
 FATAL_PATTERNS = tuple(
     re.compile(pattern, re.I)
     for pattern in (
@@ -118,6 +125,9 @@ class OrcaEvidence:
     fragment_count: int | None = None
     excited_state_analysis_completed: bool = False
     excited_state_count: int | None = None
+    reported_solvation_models: tuple[str, ...] = ()
+    reported_solvents: tuple[str, ...] = ()
+    reported_solvent_epsilons: tuple[str, ...] = ()
 
     @property
     def final_energy_hartree(self) -> float | None:
@@ -274,6 +284,9 @@ def parse_orca_output(text: str, *, stderr_text: str = "") -> OrcaEvidence:
     excited_states = tuple(
         dict.fromkeys(int(value) for value in EXCITED_STATE_RE.findall(text))
     )
+    solvation_models = tuple(
+        name for name, pattern in (("CPCM", CPCM_MODEL_RE), ("SMD", SMD_MODEL_RE)) if pattern.search(text)
+    )
     return OrcaEvidence(
         normal_termination="ORCA TERMINATED NORMALLY" in text,
         final_energies_hartree=energies,
@@ -303,6 +316,9 @@ def parse_orca_output(text: str, *, stderr_text: str = "") -> OrcaEvidence:
             EXCITED_STATE_HEADER_RE.search(text) and excited_states
         ),
         excited_state_count=len(excited_states) if excited_states else None,
+        reported_solvation_models=solvation_models,
+        reported_solvents=tuple(dict.fromkeys(SOLVENT_REPORT_RE.findall(text))),
+        reported_solvent_epsilons=tuple(dict.fromkeys(SOLVENT_EPSILON_RE.findall(text))),
     )
 
 

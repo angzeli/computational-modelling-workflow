@@ -68,6 +68,19 @@ def validate_orca_scientific_input_contract(
     dlpno = "dlpno" in method.casefold() or any(
         "dlpno" in token for token in normalized_tokens
     )
+    raw_model, raw_solvent = declared.get("solvation_model"), declared.get("solvent")
+    if raw_model is not None or raw_solvent is not None:
+        if (not isinstance(raw_model, str) or raw_model.strip().upper() not in {"CPCM", "SMD"}
+                or not isinstance(raw_solvent, str) or not raw_solvent.strip()):
+            raise _scientific_input_failure(
+                "solvation_model (CPCM or SMD) and solvent must be declared together"
+            )
+        solvent = "".join(raw_solvent.casefold().split())
+        if not {f"cpcm({solvent})", f"smd({solvent})"} & normalized_tokens:
+            raise _scientific_input_failure(
+                "declared solvation is absent from ORCA keywords: "
+                f"expected CPCM({raw_solvent.strip()}) or SMD({raw_solvent.strip()})"
+            )
     raw_led = declared.get("led", False)
     if not isinstance(raw_led, bool):
         raise _scientific_input_failure("led must be a boolean")
