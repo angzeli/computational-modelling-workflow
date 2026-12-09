@@ -149,6 +149,9 @@ class ObservationRenderIndependenceTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, 'set_interval'), patch.object(app, 'set_timer') as timer:
             async with app.run_test():
                 app.progress_selection = app.progress_identity()
+                # As above: the loop is checked without the base card, whose
+                # renderer needs a full ProgressSnapshot rather than this stub.
+                await app.screen.query_one('#machine').remove()
                 timer.reset_mock()
                 with patch.object(app, 'run_worker') as worker:
                     self.collect_progress(app)
