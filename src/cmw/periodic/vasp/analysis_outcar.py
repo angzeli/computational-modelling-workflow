@@ -5,6 +5,12 @@ import re
 
 from .results import NUMBER, _scalar, number, reference
 
+# Per-ion magnetization tables, as VASP prints them for ISPIN=2. Columns are kept
+# exactly as printed (for example s p d tot, or s p d f tot).
+_MAGNETIZATION = re.compile(r"\s*magnetization \(([xyz])\)\s*$")
+_ION_COLUMNS = re.compile(r"\s*# of ion\s+(\S.*?)\s*$")
+_ION_ROW = re.compile(r"\s*(\d+)\s+(" + NUMBER + r"(?:\s+" + NUMBER + r")*)\s*$")
+_TOTAL_ROW = re.compile(r"\s*tot\s+(" + NUMBER + r"(?:\s+" + NUMBER + r")*)\s*$")
 _EXTRA = re.compile(r"\b(NBANDS|NKPTS|AEXX|HFSCREEN|LFOCKACE|LVHAR|LVTOT|LVACPOTAV|EFERMI)\s*=\s*([^\s;]+)")
 
 
@@ -23,6 +29,8 @@ def collect_analysis_line(segment: dict, evaluation: dict | None, line,
         if method:
             segment["fermi_convention"] = method[1].upper()
     if evaluation is None:
+        return
+    if _magnetization_line(evaluation, line):
         return
     if re.match(r"\s*LOOP\+?\s*:", text, re.I):
         from .analysis_evidence import parse_loop_timing
@@ -92,3 +100,35 @@ def collect_analysis_line(segment: dict, evaluation: dict | None, line,
             "energy": number(band[2]), "occupation": number(band[3]), "reference": reference(line)})
     elif evaluation.get("band_table_open") and text.strip() and not point and "band No." not in text:
         evaluation["band_table_open"] = False
+
+
+def _magnetization_line(evaluation: dict, line) -> bool:
+    """Collect one per-ion magnetization table; True when the line belonged to it."""
+    text = line.text
+    header = _MAGNETIZATION.match(text)
+    if header:
+        evaluation["_magnetization_table"] = {"axis": header[1], "columns": None, "rows": [], "total": None,
+                                              "complete": False, "reference": reference(line)}
+        return True
+    table = evaluation.get("_magnetization_table")
+    if table is None:
+        return False
+    stripped = text.strip()
+    if not stripped or set(stripped) == {"-"}:
+        return True
+    columns = _ION_COLUMNS.match(text)
+    if columns and table["columns"] is None:
+        table["columns"] = columns[1].split()
+        return True
+    row = _ION_ROW.match(text)
+    if row and table["columns"] is not None and len(row[2].split()) == len(table["columns"]):
+        table["rows"].append({"ion": int(row[1]), "values": [number(token) for token in row[2].split()]})
+        return True
+    total = _TOTAL_ROW.match(text)
+    if total and table["columns"] is not None and len(total[1].split()) == len(table["columns"]):
+        table["total"] = [number(token) for token in total[1].split()]
+        table["complete"] = bool(table["rows"])
+    # The total row ends a table; anything else ends an incomplete one, kept as evidence.
+    evaluation.setdefault("site_magnetization_tables", []).append(evaluation.pop("_magnetization_table"))
+    return bool(total)
+

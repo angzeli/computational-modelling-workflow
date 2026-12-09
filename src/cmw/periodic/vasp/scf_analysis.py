@@ -10,7 +10,8 @@ __all__ = ["AnalysisContext", "get_scf_history", "get_scf_convergence", "get_scf
 
 
 # Band tables belong to the electronic-level metrics; the rest are parser state.
-_NOT_HISTORY = frozenset({"band_points", "band_table_open", "band_spin", "_vacuum_warning_block"})
+_NOT_HISTORY = frozenset({"band_points", "band_table_open", "band_spin", "_vacuum_warning_block",
+                          "site_magnetization_tables", "_magnetization_table"})
 
 
 def _history(ctx: AnalysisContext) -> dict:
