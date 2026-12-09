@@ -1,6 +1,7 @@
 """Explicit frontend enrollment; aliases never silently resolve to localhost."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import math
@@ -342,3 +343,38 @@ def connect(alias, *, root=None, queue=None):
     if alias not in entries:
         raise NodeError('UNKNOWN_NODE', f'No explicitly enrolled node named {alias!r}')
     return ConnectedBackend(alias, entries[alias], queue)
+
+
+class UnavailableBackend:
+    """An enrolled node whose connection could not be constructed; every call raises that error."""
+
+    def __init__(self, alias, entry, error):
+        self.alias, self.queue, self.node_id = alias, entry['default_queue'], entry['node_id']
+        self.queue_id, self.error = entry['queues'][self.queue], error
+
+    def call(self, *args, **kwargs):
+        raise self.error
+
+    def close(self):
+        pass
+
+
+@contextmanager
+def connect_all(entries):
+    """One backend per enrolled node's default queue, closed on exit.
+
+    A node that fails to connect stays in the result as an UnavailableBackend,
+    so callers report it rather than drop it.
+    """
+    backends = {}
+    try:
+        for alias, entry in entries.items():
+            try:
+                backends[alias] = ConnectedBackend(alias, entry)
+            except (NodeError, OSError, ValueError) as exc:
+                backends[alias] = UnavailableBackend(alias, entry, exc)
+        yield backends
+    finally:
+        for backend in backends.values():
+            backend.close()
+
