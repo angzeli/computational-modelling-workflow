@@ -1,6 +1,7 @@
 """Argparse integration, with lazy optional console imports."""
 from __future__ import annotations
 
+import argparse
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -402,25 +403,79 @@ def status_text(state):
     return "\n".join(lines)
 
 
+_QUEUE_HELP = {
+    "status": "show the controller, dispatch state and every job row; reads only",
+    "start": "start a detached controller and enable dispatch of queued jobs",
+    "stop": "request controller shutdown; an active job's supervisor finishes it",
+    "pause": "stop future dispatch; an active job keeps running",
+    "resume": "re-enable dispatch on an existing controller",
+    "watch": "open the terminal console; never starts or resumes execution",
+}
+_JOB_HELP = {
+    "show": "show one job's record, lifecycle and current usage; reads only",
+    "logs": "print the tail of one job's stdout or stderr log; reads only",
+    "hold": "keep a pending job from being dispatched",
+    "release": "let a held pending job be dispatched again",
+    "move": "set a pending job's position in the dispatch order",
+    "cancel": "cancel a pending job, or terminate a running one with --yes",
+}
+_JOB_ID_HELP = "job ID as shown by status: J1.1, the short J1, the number 1, or a renamed label such as M1.1"
+_JOBS_EPILOG = """daily loop:
+  cmw jobs add --name NAME --engine ORCA --cwd DIR --cpus 8 --memory-gib 20 -- ARGV...
+  cmw jobs status                    queue, controller and job rows
+  cmw jobs start                     start the controller and dispatch
+  cmw jobs show J1.1                 one job's record
+  cmw jobs logs J1.1 --stream stderr
+  cmw jobs hold J2.1 / release J2.1 / move J3.1 1 / cancel J3.1
+
+--state, --node, --queue and --nodes-config may come before or after the
+operation name: `cmw jobs --state DIR status` and `cmw jobs status --state DIR`
+are equivalent."""
+_LOCATION_OPTIONS = (
+    ("--state", {"type": Path, "help": "isolated state directory (or CMW_JOBS_STATE)"}),
+    ("--node", {"help": "explicitly enrolled execution node; no local fallback"}),
+    ("--queue", {"help": "enrolled queue alias on the selected node"}),
+    ("--nodes-config", {"type": Path, "help": "private frontend connection registry"}),
+)
+
+
+def _accept_location_options_after(parser):
+    """Also accept the jobs-level location options after the operation name.
+
+    Each leaf operation gets copies whose default is SUPPRESS, so a value given
+    before the operation name survives when the option is absent after it, and
+    the later one wins when both are given. A leaf that already defines one of
+    these option strings with its own meaning (``manifest bind-queue``) keeps it.
+    """
+    groups = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+    if groups:
+        for group in groups:
+            for child in {id(child): child for child in group.choices.values()}.values():
+                _accept_location_options_after(child)
+        return
+    for flag, options in _LOCATION_OPTIONS:
+        if flag not in parser._option_string_actions:
+            parser.add_argument(flag, default=argparse.SUPPRESS, **options)
+
+
 def register(subcommands):
     parser = subcommands.add_parser("jobs", help="local queue, optional bounded sharing and terminal console",
         description="Local queue: Sequential by default; opt-in Bounded Sharing permits one Primary plus at most one Auxiliary. "
                     "Telemetry may veto admission but never proves completion or releases commitments. "
-                    "Resource declarations are not hard OS limits; external activity observation provides no machine-wide exclusion.")
-    parser.add_argument("--state", type=Path, help="isolated state directory (or CMW_JOBS_STATE)")
-    parser.add_argument("--node", help="explicitly enrolled execution node; no local fallback")
-    parser.add_argument("--queue", help="enrolled queue alias on the selected node")
-    parser.add_argument("--nodes-config", type=Path, help="private frontend connection registry")
+                    "Resource declarations are not hard OS limits; external activity observation provides no machine-wide exclusion.",
+        epilog=_JOBS_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for flag, options in _LOCATION_OPTIONS:
+        parser.add_argument(flag, **options)
     operations = parser.add_subparsers(dest="jobs_operation", required=True)
     for name in ("status", "start", "stop", "pause", "resume", "watch"):
-        command = operations.add_parser(name)
+        command = operations.add_parser(name, help=_QUEUE_HELP[name])
         if name == "watch":
             command.add_argument("--all-nodes", action="store_true", help="observe explicitly configured node default queues; never starts execution")
             command.description = ("Observe Jobs without starting execution. Enter: details; F: files; N: edit a managed job note. "
                 "Editor: Ctrl-S saves, Esc cancels, Ctrl-C detaches without saving; Q inserts text. "
                 "U opens selected-job Suspend/Continue readiness and confirmation. Outside text input Q or Ctrl-C detaches with execution state unchanged.")
         if name != "watch":
-            command.add_argument("--json", action="store_true")
+            command.add_argument("--json", action="store_true", help="machine-readable output")
         if name in {"start", "stop", "pause", "resume"}:
             command.add_argument("--preview", action="store_true", help="node-selected control preview")
             command.add_argument("--request-id", help="durable node control UUID; inspect the original request after a timeout")
@@ -568,14 +623,14 @@ def register(subcommands):
     hashes.add_argument("--json", action="store_true")
     hashes.set_defaults(handler=handle)
     for name in ("show", "logs", "hold", "release", "move", "cancel"):
-        command = operations.add_parser(name)
-        command.add_argument("job_id")
-        command.add_argument("--json", action="store_true")
+        command = operations.add_parser(name, help=_JOB_HELP[name])
+        command.add_argument("job_id", help=_JOB_ID_HELP)
+        command.add_argument("--json", action="store_true", help="machine-readable output")
         if name in {"hold", "release", "move", "cancel"}:
             command.add_argument("--preview", action="store_true", help="node-selected control preview")
             command.add_argument("--request-id", help="durable node control request UUID")
         if name == "move":
-            command.add_argument("position", type=int)
+            command.add_argument("position", type=int, help="new 1-based position among pending jobs")
         if name == "cancel":
             command.add_argument("--yes", action="store_true", help="confirm termination of a running managed job")
         if name == "logs":
@@ -724,6 +779,7 @@ def register(subcommands):
     unreserve = operations.add_parser("unreserve", help="remove external coexistence consent; running work is untouched")
     unreserve.add_argument("--json", action="store_true")
     unreserve.set_defaults(handler=handle)
+    _accept_location_options_after(parser)
 
 
 def files_text(result):
