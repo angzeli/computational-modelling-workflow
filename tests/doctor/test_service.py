@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -111,6 +112,25 @@ class DoctorTests(unittest.TestCase):
         result = inspect_local(store.root, job['display_id'])
         self.assertIn('QUEUE_SCHEMA_UNSUPPORTED', [x['code'] for x in result['findings']])
         self.assertEqual(before, store.path.read_bytes())
+
+    def test_selected_queue_reports_free_space_without_a_threshold(self):
+        store, _ = self.job()
+        usage = SimpleNamespace(total=8 * 1024**3, used=7 * 1024**3, free=1024**3)
+        with patch('cmw.doctor.service.shutil.disk_usage', return_value=usage) as disk:
+            result = inspect_local(store.root)
+        disk.assert_called_once_with(store.root)
+        space = [x for x in result['findings'] if x['code'] == 'STORAGE_FREE_SPACE']
+        self.assertEqual(len(space), 1)
+        self.assertEqual((space[0]['severity'], space[0]['evidence']),
+                         ('INFO', {'free_bytes': 1024**3, 'total_bytes': 8 * 1024**3}))
+        self.assertIn('1.0 GiB free of 8.0 GiB', space[0]['summary'])
+        with patch('cmw.doctor.service.shutil.disk_usage', side_effect=PermissionError('denied')):
+            failed = inspect_local(store.root)
+        unread = [x for x in failed['findings'] if x['code'] == 'STORAGE_FREE_SPACE']
+        self.assertEqual(unread[0]['evidence'], {'error_type': 'PermissionError'})
+        self.assertFalse(any(x['severity'] == 'ERROR' for x in failed['findings'] if x['code'] == 'STORAGE_FREE_SPACE'))
+        with patch('cmw.doctor.service.shutil.disk_usage', side_effect=AssertionError('read without a queue')):
+            inspect_local()  # Without a selected queue no volume is read.
 
     def test_declared_empty_sources_are_pending_not_missing_adapter(self):
         store, job = self.job()
