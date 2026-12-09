@@ -244,10 +244,10 @@ def _observe(report, store, job):
             evidence={'metric_count': len(snapshot.metrics), 'group_count': 0}))
 
 
-def _free_space(path, scope, usage=shutil.disk_usage):
+def _free_space(path, scope, usage=None):
     """Report-only free space of the selected queue's volume; no threshold is applied."""
     try:
-        observed = usage(path)
+        observed = (usage or shutil.disk_usage)(path)
     except OSError as exc:
         return finding('STORAGE_FREE_SPACE', 'storage', scope=scope, severity='INFO',
                        summary='Free space of the queue volume could not be read.',
