@@ -10,7 +10,7 @@ from typing import Iterable
 from cmw.core.preparation_publication import publication_plan, publish_preparation
 from cmw.core.provenance import stable_hash
 
-from .conversion import CELL_MODES, DEFAULT_VACUUM_ANGSTROM, render_xyz_to_poscar
+from .cell_modes import CELL_MODES, DEFAULT_VACUUM_ANGSTROM
 
 
 def embed_molecule(
@@ -33,6 +33,9 @@ def embed_molecule(
     record parents must exist. Neither destination may already exist. Preview
     renders and validates in memory and writes nothing.
     """
+
+    # ASE-backed; imported here so registering the command stays ASE-free.
+    from .conversion import render_xyz_to_poscar
 
     source = Path(input_xyz).expanduser()
     output = Path(output_poscar).expanduser()
