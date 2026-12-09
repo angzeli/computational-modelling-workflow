@@ -550,6 +550,11 @@ def _dos(ctx):
         return unknown("xml.dos_exceeds_bound")
     if not dos["complete"]:
         return unknown("xml.incomplete_or_invalid", detail=data["findings"])
+    # The DOS must belong to the selected OUTCAR evaluation, as for every XML-derived metric.
+    status, findings = _xml_correspondence(ctx, data)
+    if status != "PASS":
+        return ctx.result("dos", None, status=status, units="eV", convention=convention,
+                          findings=findings, qualifications=qualifications)
     total = dos["total"]
     if not total["fields"] or total["fields"][0] != "energy" or not total["spins"]:
         return unknown("xml.dos_layout_unsupported")

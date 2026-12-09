@@ -63,6 +63,14 @@ class DosTests(unittest.TestCase):
         with patch("cmw.periodic.vasp.analysis_spectra.MAX_DOS_VALUES", 20):
             self.assertEqual(self.with_dos(DOS)["findings"][0]["code"], "xml.dos_exceeds_bound")
 
+    def test_dos_from_another_calculation_is_not_attributed(self):
+        # A stale vasprun.xml whose evaluated energy differs from the selected OUTCAR evaluation.
+        self.synthetic = self.synthetic.replace('<i name="e_fr_energy">-3.00000000</i>',
+                                                '<i name="e_fr_energy">-3.10000000</i>', 1)
+        result = self.with_dos(DOS)
+        self.assertEqual((result["assessment"], result["value"]), ("FAIL", None))
+        self.assertIn("xml_evaluated_energy_conflict", [finding["code"] for finding in result["findings"]])
+
     def test_default_reader_still_discards_dos_and_cli_names_the_metric(self):
         self.with_dos(DOS)
         self.assertNotIn("dos", read_xml(self.xml))
