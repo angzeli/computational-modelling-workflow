@@ -19,9 +19,11 @@ from cmw.nodes.connections import read_connections, save_connection
 from cmw.nodes.identity import check_node, enroll, load_node
 from cmw.nodes.protocol import NodeError
 from cmw.nodes.runtime_switch import LOCK_NAME, switch_runtime
+from cmw.jobs.runner_assets import runner_path
 from cmw.nodes.storage import check_storage, identify_storage
 from tests.nodes.test_identity import HOST, RUNTIME
-from tests.nodes.test_storage import volume
+from tests.nodes.test_scheduler import HOST as LINUX_HOST, install_tools
+from tests.nodes.test_storage import gpfs_volume, volume
 
 
 NEW_RUNTIME = {**RUNTIME, 'fingerprint': 'c' * 64, 'package_sha256': 'd' * 64,
@@ -221,6 +223,76 @@ class ConnectionRepinTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, code)
         self.assertEqual((self.root / 'connections.json').read_bytes(), self.before)
         self.assertFalse((self.root / 'history').exists())
+
+
+class PBSRuntimeSwitchTests(unittest.TestCase):
+    """A PBS node (#81) re-pins its runtime; a submitting one also its profiles and queue."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='cmw-pbs-switch-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.bin = install_tools(self.root, ('qselect', 'qstat', 'qsub', 'qdel'))
+        self.storage = self.root / 'home'
+        self.storage.mkdir()
+        self.state = self.root / 'queue'
+        self.profiles = {'probe': {'engine': 'Probe', 'runner': str(runner_path('pbs/probe.sh')), 'max_cpus': 1}}
+        self.providers = {'host_provider': lambda: dict(LINUX_HOST),
+                          'storage_provider': lambda record: check_storage(record, probe=gpfs_volume, network=True)}
+
+    def enroll(self, name, submitting):
+        spec = {'kind': 'pbs', 'queue': 'main', 'runtime_observation_seconds': 30,
+                'scheduler': {name: str(self.bin / name) for name in ('qselect', 'qstat')}}
+        if submitting:
+            spec['scheduler'].update(qsub=str(self.bin / 'qsub'), qdel=str(self.bin / 'qdel'), max_walltime_seconds=600)
+            spec.update(state=str(self.state), storages={'home': str(self.storage)}, profiles=deepcopy(self.profiles))
+        node = self.root / name
+        config = enroll(node, spec, host_provider=lambda: dict(LINUX_HOST), runtime_provider=lambda: dict(RUNTIME),
+                        storage_provider=lambda path: identify_storage(path, probe=gpfs_volume, network=True))
+        return node, config
+
+    def switch(self, node, spec, *, apply=False):
+        return switch_runtime(node, spec, apply=apply, runtime_provider=lambda: dict(NEW_RUNTIME), **self.providers)
+
+    def test_an_observing_node_switches_only_its_runtime(self):
+        node, config = self.enroll('observing', submitting=False)
+        spec = {'expected_runtime': RUNTIME['fingerprint']}
+        preview = self.switch(node, spec)
+        self.assertEqual((preview['status'], preview['blockers']), ('READY', []))
+        self.assertEqual(preview['queues'], {'main': {'queue_id': config['queues']['main']['queue_id'], 'jobs': None}})
+        with self.assertRaises(NodeError) as raised:
+            self.switch(node, {**spec, 'profiles': deepcopy(self.profiles)})
+        self.assertEqual(raised.exception.code, 'PROFILE_MISMATCH')
+        self.assertEqual(self.switch(node, spec, apply=True)['status'], 'SWITCHED')
+        self.assertEqual(load_node(node), {**config, 'runtime': NEW_RUNTIME})
+
+    def test_a_submitting_node_repins_its_profiles_and_keeps_its_queue(self):
+        node, config = self.enroll('submitting', submitting=True)
+        spec = {'expected_runtime': RUNTIME['fingerprint'], 'profiles': deepcopy(self.profiles)}
+        with self.assertRaises(ValueError):
+            self.switch(node, {'expected_runtime': RUNTIME['fingerprint']})
+        preview = self.switch(node, spec)
+        self.assertEqual((preview['status'], preview['queues']['main']['jobs']),
+                         ('READY', {'terminal': 0, 'pending': 0, 'active': 0}))
+        self.assertEqual(self.switch(node, spec, apply=True)['status'], 'SWITCHED')
+        switched = load_node(node)
+        self.assertEqual(switched['profiles']['probe']['runtime_fingerprint'], NEW_RUNTIME['fingerprint'])
+        for key in ('schema', 'node_id', 'queues', 'storages', 'scheduler', 'filesystem_identity',
+                    'runtime_observation_seconds'):
+            self.assertEqual(switched[key], config[key], key)
+        self.assertEqual(Store(self.state, scheduler='pbs').queue_identity(),
+                         {key: value for key, value in config['queues']['main'].items() if key != 'state'})
+
+    def test_a_held_job_blocks_a_submitting_node(self):
+        node, _ = self.enroll('submitting', submitting=True)
+        Store(self.state, scheduler='pbs').add(argv=['/unexecuted/fixture'], cwd=self.root, name='Held', hold=True)
+        spec = {'expected_runtime': RUNTIME['fingerprint'], 'profiles': deepcopy(self.profiles)}
+        preview = self.switch(node, spec)
+        self.assertEqual(preview['status'], 'BLOCKED')
+        self.assertIn('non-terminal jobs', ' '.join(preview['blockers']))
+        with self.assertRaises(NodeError) as raised:
+            self.switch(node, spec, apply=True)
+        self.assertEqual(raised.exception.code, 'RUNTIME_SWITCH_REFUSED')
 
 
 if __name__ == '__main__':

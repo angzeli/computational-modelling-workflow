@@ -4,6 +4,9 @@ Node, host, queue and storage identities are kept. Only the runtime pin, its
 original observation and the profiles derived from it change. The switch
 previews by default; ``apply`` archives the previous ``node.json`` and replaces
 it while every queue is held against writers and has nothing left to strand.
+A PBS node that only observes (schema 3) has no profiles or queue database, so
+only its runtime changes; a submitting one (schema 4) re-pins its typed
+profiles and holds its PBS-owned queue like any other (#81).
 """
 from __future__ import annotations
 
@@ -18,8 +21,8 @@ from cmw.core.fsio import atomic_write_bytes
 from cmw.core.locks import acquire_lock, release_lock
 from cmw.core.provenance import canonical_json_bytes
 
-from .identity import (MAX_CONFIG_BYTES, _decode, _object, _private_root, _profile, _validate_config,
-                       _validate_runtime, check_node, load_node, runtime_observed)
+from .identity import (MAX_CONFIG_BYTES, _decode, _object, _pbs_profile, _private_root, _profile,
+                       _validate_config, _validate_runtime, check_node, load_node, runtime_observed)
 from .protocol import NodeError
 from .runner_profiles import profile_version
 
@@ -47,7 +50,7 @@ def _summary(runtime):
     return {key: runtime[key] for key in _SUMMARY}
 
 
-def _profiles(current, specs, runtime):
+def _profiles(current, specs, runtime, pin=_profile):
     if not isinstance(specs, dict) or set(specs) != set(current):
         raise NodeError('PROFILE_MISMATCH', 'Profiles must name exactly the enrolled aliases; '
                         'adding or removing a profile is a separate change')
@@ -57,7 +60,7 @@ def _profiles(current, specs, runtime):
             raise NodeError('PROFILE_MISMATCH', f'{alias}: a runtime switch cannot change the profile engine')
         if profile_version(current[alias]) == 2 and profile_version(spec) != 2:
             raise NodeError('PROFILE_MISMATCH', f'{alias}: an interpreter-pinned profile must stay pinned')
-        profiles[alias] = _profile(spec, runtime)
+        profiles[alias] = pin(spec, runtime)
     return profiles
 
 
@@ -99,7 +102,11 @@ def _queue_state(store, con):
 def _queues(config, store_type, *, gate, stack):
     states, blockers = {}, []
     for alias, queue in config['queues'].items():
-        store = store_type(queue['state'])
+        if 'state' not in queue:
+            # An observing PBS node has no queue database and nothing to strand.
+            states[alias] = {'queue_id': queue['queue_id'], 'jobs': None}
+            continue
+        store = store_type(queue['state'], **({'scheduler': 'pbs'} if config.get('kind') == 'pbs' else {}))
         con = stack.enter_context(store.delivery_gate() if gate else store.read_transaction())
         counts, problems = _queue_state(store, con)
         states[alias] = {'queue_id': queue['queue_id'], 'jobs': counts}
@@ -133,29 +140,34 @@ def _switch(root, spec, *, apply, host_provider, runtime_provider, storage_provi
     current = load_node(root)
     if len(previous) > MAX_CONFIG_BYTES or _decode(previous) != current:
         raise NodeError('NODE_CHANGED', 'Node configuration changed while reading')
-    if current.get('kind') == 'pbs':
-        raise NodeError('UNSUPPORTED_NODE', 'Runtime switch supports Store-backed nodes only')
-    _object(spec, _SPEC_FIELDS, _SPEC_FIELDS, 'runtime switch')
+    pbs = current.get('kind') == 'pbs'
+    observing = pbs and current['schema'] == 3
+    _object(spec, _SPEC_FIELDS, {'expected_runtime'} if observing else _SPEC_FIELDS, 'runtime switch')
     if spec['expected_runtime'] != current['runtime']['fingerprint']:
         raise NodeError('RUNTIME_CHANGED', 'The enrolled runtime is not expected_runtime; re-read the node first')
     if runtime_provider is None:
         if not (sys.flags.isolated and sys.flags.dont_write_bytecode):
             raise NodeError('UNSAFE_RUNTIME', "Run the switch through the new snapshot's -I -B endpoint wrapper")
-        runtime, observed = runtime_observed()
+        # A PBS node keeps the observation bound it enrolled for its filesystem (#191).
+        runtime, observed = runtime_observed(observation_seconds=current.get('runtime_observation_seconds'))
     else:
         runtime, observed = runtime_provider(), None
     _validate_runtime(runtime)
     if runtime == current['runtime']:
         raise NodeError('RUNTIME_UNCHANGED', 'This command runs the runtime the node already pins')
     try:
-        profiles = _profiles(current['profiles'], spec['profiles'], runtime)
+        profiles = _profiles(current.get('profiles', {}), spec.get('profiles', {}), runtime,
+                             _pbs_profile if pbs else _profile)
     except (OSError, ValueError) as exc:
         if isinstance(exc, NodeError):
             raise
         raise NodeError('PROFILE_MISMATCH', str(exc)) from exc
     config = {key: value for key, value in current.items() if key != 'runtime_observation'}
-    config.update(runtime=runtime, profiles=profiles,
-                  schema=max(current['schema'], 2 if any(profile_version(p) == 2 for p in profiles.values()) else 1))
+    config['runtime'] = runtime
+    if not observing:
+        config['profiles'] = profiles
+    if not pbs:
+        config['schema'] = max(current['schema'], 2 if any(profile_version(p) == 2 for p in profiles.values()) else 1)
     if observed is not None:
         config['runtime_observation'] = observed
     _validate_config(config)
@@ -166,7 +178,7 @@ def _switch(root, spec, *, apply, host_provider, runtime_provider, storage_provi
     store_type = Store if store_factory is None else store_factory
     result = {'node_id': current['node_id'], 'host_id': current['host_id'],
               'runtime': {'from': _summary(current['runtime']), 'to': _summary(runtime)},
-              'profiles': _profile_changes(current['profiles'], profiles), 'archive': None}
+              'profiles': _profile_changes(current.get('profiles', {}), profiles), 'archive': None}
     with ExitStack() as stack:
         # Applying holds every queue against writers until node.json is replaced.
         result['queues'], blockers = _queues(current, store_type, gate=apply, stack=stack)

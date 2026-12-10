@@ -34,6 +34,9 @@ class StartModel:
     def ensure_private_root(self):
         pass
 
+    def require_local(self):
+        pass  # A modeled local queue: no scheduler owns it.
+
     def snapshot(self):
         return {'controller': dict(owner=self.owner, online=self.launched)}
 

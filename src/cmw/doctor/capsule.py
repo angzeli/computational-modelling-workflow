@@ -60,7 +60,7 @@ _SOURCE_ROLES = frozenset(('stdout', 'stderr', 'outcar', 'oszicar', 'poscar', 'i
 _ASSETS = frozenset(('runtime_python.sh', 'multiwfn/multiwfn_runtime.sh',
     'workflows/multiwfn_cube_workflow.sh', 'orca/run_orca.sh', 'workflows/run_opt_freq_sp.sh', 'multiwfn/run_ifct.sh',
     'workflows/generate_homo_lumo_cubes.sh', 'workflows/generate_esp_cubes.sh',
-    'workflows/generate_igmh_cubes.sh'))
+    'workflows/generate_igmh_cubes.sh', 'pbs/probe.sh'))
 _FIXED_CONTEXT = frozenset((
     'Read-only observation, not execution readiness or scientific acceptance. Component observations are bounded and not an atomic snapshot.',
     'Implementation present; configuration and scientific grammar are separate.',

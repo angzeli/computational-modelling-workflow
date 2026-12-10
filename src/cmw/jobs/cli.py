@@ -1093,6 +1093,7 @@ def handle(args):
     operation = args.jobs_operation
     from .activity import project
     try:
+        store.require_local()  # A PBS node's queue is reached only through its node (#81).
         if operation == "retire":
             from .retirement import RetirementRefused, retire
             try:
