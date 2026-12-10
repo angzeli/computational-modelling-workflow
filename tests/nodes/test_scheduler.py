@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from cmw.nodes.endpoint import default_backend, serve
 from cmw.nodes.identity import check_node, enroll, load_node
+from cmw.nodes import identity, runtime_observation
 from cmw.nodes import scheduler
 from cmw.nodes.protocol import MAX_FRAME, NodeError, encode, validate_envelope
 from cmw.nodes.scheduler import HELPER, MAX_JOBS, MAX_OUTPUT, QUERY_TIMEOUT, SchedulerBackend, pbs_status
@@ -125,6 +126,61 @@ class PBSNodeTests(unittest.TestCase):
             mutate(changed)
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 check_node(changed, **self.providers)
+
+    def test_enrolled_runtime_check_bound_is_validated_and_recorded(self):
+        # #191: a runtime on a network filesystem may need more than the local 10 s.
+        self.assertNotIn('runtime_observation_seconds', self.enrolled())
+        config = enroll(self.root / 'slow', {**self.spec, 'runtime_observation_seconds': 30}, **self.providers)
+        self.assertEqual(config['runtime_observation_seconds'], 30)
+        self.assertEqual(load_node(self.root / 'slow'), config)
+        self.assertTrue(check_node(config, **self.providers)['ready'])
+        for value in (9, 61, 30.0, True, '30', None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'runtime_observation_seconds'):
+                    enroll(self.root / 'refused', {**self.spec, 'runtime_observation_seconds': value}, **self.providers)
+                with self.assertRaisesRegex(ValueError, 'runtime_observation_seconds'):
+                    check_node({**config, 'runtime_observation_seconds': value}, **self.providers)
+        self.assertFalse((self.root / 'refused').exists())
+
+    def test_enrolled_bound_reaches_both_runtime_scans(self):
+        config = enroll(self.config_root, {**self.spec, 'runtime_observation_seconds': 45}, **self.providers)
+        calls = []
+
+        class Verifier:
+            def verify(self, provider):
+                return provider()
+
+            def verify_request(self, provider, boundary_provider, request, *, response=False):
+                boundary_provider({'record': None})
+                return provider(request_boundary={})
+
+        def observed(**kwargs):
+            calls.append(('scan', kwargs.get('observation_seconds')))
+            return dict(RUNTIME)
+
+        def boundary(snapshot, **kwargs):
+            calls.append(('boundary', kwargs.get('observation_seconds')))
+
+        host = {'host_provider': self.providers['host_provider']}
+        default = {key: value for key, value in config.items() if key != 'runtime_observation_seconds'}
+        with patch.object(identity, 'runtime_observed', observed), \
+                patch.object(identity, 'runtime_boundary_observed', boundary):
+            self.assertTrue(check_node(config, runtime_verifier=Verifier(), **host)['ready'])
+            self.assertTrue(check_node(config, runtime_verifier=Verifier(), operation='status', queue_alias='main',
+                                       runtime_request={}, **host)['ready'])
+            self.assertTrue(check_node(default, runtime_verifier=Verifier(), **host)['ready'])
+        self.assertEqual(calls, [('scan', 45), ('boundary', 45), ('scan', 45), ('scan', None)])
+
+    def test_enrolled_bound_replaces_the_local_deadline_in_a_real_scan(self):
+        package = self.root / 'package'
+        package.mkdir()
+        (package / '__init__.py').write_text('value = 1\n')
+        with patch('cmw.__file__', str(package / '__init__.py')), \
+                patch.object(runtime_observation, 'MAX_OBSERVATION_SECONDS', -1):
+            with self.assertRaisesRegex(runtime_observation.RuntimeRefusal, 'observation_deadline'):
+                identity.runtime_observed()
+            record, _ = identity.runtime_observed(observation_seconds=60)
+        self.assertEqual(record['algorithm'], 'cmw-runtime-sha256-v1')
 
     def test_readiness_pins_clients_host_and_refuses_execution(self):
         config = self.enrolled()

@@ -81,7 +81,7 @@ A cluster login node whose jobs PBS Pro schedules can be enrolled as a read-only
 `cmw nodes enroll --config NODE_CONFIG --spec PBS_SPEC.json` takes:
 
 ```json
-{"kind": "pbs", "queue": "main",
+{"kind": "pbs", "queue": "main", "runtime_observation_seconds": 30,
  "scheduler": {"qselect": "/opt/sched/bin/qselect", "qstat": "/opt/sched/bin/qstat",
                "poll_interval_seconds": 30}}
 ```
@@ -89,7 +89,16 @@ A cluster login node whose jobs PBS Pro schedules can be enrolled as a read-only
 Enrollment records the node, its Linux machine-id, the pinned CMW runtime, one
 queue identity, each PBS client's path and resolved executable, and the lane's
 poll interval: an integer from 30 to 600 seconds, 30 when omitted. It creates no
-queue database, storage enrollment or runner profile. Readiness refuses a moved
+queue database, storage enrollment or runner profile.
+
+`runtime_observation_seconds` bounds each check the endpoint makes of its own
+runtime: an integer from 10 to 60 seconds, 10 when omitted, as on every other
+node. Enrollment applies it to its own check and records it, and readiness and
+every request use the recorded value. Raise it only when the runtime is on a
+network filesystem where one check takes longer than 10 s
+([#191](https://github.com/angzeli/computational-modelling-workflow/issues/191)).
+A check that overruns the bound still refuses the request. A status then takes
+longer end to end, so the frontend connection's `timeout` must cover it. Readiness refuses a moved
 host, a changed runtime, or a PBS client that now resolves to another executable.
 It never reports CMW execution as available on the node.
 
