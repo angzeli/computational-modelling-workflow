@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,8 +15,8 @@ from cmw.core.provenance import stable_hash
 from cmw.jobs.locations import _read_job, discover
 from cmw.jobs.store import Store
 from cmw.core.preparation_publication import _rename_exclusive
-from cmw.nodes.fetch import (prepare_fetch, complete_fetch, download_fetch, download_local_fetch,
-                             normalize_fetch_spec, NORMAL_FILE_BYTES, LARGE_FILE_BYTES, _capture)
+from cmw.nodes.fetch import (prepare_fetch, complete_fetch, download_deadline, download_fetch, download_local_fetch,
+                             normalize_fetch_spec, NORMAL_FILE_BYTES, LARGE_FILE_BYTES, LARGE_TOTAL_BYTES, _capture)
 from cmw.nodes.protocol import NodeError
 from cmw.nodes.storage import identify_storage, check_storage
 from tests.nodes.sftp_case import local_sftp_command
@@ -284,6 +285,43 @@ class FetchTests(unittest.TestCase):
         shutil.copytree(saved, source)
         with self.assertRaisesRegex(NodeError, 'replaced'):
             complete_fetch(self.backend, self.job, self.fetch_id, receipt['manifest_digest'])
+
+    def staging(self):
+        return sorted(self.destination.parent.glob('.cmw-fetch-*'))
+
+    def test_failed_downloads_remove_only_their_own_staging(self):
+        receipt = self.capture()
+        sleeper = [sys.executable, '-c', 'import time; time.sleep(2)']
+        with self.assertRaisesRegex(NodeError, 'timed out'):
+            download_fetch({}, receipt, self.destination, _argv=sleeper, timeout=0.05)
+        self.assertEqual(self.staging(), [])
+        def raced(source, destination):
+            destination.mkdir()
+            return _rename_exclusive(source, destination)
+        with patch('cmw.nodes.fetch._rename_exclusive', side_effect=raced), self.assertRaises(FileExistsError):
+            download_local_fetch(receipt, self.destination)
+        self.assertEqual(self.staging(), [])
+        self.destination.rmdir()
+        def planted(source, destination):
+            (source / 'planted').symlink_to(self.root)  # Not provably this download's own staging.
+            raise OSError('interrupted before publication')
+        with patch('cmw.nodes.fetch._rename_exclusive', side_effect=planted), self.assertRaises(OSError):
+            download_local_fetch(receipt, self.destination)
+        self.assertEqual(len(self.staging()), 1)
+        self.assertTrue(self.root.is_dir() and not self.destination.exists())
+        shutil.rmtree(self.staging()[0])
+        Path(receipt['export_path'], 'files/0000.bin').write_bytes(b'corrupt')
+        with self.assertRaises(NodeError):
+            download_local_fetch(receipt, self.destination)
+        self.assertEqual(self.staging(), [])
+        self.assertTrue(Path(receipt['export_path']).is_dir())  # Node-side export evidence is retained.
+
+    def test_download_deadline_scales_with_the_capture(self):
+        def manifest(*sizes):
+            return {'files': [{'bytes': size} for size in sizes]}
+        self.assertEqual(download_deadline(manifest(10)), 120)
+        self.assertEqual(download_deadline(manifest(120 * 8 * 1024**2 + 1)), 121)
+        self.assertEqual(download_deadline(manifest(LARGE_TOTAL_BYTES // 2, LARGE_TOTAL_BYTES // 2)), 512)
 
     def test_actual_separate_sftp_download_and_literal_source_quoting(self):
         argv = local_sftp_command(self)

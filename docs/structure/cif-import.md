@@ -4,7 +4,9 @@
 from a core CIF 1.1 block. Gemmi (`>=0.7.5,<0.8`) supplies crystallographic parsing
 and symmetry data; CMW validates the supported contract and records the expansion.
 ASE writes the resulting POSCAR. No VASP, ORCA, MPI or other scientific engine is
-needed or launched, and the command does not create Jobs state.
+needed or launched, and the command does not create Jobs state. Gemmi and ASE
+are the optional `structure` extra; without it the command reports
+`DEPENDENCY_MISSING` with an install hint and writes nothing.
 
 The dependency choice is narrow: Gemmi's low-level CIF document/loop access keeps
 source tokens available, and its operation and space-group APIs provide symmetry
@@ -52,6 +54,10 @@ cmw structure import-cif --input ordered.cif --output inputs/POSCAR \
 cmw structure import-cif --input ordered.cif --output inputs/POSCAR \
   --scratch-root scratch --record-directory imported --block synthetic --json
 ```
+
+Without `--scratch-root`, `CMW_SCRATCH_ROOT` supplies it, and `CMW_SCRATCH_MOUNT`
+likewise supplies an omitted `--scratch-mount`; the option always wins. There is
+no fallback for `--record-directory`, which must be new on every call.
 
 Successful materialization creates only:
 

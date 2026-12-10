@@ -96,7 +96,7 @@ timer coverage is explicit. Boxed performance advice is not an effective setting
 
 ## Electronic levels and correspondence
 
-XML is streamed selectively, discarding DOS/projection/grid payloads. Its
+XML is streamed selectively, discarding DOS (except for `--only dos`), projection and grid payloads. Its
 calculation index, energies, SCF steps, settings and ordered geometry must match
 the selected OUTCAR evaluation. XML/EIGENVAL bands are compared against the
 complete native band counterpart, including coordinates, occupations and
@@ -123,6 +123,49 @@ they need not represent an experimental chemical potential. See
 [BANDGAP](https://vasp.at/wiki/BANDGAP) and
 [EFERMI](https://vasp.at/wiki/EFERMI). XML can print coarser eigenvalues than
 EIGENVAL or the OUTCAR summary; do not report spurious extra precision.
+
+## Band paths
+
+`--only band-path` reads a line-mode KPOINTS file (reciprocal coordinates only;
+`--kpoints PATH` overrides `RUN/KPOINTS`) and checks that the printed EIGENVAL k
+points are exactly its ordered interpolation in the OUTCAR cell, using
+`cmw.analysis.electronic.prepare_path`. The value gives each segment's endpoints
+and labels as printed, its k-point slice in EIGENVAL order, cumulative distances in
+inverse angstrom and the segments that start a new branch. Labels are copied, never
+normalised. A k-point list that is not that interpolation is `FAIL`; a Cartesian
+path is refused because reading it would need an assumed lattice. This is a path
+mapping only: it makes no SCF, gap or acceptance assessment, so it also applies to
+non-self-consistent (`ICHARG = 11`) band runs, whose `ICHARG` is reported.
+Preparation checks are unchanged: `vasp check-inputs` still reports line mode as
+unsupported.
+
+## Density of states
+
+`--only dos` reads the selected evaluation's `<dos>` block from vasprun.xml: the
+energy grid, the total DOS per spin set and, when present, the projected DOS per
+ion and spin set. Field names are kept exactly as VASP printed them (padding
+removed): for example `total` and `integrated`, and `s py pz px dxy …` with
+`LORBIT = 11`. No meaning is inferred from LORBIT and no channel is merged,
+doubled or smoothed. Each projected site carries its element from the XML atom
+list. VASP's Fermi level is reported as printed and never applied. The arrays feed
+`cmw.analysis.electronic.prepare_dos` and `aggregate_projections`, which leave the
+reference energy and grouping to the caller. Energy grids that differ between sets
+are `FAIL`; at most 8,000,000 DOS numbers are retained per evaluation, and a larger
+block is `UNKNOWN` rather than partly read. Reading DOS makes no SCF, smearing or
+acceptance assessment.
+
+## Per-ion magnetization
+
+`--only magnetization` reports the OUTCAR `magnetization (x)` table of the selected
+evaluation exactly as VASP printed it: the column names (for example `s p d tot`),
+each ion's printed tokens and the `tot` row, in Bohr magnetons. VASP prints the
+table more than once per evaluation (after the SCF loop and at the end of the
+step); identical copies are reported once with `printed_copies`, differing copies
+are `UNKNOWN`. A spin-unpolarised run (`ISPIN = 1`) is `NOT_APPLICABLE`; any
+`magnetization (y)` or `(z)` table means a noncollinear run and is `UNSUPPORTED`.
+The moments are VASP's sphere-projected values; no magnetic order, ground state or
+total-moment consistency is claimed. Like band tables, the tables are kept only for
+the evaluation that can be selected and never appear in SCF history.
 
 ## Vacuum references
 
@@ -211,6 +254,9 @@ diagnostic mode. See [LOCPOT](https://vasp.at/wiki/LOCPOT),
 cmw vasp analyze-scf RUN_DIRECTORY --json
 cmw vasp analyze-scf RUN_DIRECTORY --only history,convergence,timing --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only fermi,vbm,cbm,gap --json
+cmw vasp analyze-electronic RUN_DIRECTORY --only band-path --json
+cmw vasp analyze-electronic RUN_DIRECTORY --only dos --json
+cmw vasp analyze-electronic RUN_DIRECTORY --only magnetization --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only work-function --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only gap --eigenvalue-source eigenval --json
 cmw vasp analyze-electronic RUN_DIRECTORY --only vacuum,work-function \

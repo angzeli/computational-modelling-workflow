@@ -57,7 +57,7 @@ DELEGATED_COMMANDS = {
     ('storage',): 'cmw.core.storage_cli',
 }
 _DELEGATED_GROUP_HELP = {
-    'orca': "ORCA stage bridge (prepare, status, finalize, reuse, lock, …); 'orca convert' converts wavefunctions",
+    'orca': "ORCA stage bridge (prepare, status, finalize, reuse, summarize, lock, …); 'orca convert' converts wavefunctions",
     'multiwfn': "Multiwfn runtime bridge (prepare, health); 'multiwfn ifct' prepares/finalizes IFCT",
     'workflows': "OPT/FREQ/SP workflow state (plan, init, next, advance); 'workflows downstream' and "
                  "'workflows intermolecular-led' for cube and LED bridges",
@@ -421,6 +421,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"cmw migrate-execution-layout: {exc.code}: {exc}", file=sys.stderr)
         return int(exc.exit_code)
+    except ModuleNotFoundError as exc:
+        from cmw.cli_output import missing_structure_dependency
+
+        hint = missing_structure_dependency(exc)
+        if hint is None:
+            raise
+        json_requested = bool("--json" in (argv if argv is not None else sys.argv[1:]))
+        if json_requested:
+            print(json.dumps({"status": "FAILED", "code": "DEPENDENCY_MISSING", "reason": hint,
+                              "exit_code": 2}, indent=2, sort_keys=True))
+        else:
+            print(f"cmw: DEPENDENCY_MISSING: {hint}", file=sys.stderr)
+        return 2
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         payload = {
             "status": "FAILED",

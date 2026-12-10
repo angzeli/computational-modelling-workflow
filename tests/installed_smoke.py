@@ -17,7 +17,6 @@ import time
 from unittest.mock import patch
 
 import cmw
-import cmw.structure.conversion
 from cmw.jobs import runtime
 from cmw.jobs.ownership import owner_alive
 from cmw.jobs.store import ACTIVE, Store
@@ -38,6 +37,35 @@ def command(argv, expected=0):
     result = subprocess.run(argv, capture_output=True, text=True, timeout=15, env=environment())
     assert result.returncode == expected, (argv, result.returncode, result.stderr[-4000:])
     return result.stdout+result.stderr
+
+
+def structure_extra_absent_surface(root, cli):
+    """Core installs omit ASE/Gemmi: structure and VASP result commands refuse with an install hint."""
+    from tests.periodic.vasp.result_fixtures import write_run
+    root.mkdir()
+    absent = [name for name in ('ase', 'gemmi', 'scipy', 'matplotlib') if importlib.util.find_spec(name) is not None]
+    assert not absent, absent
+    molecule, cif, scratch, run = root/'molecule.xyz', root/'ordered.cif', root/'scratch', root/'run'
+    molecule.write_text('2\nsynthetic\nH 0 0 0\nH 0 0 0.74\n')
+    cif.write_text('data_synthetic\n')
+    scratch.mkdir()
+    run.mkdir()
+    write_run(run)
+    before = sorted(str(path) for path in root.rglob('*'))
+    publication = ['--scratch-root', str(scratch), '--record-directory', 'record', '--json']
+    cases = {
+        'embed-molecule': ([cli, 'structure', 'embed-molecule', '--input', str(molecule),
+                            '--output', str(root/'embedded.POSCAR'), *publication], 2),
+        'import-cif': ([cli, 'structure', 'import-cif', '--input', str(cif),
+                        '--output', str(root/'imported.POSCAR'), *publication], 2),
+        'xyz-to-poscar': ([cli, 'structure', 'xyz-to-poscar', str(molecule), '--output', str(root/'converted.POSCAR')], 64),
+        'inspect-result': ([cli, 'vasp', 'inspect-result', str(run)], 2),
+    }
+    for name, (argv, code) in cases.items():
+        output = command(argv, expected=code)
+        assert 'DEPENDENCY_MISSING' in output and '[structure]' in output, (name, output[-2000:])
+    assert sorted(str(path) for path in root.rglob('*')) == before
+    return {'refused_with_install_hint': sorted(cases), 'written': False}
 
 
 def annotation_surface(root):
@@ -679,6 +707,11 @@ def main():
     assert 'textual' not in sys.modules and 'rich' not in sys.modules
     assert (importlib.util.find_spec('textual') is not None) == (args.kind != 'core')
     assert (importlib.util.find_spec('rich') is not None) == (args.kind != 'core')
+    structure = args.kind != 'core'
+    assert (importlib.util.find_spec('ase') is not None) == structure
+    assert (importlib.util.find_spec('gemmi') is not None) == structure
+    if structure:  # The extra makes the ASE-backed converter importable.
+        importlib.import_module('cmw.structure.conversion')
     setup = (settle_installed_runtime(args.output/'runtime-setup.json')
              if os.environ.get('CMW_ARTIFACT_QUIET') == '1' else None)
     from tests.nodes.bytecode_acceptance import installed_bytecode_surface
@@ -738,10 +771,15 @@ print('Lazy non-ORCA core observation: PASS')
               'node_workflow': node_surface(args.output/'node-workflow'),
               'controlled_suspension': suspension_surface(args.output/'controlled-suspension', console=args.kind != 'core'),
               'annotations': annotation_surface(args.output/'annotations'),
-              'vasp_preparation': preparation_surface(args.output/'vasp-preparation', cli),
-              'vasp_result_evidence': result_surface(args.output/'vasp-results', cli),
+              'vasp_preparation': (preparation_surface(args.output/'vasp-preparation', cli)
+                                   if structure else 'structure extra not installed (expected)'),
+              'vasp_result_evidence': (result_surface(args.output/'vasp-results', cli)
+                                       if structure else 'structure extra not installed (expected)'),
               'vasp_runner_interface': runner_interface_surface(args.output/'vasp-runner-interface', cli),
-              'vasp_composed_handoff': handoff_surface(args.output/'vasp-handoff', cli),
+              'vasp_composed_handoff': (handoff_surface(args.output/'vasp-handoff', cli)
+                                        if structure else 'structure extra not installed (expected)'),
+              'structure_extra_absent': (structure_extra_absent_surface(args.output/'structure-absent', cli)
+                                         if not structure else 'not applicable (extra installed)'),
               'lifecycle': [lifecycle(args.output/mode, mode)
                             for mode in ('sequential', 'bounded-sharing')]}
     (args.output/'result.json').write_text(json.dumps(report, indent=2)+'\n')

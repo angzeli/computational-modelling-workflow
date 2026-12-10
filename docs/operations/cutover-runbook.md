@@ -204,8 +204,10 @@ printf '%s\n' "$CMW_COMMIT" > "$CMW_SNAPSHOT/source-commit.txt"
 printf '%s\n' "$RUNNER_COMMIT" > "$RUNNER_SNAPSHOT/source-commit.txt"
 UV_CACHE_DIR="$REHEARSAL_ROOT/cache" UV_PROJECT_ENVIRONMENT="$CMW_SNAPSHOT/.venv" \
   UV_PYTHON_DOWNLOADS=never uv sync --project "$CMW_SNAPSHOT" --python "$QUALIFIED_PYTHON" \
-  --frozen --no-editable --extra jobs
+  --frozen --no-editable --extra jobs --extra structure
 export CMW_MANAGED_PYTHON="$CMW_SNAPSHOT/.venv/bin/python"
+# Production keeps the structure extra (ASE, Gemmi) so VASP result review is unchanged.
+"$CMW_MANAGED_PYTHON" -I -B -c 'import ase, gemmi'
 export CANDIDATE_CMW="$CMW_SNAPSHOT/cmw-endpoint"
 "$CMW_MANAGED_PYTHON" -I -B - "$CANDIDATE_CMW" "$CMW_MANAGED_PYTHON" <<'PY'
 from pathlib import Path

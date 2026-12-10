@@ -87,6 +87,32 @@ class RuntimeObservationTests(unittest.TestCase):
                 else: other.replace(self.member)
                 with self.assertRaises(RuntimeRefusal): self.verifier().verify(runtime_observed)
 
+    def test_inventory_checks_each_ancestor_once_per_pass_and_refuses_symlinked_ones(self):
+        from cmw.nodes import runtime_observation
+        root = Path(tempfile.mkdtemp(prefix='cmw-ancestors-', dir=self.temp.name)).resolve()
+        for name in ('a/b/one.py', 'a/b/two.py', 'a/c/three.py', 'top.py'):
+            (root/name).parent.mkdir(parents=True, exist_ok=True)
+            (root/name).write_text('value=1\n')
+        ancestors = {root/'a', root/'a'/'b', root/'a'/'c'}
+        checked, original = [], Path.is_symlink
+        def recording(path):
+            if path in ancestors:
+                checked.append(path)
+            return original(path)
+        with patch.object(Path, 'is_symlink', recording):
+            runtime_observation.inventory(root)
+            # Once from the ancestor walk and once as a listed directory entry;
+            # the former per-file scan checked `a` once per file beneath it.
+            self.assertEqual(sorted(map(str, checked)), sorted([str(path) for path in ancestors]*2))
+            checked.clear()
+            runtime_observation.inventory(root)
+            self.assertEqual(set(checked), ancestors)  # A later pass checks again on its own.
+        elsewhere = Path(tempfile.mkdtemp(prefix='cmw-elsewhere-', dir=self.temp.name))
+        (root/'a'/'b').rename(elsewhere/'b')
+        (root/'a'/'b').symlink_to(elsewhere/'b', target_is_directory=True)
+        with self.assertRaises(RuntimeRefusal):
+            runtime_observation.inventory(root)
+
     def test_material_refusal_taints_interpreter_after_disk_restoration(self):
         verifier = self.verifier()
         changed = deepcopy(self.epoch); changed['members']['__init__.py'][5] ^= 0o020

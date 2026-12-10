@@ -370,9 +370,18 @@ def inventory(root, *, collection=None, final=False, directory_epochs=None, auxi
     if not semantic_count or semantic_count > 4096 or len(paths) > 8192:
         raise RuntimeRefusal('membership_bound', phase='inventory', path=str(root))
     epoch, total = [], 0
+    # Ancestors strictly below root proven not to be symlinks in this pass only;
+    # a later inventory pass checks them again independently.
+    real_ancestors = set()
     for path in paths:
-        if any(parent.is_symlink() for parent in path.parents if parent != root and root in parent.parents):
-            raise RuntimeRefusal('path_replacement', phase='inventory', path=str(path))
+        parts = path.relative_to(root).parts
+        for depth in range(1, len(parts)):
+            ancestor = root.joinpath(*parts[:depth])
+            if ancestor in real_ancestors:
+                continue
+            if ancestor.is_symlink():
+                raise RuntimeRefusal('path_replacement', phase='inventory', path=str(path))
+            real_ancestors.add(ancestor)
         is_auxiliary = _auxiliary_member(path)
         if is_auxiliary and collection is not None:
             collection.strict_members.add(str(path.relative_to(root)))

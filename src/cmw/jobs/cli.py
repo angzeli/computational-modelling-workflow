@@ -1,6 +1,7 @@
 """Argparse integration, with lazy optional console imports."""
 from __future__ import annotations
 
+import argparse
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -385,7 +386,8 @@ def status_text(state):
     for job in state["jobs"]:
         cpu_now, ram_now = usage_cells(job.get("usage"))
         lines.append(f"{str(job['order'] or '—'):>5}  {job['display_id']:<10}  {name_text(job['name'])}  {safe_text(job['engine'])[:10]:10}  "
-                     f"{effective_status(job):11}  {str(job['resources']['cpus'] or '—'):>4}  {cpu_now:>7}  {ram_now:>15}  {elapsed(job['elapsed']):>10}  {safe_text(job['reason'])}  ROLE {job.get('scheduling', {}).get('role', 'primary')}")
+                     f"{effective_status(job):11}  {str(job['resources']['cpus'] or '—'):>4}  {cpu_now:>7}  {ram_now:>15}  {elapsed(job['elapsed']):>10}  {safe_text(job['reason'])}  ROLE {job.get('scheduling', {}).get('role', 'primary')}"
+                     + (f"  NATIVE {safe_text(job['manifest']['id'])}" if (job.get('manifest') or {}).get('id') else ""))
         if suspension_summary(job):
             lines.append("       " + suspension_summary(job))
     if not state["jobs"]:
@@ -402,25 +404,84 @@ def status_text(state):
     return "\n".join(lines)
 
 
+_QUEUE_HELP = {
+    "status": "show the controller, dispatch state and every job row; reads only",
+    "start": "start a detached controller and enable dispatch of queued jobs",
+    "stop": "request controller shutdown; an active job's supervisor finishes it",
+    "pause": "stop future dispatch; an active job keeps running",
+    "resume": "re-enable dispatch on an existing controller",
+    "watch": "open the terminal console; never starts or resumes execution",
+}
+_JOB_HELP = {
+    "show": "show one job's record, lifecycle and current usage; reads only",
+    "logs": "print the tail of one job's stdout or stderr log; reads only",
+    "hold": "keep a pending job from being dispatched",
+    "release": "let a held pending job be dispatched again",
+    "move": "set a pending job's position in the dispatch order",
+    "cancel": "cancel a pending job, or terminate a running one with --yes",
+    "wait": "block until one job ends; exit 0 Done, 1 Fail, 3 Cancelled, 75 Unknown/unverifiable, 124 timeout; reads only",
+}
+_JOB_ID_HELP = "job ID as shown by status: J1.1, the short J1, the number 1, or a renamed label such as M1.1"
+_JOBS_EPILOG = """daily loop:
+  cmw jobs add --name NAME --engine ORCA --cwd DIR --cpus 8 --memory-gib 20 -- ARGV...
+  cmw jobs status                    queue, controller and job rows
+  cmw jobs start                     start the controller and dispatch
+  cmw jobs show J1.1                 one job's record
+  cmw jobs logs J1.1 --stream stderr
+  cmw jobs wait J1.1 --timeout 3600  block until it ends; the exit code is the outcome
+  cmw jobs hold J2.1 / release J2.1 / move J3.1 1 / cancel J3.1
+
+--state, --node, --queue and --nodes-config may come before or after the
+operation name: `cmw jobs --state DIR status` and `cmw jobs status --state DIR`
+are equivalent."""
+_LOCATION_OPTIONS = (
+    ("--state", {"type": Path, "help": "isolated state directory (or CMW_JOBS_STATE)"}),
+    ("--node", {"help": "explicitly enrolled execution node; no local fallback"}),
+    ("--queue", {"help": "enrolled queue alias on the selected node"}),
+    ("--nodes-config", {"type": Path, "help": "private frontend connection registry"}),
+)
+
+
+def _accept_location_options_after(parser):
+    """Also accept the jobs-level location options after the operation name.
+
+    Each leaf operation gets copies whose default is SUPPRESS, so a value given
+    before the operation name survives when the option is absent after it, and
+    the later one wins when both are given. A leaf that already defines one of
+    these option strings with its own meaning (``manifest bind-queue``) keeps it.
+    """
+    groups = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+    if groups:
+        for group in groups:
+            for child in {id(child): child for child in group.choices.values()}.values():
+                _accept_location_options_after(child)
+        return
+    for flag, options in _LOCATION_OPTIONS:
+        if flag not in parser._option_string_actions:
+            parser.add_argument(flag, default=argparse.SUPPRESS, **options)
+
+
 def register(subcommands):
     parser = subcommands.add_parser("jobs", help="local queue, optional bounded sharing and terminal console",
         description="Local queue: Sequential by default; opt-in Bounded Sharing permits one Primary plus at most one Auxiliary. "
                     "Telemetry may veto admission but never proves completion or releases commitments. "
-                    "Resource declarations are not hard OS limits; external activity observation provides no machine-wide exclusion.")
-    parser.add_argument("--state", type=Path, help="isolated state directory (or CMW_JOBS_STATE)")
-    parser.add_argument("--node", help="explicitly enrolled execution node; no local fallback")
-    parser.add_argument("--queue", help="enrolled queue alias on the selected node")
-    parser.add_argument("--nodes-config", type=Path, help="private frontend connection registry")
+                    "Resource declarations are not hard OS limits; external activity observation provides no machine-wide exclusion.",
+        epilog=_JOBS_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for flag, options in _LOCATION_OPTIONS:
+        parser.add_argument(flag, **options)
     operations = parser.add_subparsers(dest="jobs_operation", required=True)
     for name in ("status", "start", "stop", "pause", "resume", "watch"):
-        command = operations.add_parser(name)
+        command = operations.add_parser(name, help=_QUEUE_HELP[name])
+        if name == "status":
+            command.add_argument("--all-nodes", action="store_true",
+                                 help="status of every enrolled node's default queue; exit 2 if any node does not answer")
         if name == "watch":
             command.add_argument("--all-nodes", action="store_true", help="observe explicitly configured node default queues; never starts execution")
             command.description = ("Observe Jobs without starting execution. Enter: details; F: files; N: edit a managed job note. "
                 "Editor: Ctrl-S saves, Esc cancels, Ctrl-C detaches without saving; Q inserts text. "
                 "U opens selected-job Suspend/Continue readiness and confirmation. Outside text input Q or Ctrl-C detaches with execution state unchanged.")
         if name != "watch":
-            command.add_argument("--json", action="store_true")
+            command.add_argument("--json", action="store_true", help="machine-readable output")
         if name in {"start", "stop", "pause", "resume"}:
             command.add_argument("--preview", action="store_true", help="node-selected control preview")
             command.add_argument("--request-id", help="durable node control UUID; inspect the original request after a timeout")
@@ -431,7 +492,8 @@ def register(subcommands):
                     "2 with any error.")
     check.add_argument("--spec", type=Path)
     check.add_argument("--manifest-project", type=Path, metavar="ROOT",
-                       help="verify native manifests in this owned project instead of a molecular spec")
+                       help="verify native manifests in this owned project instead of a molecular spec "
+                            "(or CMW_MANIFEST_PROJECT when --spec is absent)")
     check.add_argument("job_ids", nargs="*", metavar="ID",
                        help="manifest only: native J<n> or backfilled NODE/QUEUE:J<n>.<m> jobs (default: all known)")
     check.add_argument("--rehash", action="store_true",
@@ -443,21 +505,33 @@ def register(subcommands):
                     "#76). Each row is one pass of "
                     "the Phase 3b integrity check and shows only fields from verified sources; filters are exact "
                     "and combine with AND. Remote jobs' status is unavailable. Use `query` for the queue catalogue.")
-    listing.add_argument("--manifest-project", type=Path, metavar="ROOT", help="the owned native project to list")
+    listing.add_argument("--manifest-project", type=Path, metavar="ROOT",
+                         help="the owned native project to list (or CMW_MANIFEST_PROJECT)")
     listing.add_argument("--system", help="exact studied system from manifest annotations")
     listing.add_argument("--status", choices=("queued", "running", "done", "failed", "cancelled"))
     listing.add_argument("--scf-result", choices=("converged", "labort", "nelm_reached", "crashed", "unknown"))
     listing.add_argument("--outcome", choices=("reported", "superseded", "checkpoint-only", "discarded"))
     listing.add_argument("--parent", metavar="ID", help="jobs restarted from this native or backfilled parent")
+    listing.add_argument("--engine", choices=("VASP", "ORCA", "Multiwfn", "Command"))
     listing.add_argument("--json", action="store_true")
     listing.set_defaults(handler=handle)
+    viewer = operations.add_parser("annotations", help="show a manifest job's annotations and their history; read-only",
+        description="Run the integrity check for one native (J<n>) or backfilled job and show its current label, "
+                    "purpose, system, outcome and note, with each receipt-matched annotation event (sequence, "
+                    "timestamp, author node, changed fields). Exit 0 when the job and the project verify, 2 otherwise "
+                    "(as `check` for that ID).")
+    viewer.add_argument("job_id", metavar="ID", help="native J<n> or backfilled NODE/QUEUE:J<n>.<m>")
+    viewer.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
+                             help="the owned project the job belongs to")
+    viewer.add_argument("--json", action="store_true")
+    viewer.set_defaults(handler=handle)
     views = operations.add_parser("views", help="regenerate disposable by-system symlink views of manifest jobs",
         description="Rebuild <project>/views/system/<system>/<job ID> symlinks to each verified native or backfilled "
                     "job whose manifest annotations name a system (#41 Phase 5), from one integrity-check pass on "
                     "the project owner. Views are disposable and never authoritative; a rebuild replaces only a "
                     "views/ this command generated. Exit 0 when written (or previewed), 2 on an error.")
-    views.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
-                       help="the owned project whose views/ is regenerated")
+    views.add_argument("--manifest-project", type=Path, metavar="ROOT",
+                       help="the owned project whose views/ is regenerated (or CMW_MANIFEST_PROJECT)")
     views.add_argument("--dry-run", action="store_true", help="report the links without writing views/")
     views.add_argument("--json", action="store_true")
     views.set_defaults(handler=handle)
@@ -470,8 +544,8 @@ def register(subcommands):
                     "--apply --report (Phase 4c), the saved --json report is replanned from its sources and, only "
                     "if every reviewed ready job is unchanged, their new .cmw-manifest/ files and journal receipts "
                     "are published; existing files are never replaced (exit 0 when applied, 2 when refused).")
-    backfill.add_argument("--manifest-project", type=Path, metavar="ROOT", required=True,
-                          help="the owned project whose bound legacy queues hold the jobs")
+    backfill.add_argument("--manifest-project", type=Path, metavar="ROOT",
+                          help="the owned project whose bound legacy queues hold the jobs (or CMW_MANIFEST_PROJECT)")
     backfill.add_argument("--inventory", type=Path, metavar="FILE", required=True,
                           help="reviewed JSON: schema_version, project_key and jobs [{reference, wrapper, labels}]")
     backfill.add_argument("--apply", action="store_true",
@@ -568,20 +642,28 @@ def register(subcommands):
     hashes.add_argument("--json", action="store_true")
     hashes.set_defaults(handler=handle)
     for name in ("show", "logs", "hold", "release", "move", "cancel"):
-        command = operations.add_parser(name)
-        command.add_argument("job_id")
-        command.add_argument("--json", action="store_true")
+        command = operations.add_parser(name, help=_JOB_HELP[name])
+        command.add_argument("job_id", help=_JOB_ID_HELP)
+        command.add_argument("--json", action="store_true", help="machine-readable output")
         if name in {"hold", "release", "move", "cancel"}:
             command.add_argument("--preview", action="store_true", help="node-selected control preview")
             command.add_argument("--request-id", help="durable node control request UUID")
         if name == "move":
-            command.add_argument("position", type=int)
+            command.add_argument("position", type=int, help="new 1-based position among pending jobs")
         if name == "cancel":
             command.add_argument("--yes", action="store_true", help="confirm termination of a running managed job")
         if name == "logs":
             command.add_argument("--stream", choices=("stdout", "stderr"), default="stdout")
             command.add_argument("--bytes", type=int, default=16384)
         command.set_defaults(handler=handle)
+    wait = operations.add_parser("wait", help=_JOB_HELP["wait"])
+    wait.add_argument("job_id", help=_JOB_ID_HELP)
+    wait.add_argument("--timeout", type=float, help="give up after SECONDS with exit 124; default: no limit")
+    wait.add_argument("--interval", type=float,
+                      help="SECONDS between reads: default 5, minimum 1; with --node, the node's poll interval or more")
+    wait.add_argument("--expected-attempt-id", help="exit 2 unless the job is still this attempt")
+    wait.add_argument("--json", action="store_true", help="machine-readable output")
+    wait.set_defaults(handler=handle)
 
     for name in ("suspend", "continue"):
         command = operations.add_parser(name, help=f"request {name} of a supported original managed attempt",
@@ -644,6 +726,21 @@ def register(subcommands):
     register_catalogue(operations, handle)
     from .study_cli import register as register_study
     register_study(operations, handle)
+    batch = operations.add_parser("batch", help="reviewed ORCA workflow batches: plan with a digest, then register on Hold",
+        description="A batch file names one ORCA workflow profile and config for up to 64 structures, each with "
+                    "its SHA-256. `plan` derives and checks one reviewed submission per structure and prints a "
+                    "digest; it writes nothing. `register` recomputes the plan and, only for that exact digest and "
+                    "a fully ready plan, registers every job on Hold on the local queue. Rerunning register "
+                    "resumes a partial batch. Exit 0 when READY or REGISTERED, 2 otherwise.")
+    batch_operations = batch.add_subparsers(dest="batch_operation", required=True)
+    for action, text in (("plan", "check every derived submission and print the digest; writes nothing"),
+                         ("register", "register the approved batch on Hold; never releases or starts")):
+        command = batch_operations.add_parser(action, help=text)
+        command.add_argument("--spec", type=Path, required=True, help="the reviewed batch JSON file")
+        if action == "register":
+            command.add_argument("--approve-digest", required=True, help="the digest printed by batch plan")
+        command.add_argument("--json", action="store_true", help="machine-readable output")
+        command.set_defaults(handler=handle)
     from .successor_cli import register as register_successor
     register_successor(operations, handle)
 
@@ -724,6 +821,7 @@ def register(subcommands):
     unreserve = operations.add_parser("unreserve", help="remove external coexistence consent; running work is untouched")
     unreserve.add_argument("--json", action="store_true")
     unreserve.set_defaults(handler=handle)
+    _accept_location_options_after(parser)
 
 
 def files_text(result):
@@ -846,13 +944,25 @@ def _list_manifests(args):
     from .manifest_list import list_jobs, summary_text
     try:
         result = list_jobs(Store(args.state), args.manifest_project, system=args.system, status=args.status,
-                           scf_result=args.scf_result, outcome=args.outcome, parent=args.parent)
+                           scf_result=args.scf_result, outcome=args.outcome, parent=args.parent, engine=args.engine)
     except (JobsError, OSError) as exc:
         payload = {"status": "FAILED", "code": "JOBS_ERROR", "reason": str(exc), "exit_code": 2}
         print(json.dumps(payload, ensure_ascii=True) if args.json else f"cmw jobs: {safe_text(exc)}")
         return 2
     print(json.dumps(result, indent=2, ensure_ascii=True) if args.json else safe_text(summary_text(result)))
     return 0
+
+
+def _show_annotations(args):
+    from .manifest_list import annotation_text, annotation_view
+    try:
+        view = annotation_view(Store(args.state), args.manifest_project, args.job_id)
+    except (JobsError, OSError) as exc:
+        payload = {"status": "FAILED", "code": "JOBS_ERROR", "reason": str(exc), "exit_code": 2}
+        print(json.dumps(payload, ensure_ascii=True) if args.json else f"cmw jobs: {safe_text(exc)}")
+        return 2
+    print(json.dumps(view, indent=2, ensure_ascii=True) if args.json else safe_text(annotation_text(view)))
+    return 0 if view["integrity"] == "verified" and view["project_integrity"] == "VERIFIED" else 2
 
 
 def _manifest_views(args):
@@ -883,16 +993,32 @@ def _backfill_manifests(args):
     return 0 if args.apply or result["totals"]["ready"] == len(result["jobs"]) else 1
 
 
+def _manifest_project_from_environment(args):
+    """Owner-side manifest reads only: --manifest-project wins, else CMW_MANIFEST_PROJECT.
+
+    Never applied to add, annotate or submit, where the option changes what the command does.
+    """
+    from cmw.core.cli_defaults import option_or_environment
+    args.manifest_project = option_or_environment(args.manifest_project, "CMW_MANIFEST_PROJECT",
+                                                  "--manifest-project", required=False)
+
+
 def handle(args):
     if args.jobs_operation == "retire" and (getattr(args, "node", None) or getattr(args, "queue", None)):
         print("retire is local only; select the existing queue with --state. No endpoint operation is sent.")
+        return 2
+    if args.jobs_operation == "batch" and (getattr(args, "node", None) or getattr(args, "queue", None)):
+        print("Batches register on the local queue only; select it with --state. No endpoint operation is sent.")
         return 2
     if args.jobs_operation in {"request", "fetch"} and not getattr(args, "node", None):
         print("request/fetch require an explicitly enrolled --node; no local fallback")
         return 2
     if args.jobs_operation == "check":
+        if args.spec is None:
+            _manifest_project_from_environment(args)
         if (args.spec is None) == (args.manifest_project is None):
-            print("check needs exactly one of --spec (molecular preflight) or --manifest-project ROOT")
+            print("check needs exactly one of --spec (molecular preflight) or --manifest-project ROOT "
+                  "(or CMW_MANIFEST_PROJECT)")
             return 2
         if args.spec is not None and (args.job_ids or args.rehash):
             print("Job IDs and --rehash require --manifest-project")
@@ -900,15 +1026,23 @@ def handle(args):
         if args.manifest_project is not None and (getattr(args, "node", None) or getattr(args, "queue", None)):
             print("Manifest checks run on the project owner itself, without --node/--queue. No endpoint operation is sent.")
             return 2
-    if args.jobs_operation == "ls":
+    if args.jobs_operation in {"ls", "views", "backfill"}:
+        _manifest_project_from_environment(args)
         if args.manifest_project is None:
-            print("ls lists native manifest jobs and needs --manifest-project ROOT; "
-                  "use `cmw jobs query` for the queue catalogue")
+            print(f"{args.jobs_operation} needs --manifest-project ROOT or CMW_MANIFEST_PROJECT"
+                  + ("; use `cmw jobs query` for the queue catalogue" if args.jobs_operation == "ls" else ""))
             return 2
+    if args.jobs_operation == "ls":
         if getattr(args, "node", None) or getattr(args, "queue", None):
             print("Manifest listings run on the project owner itself, without --node/--queue. No endpoint operation is sent.")
             return 2
         return _list_manifests(args)
+    if args.jobs_operation == "annotations":
+        if getattr(args, "node", None) or getattr(args, "queue", None):
+            print("Manifest annotations are read on the project owner itself, without --node/--queue. "
+                  "No endpoint operation is sent.")
+            return 2
+        return _show_annotations(args)
     if args.jobs_operation == "views":
         if getattr(args, "node", None) or getattr(args, "queue", None):
             print("Views are generated on the project owner itself, without --node/--queue. No endpoint operation is sent.")
@@ -981,6 +1115,9 @@ def handle(args):
             print(json.dumps(result, indent=2, ensure_ascii=True, allow_nan=False) if args.json else
                   safe_text(readiness_text(result) if args.preview else submission_text(result)))
             return 0
+        if operation == "wait":
+            from .wait import local
+            return local(store, args)
         if operation == "ownership":
             return inspect_ownership(store, args)
         if operation == "observe":
@@ -998,6 +1135,9 @@ def handle(args):
         if operation in {"plan-next", "materialize-next", "register-next"}:
             from .successor_cli import local
             return local(store, args)
+        if operation == "batch":
+            from .batch import cli as batch_cli
+            return batch_cli(store, args)
         if operation == "study":
             from .study_cli import local
             return local(store, args)

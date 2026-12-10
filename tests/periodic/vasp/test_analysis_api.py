@@ -237,6 +237,27 @@ class AnalysisAPITests(unittest.TestCase):
         self.assertEqual(len(get_scf_history(self.root)["value"][0]["iterations"]), 1100)
         self.assertEqual(get_scf_summary(self.root)["assessment"], "PASS")
 
+    def test_band_tables_kept_only_for_selectable_evaluations(self):
+        texts = native_texts(relaxation=True, evaluations=3)
+        parts = texts["OUTCAR"].split(" POSITION")
+        self.assertEqual(len(parts), 4)
+        tables = [f" k-point 1 : 0.00000000 0.00000000 0.00000000\n band No. band energies occupation\n"
+                  f" 1 {1 + k:.8f} 2.00000000\n 2 {3 + k:.8f} 0.00000000\n\n" for k in range(3)]
+        (self.root / "OUTCAR").write_text(''.join(p + t + " POSITION" for p, t in zip(parts, tables)) + parts[-1])
+        (self.root / "OSZICAR").write_text(texts["OSZICAR"])
+        def energies(evaluation):
+            return [b["energy"]["value"] for p in evaluation.get("band_points", []) for b in p["bands"]]
+        latest = AnalysisContext(self.root).native()["evaluations"]
+        self.assertEqual([energies(e) for e in latest], [[], [], [3, 5]])
+        chosen = AnalysisContext(self.root, evaluation=0).native()["evaluations"]
+        self.assertEqual([energies(e) for e in chosen], [[1, 3], [], [3, 5]])
+        self.assertEqual(AnalysisContext(self.root, evaluation=0).selected()["index"], 0)
+        history = get_scf_history(self.root)["value"]
+        self.assertEqual([e["index"] for e in history], [0, 1, 2])
+        self.assertEqual([len(e["iterations"]) for e in history], [3, 3, 3])
+        leaked = {"band_points", "band_table_open", "band_spin", "_vacuum_warning_block"} & {k for e in history for k in e}
+        self.assertFalse(leaked)
+
     def test_timers_separate_nested_scopes_and_invalid_derived_sum(self):
         electronic_run(self.root)
         value = get_scf_timing(self.root)

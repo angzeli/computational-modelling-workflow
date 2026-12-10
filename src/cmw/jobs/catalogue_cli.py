@@ -31,8 +31,13 @@ def register(operations, handler):
     query.set_defaults(handler=handler)
     catalogue = operations.add_parser('catalogue', help='explicit human organization and attempt relationships')
     actions = catalogue.add_subparsers(dest='catalogue_operation', required=True)
+    helps = {'show': "show one job's catalogue record; reads only",
+             'edit': 'replace human catalogue fields of one attempt',
+             'relations': "list one job's explicit relationships; reads only",
+             'relate': 'record an explicit relationship to a parent attempt',
+             'retract': 'retract a recorded relationship; history is kept'}
     for operation in ('show', 'edit', 'relations', 'relate', 'retract'):
-        action = actions.add_parser(operation)
+        action = actions.add_parser(operation, help=helps[operation])
         action.add_argument('job_id')
         action.add_argument('--json', action='store_true')
         if operation in ('edit', 'relate', 'retract'):
@@ -153,7 +158,7 @@ def remote(backend, args):
 
 def federation(args):
     from cmw.nodes.catalogue import federated_query
-    from cmw.nodes.connections import ConnectedBackend, read_connections
+    from cmw.nodes.connections import connect_all, read_connections
     from cmw.nodes.protocol import NodeError
     if args.node or args.queue or args.state is not None:
         raise NodeError('INVALID_SELECTION', '--all-nodes selects enrolled default queues and cannot also select --node, --queue or --state')
@@ -171,25 +176,8 @@ def federation(args):
         cursors[alias] = cursor
     if set(cursors) - set(entries):
         raise NodeError('INVALID_CURSOR', 'Cursor refers to an owner outside the selected federation')
-    backends = {}
-    # Local endpoint construction may itself fail. Preserve that owner as unavailable.
-    class Unavailable:
-        def __init__(self, alias, entry, exc):
-            self.alias, self.queue, self.node_id = alias, entry['default_queue'], entry['node_id']
-            self.queue_id, self.error = entry['queues'][self.queue], exc
-        def call(self, *args, **kwargs):
-            raise self.error
-        def close(self):
-            pass
-    try:
-        for alias, entry in entries.items():
-            try:
-                backends[alias] = ConnectedBackend(alias, entry)
-            except (NodeError, OSError, ValueError) as exc:
-                backends[alias] = Unavailable(alias, entry, exc)
+    # Local endpoint construction may itself fail; connect_all keeps that owner as unavailable.
+    with connect_all(entries) as backends:
         result = federated_query(backends, query, cursors=cursors)
-        _print(result, args)
-        return 2 if result['partial'] else 0
-    finally:
-        for backend in backends.values():
-            backend.close()
+    _print(result, args)
+    return 2 if result['partial'] else 0

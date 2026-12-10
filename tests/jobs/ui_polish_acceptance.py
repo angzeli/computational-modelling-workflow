@@ -305,6 +305,10 @@ async def console_cases(store, cases, *, renders=None, scenarios=SCENARIOS, size
                     report['views'].append(layout_record(app, scenario, size, selected, svg))
                 await controls(app, pilot, selected, opener, projection)
                 report['controls'].append(scenario)
+                # Quit from a settled console, so no read is still running at exit and the
+                # close below does not depend on CI load. The read-running-at-exit path is
+                # covered by test_detach_releases_a_still_running_reader_only_after_return.
+                await settle(app, pilot)
                 await pilot.press('q')
         await assert_closed_and_drained(service)
     return report

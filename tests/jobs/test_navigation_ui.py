@@ -139,6 +139,12 @@ def table_view(table):
             'screen_scroll': tuple(table.screen.scroll_offset)}
 
 
+def screen_view(screen):
+    """Every table and vertical scroll position on one screen."""
+    return (tuple(table_view(table) for table in screen.query(DataTable)),
+            tuple(tuple(scroll.scroll_offset) for scroll in screen.query(VerticalScroll)))
+
+
 @unittest.skipIf(JobsApp is None, 'Navigation requires the optional Jobs console')
 class NavigationUiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -181,6 +187,21 @@ class NavigationUiTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.01)
         self.fail('Navigation event barrier did not complete')
 
+    async def settled(self, pilot, screen, *, frames=3):
+        """Observe, without forcing a layout, until the screen is unchanged across consecutive pauses.
+
+        Under CI load a snapshot can otherwise land between a screen change and its layout pass."""
+        last, same = None, 0
+        for _ in range(300):
+            await pilot.pause()
+            view = screen_view(screen)
+            same = same + 1 if view == last else 0
+            if same >= frames:
+                return
+            last = view
+            await asyncio.sleep(.01)
+        self.fail('Screen layout did not settle')
+
     async def ready(self, app, pilot):
         await self.wait(pilot, lambda: app.activity_accepts and app.progress_accepts
                         and not app.progress_busy and app.progress_snapshot is not None)
@@ -194,11 +215,12 @@ class NavigationUiTests(unittest.IsolatedAsyncioTestCase):
         rows = table.content_size.height - table.header_height
         y = number - 1 - rows // 2 if middle else number - rows
         table.scroll_to(y=max(0, y), animate=False, immediate=True)
-        await pilot.pause()
+        await self.settled(pilot, app.screen)
         return table
 
     async def returned(self, app, pilot, base):
         await self.wait(pilot, lambda: app.screen is base and not app.navigation_pending(base))
+        await self.settled(pilot, base)
 
     async def updates_while_open(self, app, pilot):
         a, p = app.activity_accepts, app.progress_accepts
@@ -237,6 +259,7 @@ class NavigationUiTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(app.selected()['attempt_id'], attempt)
                     refreshes = app.refreshes
                     await self.wait(pilot, lambda: app.refreshes >= refreshes + 2)
+                    await self.settled(pilot, base)
                     self.assertEqual(table_view(table), before)
                 self.assertTrue(all(job['status'] == 'Hold' for job in self.store.snapshot()['jobs']))
 

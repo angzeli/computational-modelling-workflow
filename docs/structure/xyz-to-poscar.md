@@ -1,6 +1,6 @@
 # Molecular XYZ to VASP POSCAR
 
-`cmw structure embed-molecule` uses ASE and the existing CMW conversion algorithm
+`cmw structure embed-molecule` uses ASE (the optional `structure` extra) and the existing CMW conversion algorithm
 to prepare one finite molecular XYZ structure in a centered periodic vacuum cell.
 This is a modeling transformation, not preservation of an existing periodic cell.
 It accepts ordinary `.xyz` with Cartesian coordinates in ångström; CIF, `.extxyz`,
@@ -42,6 +42,9 @@ Input/output/Scratch-root paths are relative to the current working directory.
 A relative `--record-directory` is relative to `--scratch-root`. Both destination
 parents must already exist; Scratch root must be an existing direct directory.
 Use optional `--scratch-mount PATH` to require a particular mounted volume.
+Without `--scratch-root`, `CMW_SCRATCH_ROOT` supplies it, and `CMW_SCRATCH_MOUNT`
+likewise supplies an omitted `--scratch-mount`; the option always wins. There is
+no fallback for `--record-directory`, which must be new on every call.
 Paths through symlinks, overlapping source/destinations, existing output files,
 and existing record directories are refused. There is no force/overwrite option.
 Missing Scratch is also a blocker during preview, which creates no directory,
@@ -103,7 +106,7 @@ XYZ composition. Changing the default request from `orthorhombic` to `auto`
 does not change the generated cell for a neutral molecule; existing explicit
 `orthorhombic` and `cubic` selections retain their behavior.
 
-After `uv sync`, run from the repository root with an explicit absolute
+After `uv sync --extra structure`, run from the repository root with an explicit absolute
 `PYTHON_BIN`, even when the environment is activated. Shell entrypoints do not
 find Python through `PATH`. Keep the virtual environment's executable symlink
 path rather than resolving it to the underlying interpreter:

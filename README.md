@@ -162,11 +162,17 @@ for runner scripts and recorded job argv. The
 
 The distribution is `computational-modelling-workflow`; its import namespace is
 `cmw`. Version `0.1.0` remains a pre-alpha API. ASE provides structure I/O and
-PyYAML is used with `safe_load` for explicit adapter configuration.
-Inspect a public synthetic example without launching ORCA:
+PyYAML is used with `safe_load` for explicit adapter configuration. ASE and Gemmi
+are the optional `structure` extra: structure import and embedding, and VASP result
+inspection, finalization, review, studies and successors need it. ORCA, Multiwfn,
+VASP preparation and progress, and the Jobs commands do not.
+Inspect a public synthetic example without launching ORCA. Shell entrypoints
+need an explicit absolute `PYTHON_BIN`; they never pick an interpreter from
+`PATH`. Use the environment's own `bin/python` path (inside the environment,
+`python -c 'import sys; print(sys.executable)'` prints it):
 
 ```sh
-./examples/molecular/orca/opt_freq_sp/run.sh --plan
+PYTHON_BIN=/absolute/environment/bin/python ./examples/molecular/orca/opt_freq_sp/run.sh --plan
 ```
 
 The four modes, JSON configuration, override precedence, validation policy,
@@ -234,10 +240,10 @@ explicit sharing consent permits bounded coexistence. See
 limits and a safe synthetic demo.
 
 Development checks use synthetic engines and require no ORCA, VASP or Multiwfn
-installation. Include the optional console dependency for its tests:
+installation. Include the optional console and structure dependencies for the tests:
 
 ```sh
-python3 -m pip install -e '.[jobs]'
+python3 -m pip install -e '.[jobs,structure]'
 python3 -m unittest discover -s tests
 ```
 
@@ -247,7 +253,8 @@ Python 3.11 or newer is required. The qualification matrix is Python 3.11 on
 Ubuntu 24.04 x64 and Python 3.14 on macOS 15 Apple Silicon; Python 3.12–3.13
 are not qualified. The [Python/package CI](.github/workflows/python-package.yml)
 uses [fast, merge and full tiers](docs/development/ci-tiers.md). PR pushes run
-Ubuntu's full suite and core wheel; ready PRs also run macOS. Critical paths add
+Ubuntu's full suite and core wheel (without the `jobs` and `structure` extras);
+ready PRs also run macOS. Critical paths add
 the full fault matrix on both platforms, and packaging changes add every install
 mode. Prose/site-only PRs run lint, publication hygiene and documentation checks.
 Nightly runs and every main push execute the complete set on both platforms.

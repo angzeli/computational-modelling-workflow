@@ -6,9 +6,9 @@ import argparse
 from pathlib import Path
 from typing import Sequence
 
-from cmw.cli_output import fail, print_json
+from cmw.cli_output import fail, missing_structure_dependency, print_json
 
-from .conversion import CELL_MODES, inspect_xyz_to_poscar, xyz_to_poscar
+from .cell_modes import CELL_MODES
 
 
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -34,6 +34,14 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
     args = build_parser(prog).parse_args(argv)
+    try:
+        # ASE-backed; imported after parsing so --help and refusals need no extra.
+        from .conversion import inspect_xyz_to_poscar, xyz_to_poscar
+    except ModuleNotFoundError as exc:
+        hint = missing_structure_dependency(exc)
+        if hint is None:
+            raise
+        return fail("DEPENDENCY_MISSING", hint, exit_code=64, error=type(exc).__name__)
     try:
         if args.dry_run:
             result = inspect_xyz_to_poscar(

@@ -24,7 +24,7 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .manifest_legacy import QUALIFIED, VOLUME_UUID, order_key, resolve
+from .manifest_legacy import QUALIFIED, VOLUME_UUID, order_key, resolve, resolve_many
 from .manifests import (KEY, LEDGER, MANIFEST_DIR, NATIVE_ID, NODE_UUID, SCHEMA_VERSION, ManifestError,
                         journal_prefix, load_project)
 
@@ -218,6 +218,7 @@ def _registration(job, store, registrations, digest, project):
             binding['attempt_id'], job.id, digest, project['project_key']):
         job.error('queue_record_binding', 'Queue record attempt or manifest differs from the registration receipt')
     job.details['queue_status'] = record['status']
+    job.details['queue_job_id'] = record['display_id']  # cross-reference: native ID -> this queue's job ID
     return binding, True
 
 
@@ -235,7 +236,7 @@ def _state(job, sidecar, binding, project):
     return state
 
 
-def _annotations(job, sidecar, receipts, project, provenance='native'):
+def _annotations(job, sidecar, receipts, project, provenance='native', history=False):
     from .manifest_annotations import _load, current
     path = sidecar / 'annotations.json'
     if not os.path.lexists(path) and not receipts:
@@ -253,6 +254,8 @@ def _annotations(job, sidecar, receipts, project, provenance='native'):
             job.notice('annotations_unpublished', f'{len(receipts) - published} committed annotation(s) await '
                                                   'publication by the next append')
         job.details['annotations'] = current(document['events'])  # Only receipt-matched events are shown.
+        if history:
+            job.details['annotation_events'] = document['events']
     job.details['annotation_revision'] = published
 
 
@@ -347,16 +350,26 @@ def _named(path):
     return document.get('id') if isinstance(document, dict) else None
 
 
-def _locator(root, by_event, volume_uuid_of):
-    """Find a backfilled job's sidecar beside its bound queue record: (sidecar, code, message)."""
+def _locator(root, by_event, volume_uuid_of, prefetch=()):
+    """Find a backfilled job's sidecar beside its bound queue record: (sidecar, code, message).
+
+    ``prefetch`` IDs are resolved together, one read per bound queue; any other
+    ID (such as a lineage parent outside the selection) is resolved on demand.
+    """
     from .manifest_backfill import _route
     cache = {}
+    resolved = resolve_many(root, prefetch, volume_uuid_of=volume_uuid_of) if prefetch else {}
 
     def locate(job_id):
         if job_id in cache:
             return cache[job_id]
         try:
-            record = resolve(root, job_id, volume_uuid_of=volume_uuid_of)['job']
+            outcome = resolved.get(job_id)
+            if outcome is None:
+                outcome = resolve(root, job_id, volume_uuid_of=volume_uuid_of)
+            elif isinstance(outcome, ManifestError):
+                raise outcome
+            record = outcome['job']
         except ManifestError as exc:
             cache[job_id] = (None, 'legacy_unresolved', f'Its legacy queue record cannot be verified here: {exc}')
             return cache[job_id]
@@ -378,7 +391,7 @@ def _locator(root, by_event, volume_uuid_of):
     return locate
 
 
-def _backfilled(job, root, project, anchors, receipts, labels, locate):
+def _backfilled(job, root, project, anchors, receipts, labels, locate, history=False):
     if not anchors:
         job.error('not_backfilled', 'No manifest receipt anchors this legacy ID in this project')
         return
@@ -392,7 +405,7 @@ def _backfilled(job, root, project, anchors, receipts, labels, locate):
     job.details.update(engine=document.get('engine'), parent=document.get('parent'), labels=labels,
                        sidecar=str(sidecar))
     _backfilled_state(job, sidecar, project)
-    _annotations(job, sidecar, receipts, project, 'backfilled')
+    _annotations(job, sidecar, receipts, project, 'backfilled', history)
     _lineage(job, root, document, project, locate)
 
 
@@ -414,8 +427,11 @@ def _queue_bindings(records):
     return findings
 
 
-def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None):
-    """Verify each requested native or backfilled job (all known ones by default) without writing anything."""
+def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None, history=False):
+    """Verify each requested native or backfilled job (all known ones by default) without writing anything.
+
+    With ``history``, each job also carries its receipt-matched annotation events.
+    """
     root, project = load_project(root)
     key = project['project_key']
     meta, reserved, receipts = _ledger_rows(root)
@@ -450,7 +466,6 @@ def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None):
     for target in sorted(set(labels) - {job_id for event, job_id in by_event if event == 'manifest'}, key=order_key):
         project_findings.append({'level': 'notice', 'code': 'alias_unanchored',
                                  'message': f'Legacy alias receipts name {target}, which no manifest receipt anchors'})
-    locate = _locator(root, by_event, volume_uuid_of)
     jobs = root / 'jobs'
     present = {path.name for path in jobs.iterdir() if NATIVE_ID.fullmatch(path.name)} if jobs.is_dir() else set()
     known = present | {f'J{number}' for number in reserved} | {job_id for _, job_id in by_event if job_id}
@@ -463,12 +478,15 @@ def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None):
                                 f'IDs (<node>/<queue>:J<n>.<m>): {", ".join(map(str, invalid))}')
     else:
         selected = sorted(known, key=order_key)
+    # Only anchored backfilled IDs reach the locator (see _backfilled); resolve them together.
+    locate = _locator(root, by_event, volume_uuid_of,
+                      [job_id for job_id in selected if QUALIFIED.fullmatch(job_id) and by_event.get(('manifest', job_id))])
     results = []
     for job_id in selected:
         job = _Job(job_id)
         if QUALIFIED.fullmatch(job_id):
             _backfilled(job, root, project, by_event.get(('manifest', job_id), []), receipts.get(job_id, []),
-                        sorted(labels.get(job_id, [])), locate)
+                        sorted(labels.get(job_id, [])), locate, history)
             results.append(job.result(False))
             continue
         number = int(job_id[1:])
@@ -495,7 +513,7 @@ def check(store, root, job_ids=(), *, rehash=False, volume_uuid_of=None):
                 if document.get('engine') == 'VASP':
                     _inputs(job, directory, document, rehash)
                     _lineage(job, root, document, project)
-            _annotations(job, sidecar, receipts.get(job_id, []), project)
+            _annotations(job, sidecar, receipts.get(job_id, []), project, history=history)
         results.append(job.result(number in reserved))
     errors = [item for item in project_findings if item['level'] == 'error']
     errors += [item for job in results for item in job['findings'] if item['level'] == 'error']

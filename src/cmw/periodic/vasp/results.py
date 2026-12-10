@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 
 import numpy as np
-from ase.geometry import find_mic
 
 from cmw.core.provenance import stable_hash
 from .inputs import parse_incar, parse_poscar
@@ -155,8 +154,11 @@ def _force_summary(vectors, flags=None):
             "partial": [i for i, f in enumerate(flags) if any(f) and not all(f)]}
 
 
-def parse_outcar(path, *, max_bytes=None, analysis=False):
+def parse_outcar(path, *, max_bytes=None, analysis=False, band_evaluation=None):
     # Optional observations do not alter the established acceptance dialect.
+    # Analysis reads band tables only for the selected evaluation: the explicit
+    # zero-based `band_evaluation`, else the latest one of a segment. Earlier
+    # evaluations' tables are dropped as parsing moves on, bounding memory.
     if analysis:
         from .analysis_outcar import collect_analysis_line
     segments, current, evaluation = [], None, None
@@ -223,6 +225,9 @@ def parse_outcar(path, *, max_bytes=None, analysis=False):
                 if evaluation is None or electronic == 1 or ionic != evaluation["native_ionic_label"]:
                     if evaluation is not None and not evaluation["complete"]:
                         current["trailing_incomplete"] = True
+                    if analysis and current["evaluations"] and current["evaluations"][-1]["index"] != band_evaluation:
+                        current["evaluations"][-1].pop("band_points", None)
+                        current["evaluations"][-1].pop("site_magnetization_tables", None)
                     evaluation = _evaluation(len(current["evaluations"]), ionic, line)
                     if electronic != 1:
                         current["conflicts"].append({"code": "missing_electronic_prefix", "reference": reference(line)})
@@ -455,6 +460,9 @@ def compare_geometry(first, second, *, position_tolerance=POSITION_TOLERANCE, ce
         difference = float(np.max(np.abs(cell - np.asarray(second["cell"], float))))
         if not math.isfinite(float(np.linalg.det(cell))) or np.linalg.det(cell) <= 0:
             return dict(result, status="unsupported", reason="nonpositive or singular cell")
+        # ASE is the optional `structure` extra; a missing install is reported by the CLI.
+        from ase.geometry import find_mic
+
         _, distances = find_mic(np.asarray(first["cartesian"]) - np.asarray(second["cartesian"]), cell, pbc=True)
         maximum = float(np.max(distances))
         return dict(result, status="match" if difference <= cell_tolerance and maximum <= position_tolerance else "mismatch",

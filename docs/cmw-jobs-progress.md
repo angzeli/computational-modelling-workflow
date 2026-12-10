@@ -19,7 +19,9 @@ cmw jobs progress J1.1 --engine VASP \
 
 The command performs one bounded observation, not a complete historical scan.
 Large existing files may report `CATCHING_UP`; `watch` continues bounded background
-chunks until caught up. The default `jobs status` command does not scan scientific
+chunks until caught up. While catching up, each console worker run takes
+consecutive bounded polls for at most 0.1 s, stopping early on a read error or a
+change of selection, then yields for 50 ms. The default `jobs status` command does not scan scientific
 outputs. JSON schema 1 carries typed context, metric, event and source evidence.
 Unknown engines report `ADAPTER_UNAVAILABLE`; missing declarations report
 `SOURCE_UNRESOLVED`, and incompatible declarations report `SOURCE_CONFLICT`.
@@ -509,7 +511,8 @@ sampled bytes and metadata; no immutable-source guarantee is claimed.
 
 The service bounds cached contexts, source count and global in-flight calls, with
 one read per context at a time. It creates no threads itself. The console has one
-progress worker; a blocked filesystem call retains its slot, even after the UI
+progress worker, whose catch-up polls run one after another within its time
+budget, never concurrently; a blocked filesystem call retains its slot, even after the UI
 stops awaiting it. Selection or binding changes invalidate late results. A closed
 client marks in-flight readers for release when their operation actually returns;
 it does not pretend a cancelled worker terminated a blocking filesystem call.

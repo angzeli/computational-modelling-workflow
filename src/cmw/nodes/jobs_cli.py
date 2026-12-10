@@ -8,6 +8,54 @@ from .connections import connect, observed_status_usage
 from .protocol import NodeError
 
 
+def _status(backend):
+    """One node's status envelope, with every reported usage aged for display."""
+    started = time.monotonic()
+    envelope = backend.call('status')
+    received = time.monotonic()
+    state = observed_status_usage(envelope, received, received, transport_age=received-started)
+    return {**envelope, 'result': {**envelope['result'], 'state': state}}
+
+
+def _status_text(backend, state):
+    from cmw.jobs.cli import status_text
+    from .scheduler_report import report_text
+    return (f"NODE {backend.alias} / {backend.queue} ({backend.node_id})\n"
+            + (report_text(state['scheduler_report']) if 'scheduler_report' in state else status_text(state)))
+
+
+def status_all(args):
+    """`jobs status --all-nodes`: every enrolled node's default queue; an unanswered node is reported."""
+    from .cli import refusal
+    from .connections import connect_all, read_connections
+    if args.node or args.queue:
+        raise NodeError('INVALID_SELECTION', '--all-nodes selects enrolled default queues and cannot also select --node or --queue')
+    entries = read_connections(args.nodes_config)
+    if not entries:
+        raise NodeError('UNKNOWN_NODE', 'No nodes are explicitly enrolled; ordinary jobs status remains local')
+    nodes, blocks = [], []
+    with connect_all(entries) as backends:
+        for alias, backend in backends.items():
+            origin = {'alias': alias, 'node_id': backend.node_id, 'queue': backend.queue, 'queue_id': backend.queue_id}
+            try:
+                envelope = _status(backend)
+            except (NodeError, OSError, ValueError) as exc:
+                error = refusal(exc)
+                nodes.append({**origin, 'envelope': None, 'error': error})
+                blocks.append(f"NODE {alias} / {backend.queue} ({backend.node_id})\nUNAVAILABLE {error['code']}: {error['message']}"
+                              + (f"\nRun: {error['command']}" if 'command' in error else ''))
+                continue
+            nodes.append({**origin, 'envelope': envelope, 'error': None})
+            blocks.append(_status_text(backend, envelope['result']['state']))
+    partial = any(node['error'] is not None for node in nodes)
+    if args.json:
+        print(json.dumps({'schema': 1, 'partial': partial, 'nodes': nodes}, indent=2, ensure_ascii=True, allow_nan=False))
+    else:
+        from cmw.jobs.cli import safe_text
+        print(safe_text('\n\n'.join(blocks)))
+    return 2 if partial else 0
+
+
 def watch(args):
     from .connections import ConnectedBackend, read_connections
     try:
@@ -48,6 +96,8 @@ def handle(args):
             return federation(args)
         if args.jobs_operation == 'watch':
             return watch(args)
+        if args.jobs_operation == 'status' and getattr(args, 'all_nodes', False):
+            return status_all(args)
         if not args.node:
             raise NodeError('INVALID_SELECTION', '--queue and --all-nodes require explicit node selection')
         backend = connect(args.node, root=args.nodes_config, queue=args.queue)
@@ -57,6 +107,9 @@ def handle(args):
             return remote(backend, args)
         if operation in {'plan-next', 'materialize-next', 'register-next'}:
             from cmw.jobs.successor_cli import remote
+            return remote(backend, args)
+        if operation == 'wait':
+            from cmw.jobs.wait import remote
             return remote(backend, args)
         if operation == 'study':
             from cmw.jobs.study_cli import remote
@@ -80,11 +133,7 @@ def handle(args):
         elif operation == 'request':
             envelope = backend.call('request', {'request_id': args.request_id})
         elif operation == 'status':
-            started = time.monotonic()
-            envelope = backend.call('status')
-            received = time.monotonic()
-            state = observed_status_usage(envelope, received, received, transport_age=received-started)
-            envelope = {**envelope, 'result': {**envelope['result'], 'state': state}}
+            envelope = _status(backend)
         elif operation == 'fetch':
             from .client import fetch
             from .cli import _read_spec
@@ -136,11 +185,7 @@ def handle(args):
         if args.json:
             print(json.dumps(envelope, indent=2, ensure_ascii=True, allow_nan=False))
         elif operation == 'status':
-            from cmw.jobs.cli import status_text
-            from .scheduler_report import report_text
-            state = envelope['result']['state']
-            print(f"NODE {backend.alias} / {backend.queue} ({backend.node_id})")
-            print(report_text(state['scheduler_report']) if 'scheduler_report' in state else status_text(state))
+            print(_status_text(backend, envelope['result']['state']))
         elif operation == 'progress':
             from cmw.progress.formatting import progress_text, history_text
             from .codec import decode_typed

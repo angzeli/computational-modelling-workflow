@@ -4,6 +4,7 @@ from __future__ import annotations
 from importlib import metadata, util
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +19,8 @@ FINDING_GUIDANCE = {
     'SOURCE_BUILD_DIRTY': 'Review changes in this exact source checkout before building a new isolated candidate.',
     'DEPENDENCY_MISSING': 'Inspect the named dependency in this interpreter; do not repair an active runtime in place.',
     'OPTIONAL_UI_MISSING': 'Use the core doctor JSON view; inspect the selected installation jobs extra separately.',
+    'STORAGE_FREE_SPACE': 'Compare the reported free bytes with the space your next calculations need; doctor applies no threshold.',
+    'OPTIONAL_STRUCTURE_MISSING': 'Structure and VASP result commands need the structure extra; install it in a separate environment, not into an active runtime.',
     'ASSET_MISSING': 'Inspect the selected package runner assets; do not execute or substitute a runner.',
     'CAPABILITY_UNAVAILABLE': 'Compare this loaded implementation with the qualified candidate; check queue compatibility before any switch.',
     'THERMAL_NOT_PROBED': 'Inspect optional thermal configuration separately; temperature availability does not determine calculation readiness.',
@@ -241,6 +244,19 @@ def _observe(report, store, job):
             evidence={'metric_count': len(snapshot.metrics), 'group_count': 0}))
 
 
+def _free_space(path, scope, usage=None):
+    """Report-only free space of the selected queue's volume; no threshold is applied."""
+    try:
+        observed = (usage or shutil.disk_usage)(path)
+    except OSError as exc:
+        return finding('STORAGE_FREE_SPACE', 'storage', scope=scope, severity='INFO',
+                       summary='Free space of the queue volume could not be read.',
+                       evidence={'error_type': type(exc).__name__})
+    return finding('STORAGE_FREE_SPACE', 'storage', scope=scope, severity='INFO',
+                   summary=f'Queue volume has {observed.free / 1024**3:.1f} GiB free of {observed.total / 1024**3:.1f} GiB.',
+                   evidence={'free_bytes': int(observed.free), 'total_bytes': int(observed.total)})
+
+
 def inspect_local(state=None, job_id=None, expected_attempt_id=None, capability=None):
     """Local defaults inspect only CMW; state and sources require explicit selection."""
     if job_id is not None and state is None:
@@ -276,6 +292,10 @@ def inspect_local(state=None, job_id=None, expected_attempt_id=None, capability=
     for dep in runtime['dependencies']:
         if dep['status'] != 'MISSING':
             continue
+        if dep['name'] in {'ase', 'gemmi'}:  # The optional structure extra; no doctor capability needs it.
+            add(finding('OPTIONAL_STRUCTURE_MISSING', 'runtime', severity='INFO',
+                        evidence=dep, capability=dep['required_for']))
+            continue
         optional = dep['name'] in {'textual', 'rich'}
         add(finding('OPTIONAL_UI_MISSING' if optional else 'DEPENDENCY_MISSING', 'runtime',
                     severity='INFO' if optional and capability != 'jobs-ui' else 'ERROR',
@@ -303,6 +323,7 @@ def inspect_local(state=None, job_id=None, expected_attempt_id=None, capability=
             report['observation']['controller'] = {'dispatch': control.get('dispatch'),
                 'heartbeat': control.get('heartbeat'), 'owner_recorded': bool(control.get('owner')),
                 'ownership': 'NOT_PROBED'}
+            add(_free_space(store.root, scope))
         except (OSError, ValueError, JobsError, sqlite3.Error, KeyError, TypeError) as exc:
             code = ('QUEUE_MISSING' if isinstance(exc, FileNotFoundError) else
                     'QUEUE_SCHEMA_UNSUPPORTED' if 'Unsupported Jobs state schema' in str(exc) else

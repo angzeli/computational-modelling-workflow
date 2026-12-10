@@ -362,10 +362,17 @@ from the frontend.
 
 ```console
 cmw jobs --nodes-config FRONTEND_CONFIG watch --all-nodes
+cmw jobs --nodes-config FRONTEND_CONFIG status --all-nodes [--json]
 cmw jobs --nodes-config FRONTEND_CONFIG --node mini --queue research watch
 ```
 
 `--all-nodes` observes the default queue of each explicitly enrolled connection.
+`status --all-nodes` prints one block per node, as `--node ALIAS status` does,
+in registry order. A node that cannot be reached or refuses stays in the output
+with its refusal (`code`, `message` and, for `AUTH_REQUIRED`, `command`), and the
+exit code is then 2; it is 0 only when every node answered. `--json` prints
+`{"schema": 1, "partial", "nodes": [{"alias", "node_id", "queue", "queue_id",
+"envelope", "error"}]}`.
 Use `--node` and `--queue` for another enrolled named queue. It grants no
 cross-node control authority. The compact portal preserves the existing
 Scientific formatter and adds node identity to rows and selection. Each node
@@ -503,6 +510,15 @@ manifest and publishes into a new destination without overwriting. The
 replica qualification. It conveys no source inode, process, staging or
 original-location finalization authority. Adoption and finalizer relocation are
 outside this MVP. Export evidence is retained for inspection and recovery.
+
+The SFTP download has a whole-transfer deadline: the larger of 120 s and the
+capture's total bytes at an 8 MiB/s floor (4 GiB allows 512 s). No SFTP transfer
+may set a deadline above 3600 s. A dead link is still detected within seconds by
+the SSH keep-alive options. If a download fails, the frontend removes its own
+`.cmw-fetch-*` staging directory beside the destination, but only when that
+directory is the one this download created and holds only this user's regular
+files and directories. Anything else is left for inspection. The destination
+and the node-side export are never removed.
 
 The frontend records capture and local promotion identity before publication.
 A lost completion acknowledgment reports `FETCHED` with
@@ -765,7 +781,11 @@ lane shows the command that opens the session.
 An unreachable/changed address is a transport failure; a presented key differing
 from the pinned key is a security refusal, never an automatic pin update.
 
-Recovery uses a new compatible capabilities handshake and fresh status. A reply
+Recovery uses a new compatible capabilities handshake and fresh status. Within
+one endpoint session, read-only study, successor, catalogue and review calls check
+their contract against that session's last verified handshake. Every mutation
+fetches capabilities first, and every reply is still checked against the pinned
+host and runtime. Closing or reconnecting drops the reused handshake. A reply
 from before a newer refusal cannot restore controls. Unsent requests are abandoned;
 mutations never replay. Unknown mutation outcomes are queried by their original
 request ID on a separate verified connection. Transport failures retry after 5 s;

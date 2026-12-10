@@ -12,7 +12,7 @@ nodes are never used by these jobs.
 | Fast | PR opened/reopened or a new head pushed | Lint/private-identifier publication screen, docs checks, Ubuntu full suite with representative fault slice and required SFTP integrations, core wheel. Target median under ten minutes; not a hard timeout. |
 | Merge | PR opened non-draft, marked ready, labelled `ci:merge`, or a subsequent push while ready/labelled | macOS full suite, representative slice and required SFTP integrations. A ready/label event runs only the macOS suite, not another Ubuntu suite or wheel. |
 | Ownership/process addition | A PR code event whose complete diff matches `fault_matrix` | Full unchanged fault matrix on **both** platforms, including the exact-union check. |
-| Packaging addition | A PR code event matching `packaging` | Core wheel, Jobs wheel, sdist and editable smoke on **both** platforms, built from fresh installations outside the checkout. |
+| Packaging addition | A PR code event matching `packaging` | Core wheel (no extras), Jobs wheel, sdist and editable smoke (with the `jobs` and `structure` extras) on **both** platforms, built from fresh installations outside the checkout. |
 | Prose/site-only | Every changed path matches `documentation` | Lint, publication hygiene and offline docs checks only; no Python suites, matrices or install jobs. Machine-readable JSON contracts are not prose and do not receive this exemption. |
 | Full | Every push to main, nightly at 02:23 UTC, CI-policy changes on a PR, or the `ci:full` label | Both full suites and representative slices, both full matrices, all four install modes on both platforms, required SFTP checks, lint/publication and docs checks. No docs-only exemption on main/nightly. |
 

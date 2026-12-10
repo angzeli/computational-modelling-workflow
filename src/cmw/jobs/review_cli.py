@@ -8,6 +8,10 @@ from .review import ReviewService, options
 from .review_models import ReviewRecord, review_text
 from .store import JobsError
 
+# Each remote poll is a node request with full runtime verification on the node,
+# so a pending remote review is polled once a second (local reviews: 0.1 s).
+REMOTE_POLL_SECONDS = 1.0
+
 
 def register(operations, handler):
     p = operations.add_parser('review',help='selected-job scientific review; metadata first, inspection explicit')
@@ -70,7 +74,7 @@ def remote(backend,args):
                 request_id=uuid4().hex)['result']['review'],ReviewRecord)
             deadline = time.monotonic()+settings['timeout_seconds']+10
             while record.status == 'PENDING' and time.monotonic()<deadline:
-                time.sleep(.2)
+                time.sleep(REMOTE_POLL_SECONDS)
                 record = decode_typed(backend.call('review.poll',{'review_id':record.review_id},target)['result']['review'],ReviewRecord)
         return _print(record,args)
     except NodeError as exc:

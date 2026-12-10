@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -111,6 +112,25 @@ class DoctorTests(unittest.TestCase):
         result = inspect_local(store.root, job['display_id'])
         self.assertIn('QUEUE_SCHEMA_UNSUPPORTED', [x['code'] for x in result['findings']])
         self.assertEqual(before, store.path.read_bytes())
+
+    def test_selected_queue_reports_free_space_without_a_threshold(self):
+        store, _ = self.job()
+        usage = SimpleNamespace(total=8 * 1024**3, used=7 * 1024**3, free=1024**3)
+        with patch('cmw.doctor.service.shutil.disk_usage', return_value=usage) as disk:
+            result = inspect_local(store.root)
+        disk.assert_called_once_with(store.root)
+        space = [x for x in result['findings'] if x['code'] == 'STORAGE_FREE_SPACE']
+        self.assertEqual(len(space), 1)
+        self.assertEqual((space[0]['severity'], space[0]['evidence']),
+                         ('INFO', {'free_bytes': 1024**3, 'total_bytes': 8 * 1024**3}))
+        self.assertIn('1.0 GiB free of 8.0 GiB', space[0]['summary'])
+        with patch('cmw.doctor.service.shutil.disk_usage', side_effect=PermissionError('denied')):
+            failed = inspect_local(store.root)
+        unread = [x for x in failed['findings'] if x['code'] == 'STORAGE_FREE_SPACE']
+        self.assertEqual(unread[0]['evidence'], {'error_type': 'PermissionError'})
+        self.assertFalse(any(x['severity'] == 'ERROR' for x in failed['findings'] if x['code'] == 'STORAGE_FREE_SPACE'))
+        with patch('cmw.doctor.service.shutil.disk_usage', side_effect=AssertionError('read without a queue')):
+            inspect_local()  # Without a selected queue no volume is read.
 
     def test_declared_empty_sources_are_pending_not_missing_adapter(self):
         store, job = self.job()
@@ -295,19 +315,30 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(len(runtime['assets']), 9)
         self.assertEqual(runtime['protocols']['node'], 1)
 
-    def test_doctor_still_explains_missing_scientific_dependency(self):
-        script = """import sys,importlib.abc,json
-class MissingASE(importlib.abc.MetaPathFinder):
+    def doctor_without(self, *packages):
+        script = f"""import sys,importlib.abc,json
+class Missing(importlib.abc.MetaPathFinder):
  def find_spec(self, fullname, path=None, target=None):
-  if fullname.split('.')[0]=='ase': raise ModuleNotFoundError('fixture missing ASE')
-sys.meta_path.insert(0,MissingASE())
+  if fullname.split('.')[0] in {set(packages)!r}: raise ModuleNotFoundError('fixture missing '+fullname)
+sys.meta_path.insert(0,Missing())
 from cmw.cli import main
 raise SystemExit(main(['doctor','--json']))
 """
         result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=15)
+        return result, json.loads(result.stdout)
+
+    def test_doctor_still_explains_missing_required_dependency(self):
+        result, report = self.doctor_without('numpy')
         self.assertEqual(result.returncode, 1, result.stderr)
-        report = json.loads(result.stdout)
-        self.assertIn('DEPENDENCY_MISSING', [x['code'] for x in report['findings']])
+        self.assertIn(('DEPENDENCY_MISSING', 'ERROR', 'numpy'),
+                      [(x['code'], x['severity'], x['evidence'].get('name')) for x in report['findings']])
+
+    def test_missing_structure_extra_is_informational(self):
+        result, report = self.doctor_without('ase', 'gemmi')
+        structure = [(x['code'], x['severity'], x['evidence'].get('name')) for x in report['findings']
+                     if x['evidence'].get('name') in {'ase', 'gemmi'}]
+        self.assertEqual(sorted(structure), [('OPTIONAL_STRUCTURE_MISSING', 'INFO', 'ase'),
+                                             ('OPTIONAL_STRUCTURE_MISSING', 'INFO', 'gemmi')], result.stderr)
 
     def test_core_does_not_import_ui_or_launch_any_program(self):
         script = '''import sys,importlib.abc,subprocess

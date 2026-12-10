@@ -23,12 +23,16 @@ Scientific shell workflows also require `scripts/` from a checkout or extracted
 sdist and separately installed engines. This remains `0.1.0` / Pre-Alpha; use an
 exact tested commit for wider dogfood. Formal release is a separate gate.
 
-Install the existing checkout, including the optional console:
+Install the existing checkout, including the optional console and the
+`structure` extra (ASE, Gemmi) that VASP result review, studies and successors use:
 
 ```sh
-python3 -m pip install -e '.[jobs]'
+python3 -m pip install -e '.[jobs,structure]'
 cmw jobs status
 ```
+
+Without the `structure` extra, those VASP result commands report
+`DEPENDENCY_MISSING` with an install hint; queueing, ORCA and VASP progress work.
 
 Without the `jobs` extra, non-interactive commands still work; `watch` reports the
 missing optional dependency. Importing `cmw` and using existing commands do not
@@ -68,8 +72,11 @@ IDs above are illustrative; use IDs returned by `add`. Options for `add` precede
 `--`; the remainder is an explicit argv array, not a shell command string.
 Relative or empty `PATH` entries are evaluated from the job working directory;
 internal receipt/ownership helpers do not depend on the payload search path.
-`--state DIRECTORY` goes immediately after `jobs`, before the operation. The
-`CMW_JOBS_STATE` environment variable applies the same isolation to all clients.
+`--state DIRECTORY`, `--node`, `--queue` and `--nodes-config` may go either right
+after `jobs` or after the operation (`cmw jobs status --state DIR`); when both are
+given, the later one wins. `manifest bind-queue` keeps its own `--node`/`--queue`
+tokens. The `CMW_JOBS_STATE` environment variable applies the same isolation to
+all clients.
 
 `add` only enqueues. `status`, `show`, `logs` and `watch` never start or resume
 execution. `start` explicitly starts a detached controller and enables dispatch
@@ -672,6 +679,13 @@ cmw jobs annotate J28 --manifest-project ROOT --outcome checkpoint-only \
   its `manifest` receipt. Earlier events are never rewritten.
 - This is separate from the replaceable queue note: `annotate JOB --note` keeps its
   behavior, and neither form writes or migrates the other.
+- `cmw jobs annotations ID --manifest-project ROOT [--json]` shows them, read-only, for
+  a native `J<n>` or a backfilled `NODE/QUEUE:J<n>.<m>`. It runs the integrity check for
+  that one job and shows the current values with every receipt-matched event
+  (sequence, timestamp, author node, changed fields; an empty value is a clear).
+  Annotations that do not match their receipts are not shown. Project-level errors
+  (a damaged journal, a foreign ledger) are shown too. Exit 0 when the job and the
+  project verify, 2 otherwise, as `check` for that ID.
 
 **Integrity check (Phase 3b).** On the project owner, verify native manifests against
 their permanent anchors without writing anything:
@@ -718,6 +732,7 @@ order (J2 before J10; `node-a/project-queue:J27.1` before J28), read-only and wi
 cmw jobs ls --manifest-project ROOT
 cmw jobs ls --manifest-project ROOT --system Si --outcome reported --json
 cmw jobs ls --manifest-project ROOT --status done --scf-result converged --parent J27
+cmw jobs ls --manifest-project ROOT --engine ORCA
 ```
 
 - Each listing is one pass of the Phase 3b check (without `--rehash`), so every row
@@ -725,11 +740,19 @@ cmw jobs ls --manifest-project ROOT --status done --scf-result converged --paren
   shows fields only from accepted sources: an edited `job.json` or `annotations.json`
   contributes nothing to its row. Integrity failures stay listed; `check` explains them.
 - Filters are exact and combine with AND: `--system` and `--outcome` (manifest
-  annotations), `--status` and `--scf-result` (`state.json`), `--parent J<n>` or a
+  annotations), `--status` and `--scf-result` (`state.json`), `--engine` (`VASP`, `ORCA`,
+  `Multiwfn` or `Command`, from `job.json`), `--parent J<n>` or a
   queue-qualified legacy ID (restart parent in `job.json`). Remote jobs show `remote`: their status and SCF result live on
   the executing node and never match those filters.
+- A job registered on this node's queue shows its queue job ID (`queue J7.1`; JSON
+  `queue_job_id`). In the other direction, `cmw jobs status` ends that job's row with
+  `NATIVE J<n>`. Jobs registered elsewhere show no queue ID here.
 - Exit 0 whenever the project is readable, including with integrity errors. Plain `ls`
   needs `--manifest-project`; use `query` for the queue catalogue.
+- `CMW_MANIFEST_PROJECT` supplies an omitted `--manifest-project` to the owner-side
+  reads `ls`, `views`, `backfill` and `check` (without `--spec`); the option always
+  wins. It is never read by `add`, `annotate` or `submit`, where `--manifest-project`
+  changes what the command does.
 
 **Legacy queue bindings (Phase 4a, [#76](https://github.com/angzeli/computational-modelling-workflow/issues/76)).**
 Separate queue databases reuse the same local integers, so a legacy job is named by
@@ -758,7 +781,10 @@ cmw jobs manifest resolve node-a/research:J27.1 --project-root ROOT --json
 - `resolve` returns the one record the reference names. Before and after reading,
   it checks the volume UUID, the root and database inodes, and the enrolled UUID
   recorded in the queue. Device numbers are diagnostic only, so a remount that
-  changes them still resolves.
+  changes them still resolves. `check`, `ls`, `views` and `backfill` resolve all
+  of a pass's references to one queue in a single read, with the same checks
+  before and after it, so each queue's volume is observed twice per pass rather
+  than twice per job.
 - `resolve` refuses:
   - a moved or replaced queue;
   - bare `J27.1` and short `node-a:J27.1` forms;
@@ -887,6 +913,29 @@ Done does **not** establish scientific validity, geometry convergence or energy
 quality. CHECK is hidden from the main table and details say Not evaluated.
 Existing runner validation still runs; Jobs does not copy unrelated check results
 or introduce new scientific gates.
+
+### Waiting for a job to end
+
+`cmw jobs wait JOB [--timeout SECONDS] [--interval SECONDS] [--expected-attempt-id ID] [--json]`
+blocks until the job ends and returns its outcome as the exit code:
+
+| Exit | Outcome |
+| --- | --- |
+| 0 | Done |
+| 1 | Fail |
+| 3 | Cancelled |
+| 75 | Unknown, or the record stayed unreadable for three reads in a row |
+| 124 | `--timeout` reached; the last read is taken at the deadline |
+| 2 | No such job, an invalid option, or the attempt is not (or no longer) the one waited on |
+| 130 | Interrupted |
+
+It only reads: each poll is one read of the job record, with no process scan,
+history projection, reconciliation, start or release. Reads are 5 s apart by
+default (minimum 1 s). With `--node`, it uses the node's `lookup` operation no
+faster than the node's poll interval; scheduler-backed nodes refuse `lookup`.
+A held job is waited on, with one notice on stderr. There is no default timeout.
+An Unknown job ends the wait at once: inspect it with `observe` before acting.
+As above, Done is the execution outcome, not scientific validity.
 
 Default `--on-failure pause` stops later dispatch after Fail. Explicit
 `--on-failure continue` allows independent subsequent commands to run after a

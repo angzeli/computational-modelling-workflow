@@ -29,6 +29,9 @@ from that specification's directory. A separate profile JSON's potential root
 resolves from the profile's directory; a case override of that root resolves
 from the specification's directory. A relative `--record-directory` resolves
 under `--scratch-root`. Source locations remain stable when cwd changes.
+Without `--scratch-root`, `CMW_SCRATCH_ROOT` supplies it, and `CMW_SCRATCH_MOUNT`
+likewise supplies an omitted `--scratch-mount`; the option always wins. There is
+no fallback for `--record-directory`, which must be new on every call.
 
 Scratch root and both destination parents must already exist. The new output
 and record directories must not exist, even if empty. Symlink traversal and

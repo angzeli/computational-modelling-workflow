@@ -35,6 +35,7 @@ class AnalysisContext:
     xml: str | Path | None = None
     eigenval: str | Path | None = None
     locpot: str | Path | None = None
+    kpoints: str | Path | None = None
     eigenvalue_source: str = "auto"
     fermi_source: str = "outcar"
     diagnostic: bool = False
@@ -55,7 +56,7 @@ class AnalysisContext:
 
     def path(self, role: str) -> Path:
         names = {"OUTCAR": "outcar", "OSZICAR": "oszicar", "stdout": "stdout",
-                 "vasprun.xml": "xml", "EIGENVAL": "eigenval", "LOCPOT": "locpot"}
+                 "vasprun.xml": "xml", "EIGENVAL": "eigenval", "LOCPOT": "locpot", "KPOINTS": "kpoints"}
         override = getattr(self, names[role])
         return Path(override) if override is not None else Path(self.directory) / role
 
@@ -119,7 +120,8 @@ class AnalysisContext:
         return self._cache[key]
 
     def native(self) -> dict:
-        segments, _ = self.read("native", "OUTCAR", lambda p: parse_outcar(p, analysis=True))
+        segments, _ = self.read("native", "OUTCAR", lambda p: parse_outcar(
+            p, analysis=True, band_evaluation=self.evaluation if type(self.evaluation) is int else None))
         if not segments:
             raise AnalysisError("no_segment", "OUTCAR has no execution segment")
         if self.segment is None and len(segments) != 1:

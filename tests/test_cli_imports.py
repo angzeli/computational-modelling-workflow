@@ -42,6 +42,70 @@ assert cli._LARGE_RECORD_POLICIES == (
 assert set(cli._MUTABLE_POLICY_OPTIONS) <= set(MutableBackupPolicy.__dataclass_fields__)
 """)
 
+    def test_parser_does_not_load_scientific_stack(self):
+        # Every non-delegated command, including the node endpoint, builds
+        # this parser; ASE-backed work must load only when a command runs.
+        self.run_isolated("""
+import sys
+from cmw import cli
+cli.build_parser()
+heavy = ('ase', 'scipy', 'numpy', 'gemmi', 'cmw.structure.conversion')
+loaded = sorted(name for name in heavy if name in sys.modules)
+assert not loaded, loaded
+from cmw.structure import cell_modes, conversion, embedding
+assert conversion.CELL_MODES is cell_modes.CELL_MODES
+assert conversion.DEFAULT_VACUUM_ANGSTROM == cell_modes.DEFAULT_VACUUM_ANGSTROM == 10.0
+assert {'CELL_MODES', 'DEFAULT_VACUUM_ANGSTROM'} <= set(conversion.__all__)
+""")
+
+    def test_structure_extra_is_optional_and_named_when_missing(self):
+        # Without ASE/Gemmi (the `structure` extra) structure and VASP result
+        # commands refuse with an install hint and write nothing, while VASP
+        # parsing for progress and the Jobs commands keep working.
+        self.run_isolated("""
+import contextlib, importlib.abc, io, json, sys, tempfile
+from pathlib import Path
+class Missing(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'ase', 'gemmi'}:
+            raise ModuleNotFoundError('No module named ' + repr(fullname), name=fullname)
+sys.meta_path.insert(0, Missing())
+from cmw import cli
+from cmw.structure.cli import main as bridge
+from cmw.periodic.vasp.results import parse_outcar
+import cmw.progress.vasp
+from tests.periodic.vasp.result_fixtures import write_run
+def run(function, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = function(*args)
+    return code, out.getvalue() + err.getvalue()
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    molecule, scratch = root/'molecule.xyz', root/'scratch'
+    molecule.write_text('2\\nsynthetic\\nH 0 0 0\\nH 0 0 0.74\\n')
+    scratch.mkdir()
+    result = write_run(root/'run')
+    before = sorted(map(str, root.rglob('*')))
+    publication = ['--scratch-root', str(scratch), '--record-directory', 'record', '--json']
+    for argv in (['structure', 'embed-molecule', '--input', str(molecule), '--output', str(root/'e.POSCAR'), *publication],
+                 ['structure', 'import-cif', '--input', str(molecule), '--output', str(root/'i.POSCAR'), *publication],
+                 ['vasp', 'inspect-result', str(result)]):
+        code, output = run(cli.main, argv)
+        assert code == 2 and 'DEPENDENCY_MISSING' in output and '[structure]' in output, (argv, code, output)
+    code, output = run(cli.main, ['structure', 'embed-molecule', '--input', str(molecule), '--output',
+                                  str(root/'e.POSCAR'), *publication])
+    assert json.loads(output)['code'] == 'DEPENDENCY_MISSING', output
+    code, output = run(bridge, [str(molecule), '--output', str(root/'c.POSCAR')])
+    assert code == 64 and json.loads(output)['code'] == 'DEPENDENCY_MISSING', output
+    assert sorted(map(str, root.rglob('*'))) == before
+    segments, _ = parse_outcar(result/'OUTCAR')
+    assert segments and segments[0]['evaluations'], segments
+    code, output = run(cli.main, ['jobs', '--state', str(root/'state'), 'status', '--json'])
+    assert code == 0 and json.loads(output)['jobs'] == [], output
+assert 'ase' not in sys.modules and 'gemmi' not in sys.modules
+""")
+
     def test_public_analysis_exports_keep_identity_and_star_imports(self):
         self.run_isolated("""
 import importlib

@@ -44,9 +44,9 @@ for kind in "${artifact_modes[@]}"; do
   sdist=("$check_root"/dist/*.tar.gz)
   case "$kind" in
     core) install_args=("${wheel[0]}");;
-    jobs) install_args=("${wheel[0]}[jobs]");;
-    sdist) install_args=("${sdist[0]}[jobs]");;
-    editable) install_args=(-e "$source_root[jobs]");;
+    jobs) install_args=("${wheel[0]}[jobs,structure]");;
+    sdist) install_args=("${sdist[0]}[jobs,structure]");;
+    editable) install_args=(-e "$source_root[jobs,structure]");;
   esac
   if [[ ${CMW_ARTIFACT_OFFLINE:-0} == 1 ]]; then
     "${UV_BIN:-uv}" pip install --offline --python "$env_root/bin/python" "${install_args[@]}"

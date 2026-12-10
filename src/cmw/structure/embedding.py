@@ -10,7 +10,7 @@ from typing import Iterable
 from cmw.core.preparation_publication import publication_plan, publish_preparation
 from cmw.core.provenance import stable_hash
 
-from .conversion import CELL_MODES, DEFAULT_VACUUM_ANGSTROM, render_xyz_to_poscar
+from .cell_modes import CELL_MODES, DEFAULT_VACUUM_ANGSTROM
 
 
 def embed_molecule(
@@ -33,6 +33,9 @@ def embed_molecule(
     record parents must exist. Neither destination may already exist. Preview
     renders and validates in memory and writes nothing.
     """
+
+    # ASE-backed; imported here so registering the command stays ASE-free.
+    from .conversion import render_xyz_to_poscar
 
     source = Path(input_xyz).expanduser()
     output = Path(output_poscar).expanduser()
@@ -99,10 +102,14 @@ def embed_molecule(
 
 
 def _handle(args: argparse.Namespace) -> int:
+    from cmw.core.cli_defaults import option_or_environment
     try:
         result = embed_molecule(
-            args.input, args.output, scratch_root=args.scratch_root,
-            record_directory=args.record_directory, scratch_mount=args.scratch_mount,
+            args.input, args.output,
+            scratch_root=option_or_environment(args.scratch_root, "CMW_SCRATCH_ROOT", "--scratch-root"),
+            record_directory=args.record_directory,
+            scratch_mount=option_or_environment(args.scratch_mount, "CMW_SCRATCH_MOUNT", "--scratch-mount",
+                                                required=False),
             vacuum=args.vacuum, cell_mode=args.cell_mode, net_charge=args.net_charge,
             species_order=args.species_order, dry_run=args.dry_run,
         )
@@ -143,10 +150,10 @@ def register(subcommands: argparse._SubParsersAction) -> None:
     )
     parser.add_argument("--input", type=Path, required=True, help="ordinary molecular XYZ; Cartesian ångström")
     parser.add_argument("--output", type=Path, required=True, help="new POSCAR file; parent must exist")
-    parser.add_argument("--scratch-root", type=Path, required=True, help="existing explicit Scratch root")
+    parser.add_argument("--scratch-root", type=Path, help="existing explicit Scratch root (or CMW_SCRATCH_ROOT)")
     parser.add_argument("--record-directory", type=Path, required=True,
                         help="new record directory; relative paths use Scratch root; parent must exist")
-    parser.add_argument("--scratch-mount", type=Path, help="optional expected mounted volume for Scratch")
+    parser.add_argument("--scratch-mount", type=Path, help="optional expected mounted volume for Scratch (or CMW_SCRATCH_MOUNT)")
     parser.add_argument("--vacuum", type=float, metavar="ANGSTROM", help="minimum per-face clearance (default: 10)")
     parser.add_argument("--cell-mode", choices=CELL_MODES, help="auto: neutral orthorhombic, charged cubic (default: auto)")
     parser.add_argument("--net-charge", type=int, help="formal molecular charge supplied by caller (default: 0)")
