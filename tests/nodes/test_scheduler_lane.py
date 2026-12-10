@@ -33,14 +33,15 @@ from cmw.nodes.endpoint import idle_exit_seconds, serve
 from cmw.nodes.identity import check_node, enroll
 from cmw.nodes.protocol import NodeError, validate_envelope
 from cmw.nodes.scheduler import SchedulerBackend, page, pbs_status
-from cmw.nodes.scheduler_report import report_text, validate_report
+from cmw.nodes.scheduler_report import managed_text, report_text, validate_report
 from cmw.nodes.transport import (SESSION_CHECK, ProcessTransport, SessionRequired, SessionTransport,
                                  control_socket, open_session_command, session_command)
 from cmw.nodes.transport_events import FailureKind, classify_failure
 from tests.nodes.test_identity import RUNTIME
 
 try:
-    from cmw.nodes.portal import NodesApp, command_lines, scheduler_key
+    from cmw.nodes.portal import NodesApp, command_lines, row_key, scheduler_key
+    from cmw.nodes.portal_views import NodeControlConfirm
     from textual.widgets import Static
     from tests.nodes.test_portal import FakeBackend
 except ImportError:
@@ -604,6 +605,27 @@ class SessionTransportTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.node.config_root.iterdir()), before)
 
 
+def managed_row(backend, job_id, status, scheduler=None):
+    """A CMW row as a submitting scheduler-backed node will report it (fixture data, #81 S15)."""
+    target = {'node_id': backend.node_id, 'queue_id': backend.queue_id, 'job_id': job_id, 'attempt_id': uuid4().hex}
+    row = {'id': job_id, 'display_id': f'J{job_id}.1', 'attempt_id': target['attempt_id'], 'target': target,
+           'revision': str(job_id), 'name': f'probe {job_id}', 'engine': 'Probe', 'status': status, 'elapsed': None,
+           'cwd': '/cluster/USER/cmw-pbs-jobs', 'resources': {'cpus': 1}, 'argv': [], 'order': None,
+           'note': '', 'reason': ''}
+    return row if scheduler is None else {**row, 'scheduler': scheduler}
+
+
+def facts(job_id, state=None, **values):
+    return {'id': job_id, 'state': state, 'exit_status': None, 'comment': None, 'used': {}, **values}
+
+
+# CMW's own jobs beside `one_server_site`: held, queued as 8, running as 7, and a submission
+# whose job ID is not yet confirmed. 6.server1 stays another job.
+SUBMITTED = ((1, 'Hold'), (2, 'Starting', facts('8.server1', 'Q')),
+             (3, 'Run', facts('7.server1', 'R', used={'walltime': '00:20:00', 'ncpus': 8})),
+             (4, 'Starting', facts(None)))
+
+
 class FakeSchedulerBackend:
     """A connected scheduler-backed lane whose status is a real adapter report."""
 
@@ -614,6 +636,13 @@ class FakeSchedulerBackend:
                            'poll_interval_seconds': interval}
         self.poll_interval, self.report = interval, report
         self.session, self.sequence, self.error, self.calls = uuid4().hex, 0, None, []
+        self.jobs, self.previews = [], []
+
+    def submitting(self, *rows):
+        """Report CMW rows too, on a writable connection that answers control previews."""
+        self.jobs = [managed_row(self, *row) for row in rows]
+        self.connection['read_only'] = False
+        return self
 
     def call(self, operation, params=None, target=None, **kwargs):
         self.calls.append(operation)
@@ -626,10 +655,18 @@ class FakeSchedulerBackend:
                       'scheduler': {'schema': 1, 'kind': 'pbs', 'read_only': True,
                                     'poll_interval_seconds': self.poll_interval}}
         elif operation == 'status':
-            result = {'state': {'jobs': [], 'scheduler_report': deepcopy(self.report),
+            counts = {}
+            for job in self.jobs:
+                counts[job['status']] = counts.get(job['status'], 0) + 1
+            result = {'state': {'jobs': deepcopy(self.jobs), 'scheduler_report': deepcopy(self.report),
                                 'controller': {'schema': 1, 'kind': 'scheduler', 'online': False,
                                                'dispatch': 'scheduler-owned'}},
-                      'job_count': 0, 'status_counts': {}, 'offset': 0, 'has_more': False}
+                      'job_count': len(self.jobs), 'status_counts': counts, 'offset': 0, 'has_more': False}
+        elif operation == 'control.preview' and self.jobs:
+            self.previews.append((params['action'], deepcopy(target)))
+            result = {'ready': True, 'reasons': [], 'confirmation_required': True, 'node_id': self.node_id,
+                      'queue_id': self.queue_id, 'target': target, 'action': params['action'],
+                      'expected_clock_id': 'f' * 64, 'expected_revision': {'job': 3, 'queue': 9}}
         else:
             raise NodeError('UNSUPPORTED_OPERATION', 'Scheduler-backed nodes support only capabilities and status')
         return {'schema': 1, 'node_id': self.node_id, 'queue_id': self.queue_id, 'queue_alias': self.queue,
@@ -706,6 +743,67 @@ class SchedulerLaneTests(unittest.TestCase):
         self.assertTrue(self.lane.fresh(self.now))
         self.assertEqual(self.lane.state['scheduler_report'], rows)
 
+    def test_a_selected_cmw_row_gets_no_automatic_progress_or_worker_reads(self):
+        self.backend.submitting(*SUBMITTED)
+        self.reply('capabilities')
+        self.reply()
+        job = self.lane.state['jobs'][2]
+        self.app.rows = {row_key(job['target']): ('cluster', job)}  # As the rendered lane lists it.
+        self.app.selected_key = row_key(job['target'])
+        requested = lambda: [item[0] for item in (*self.lane.pending, self.lane.active_request) if item]
+        with patch.object(self.app, '_running', True), patch.object(self.app, 'run_worker'):
+            self.app.tick()
+            self.assertEqual(requested(), ['status'])
+            # The same selection on a lane without a scheduler is observed automatically.
+            self.lane.state.pop('scheduler_report')
+            self.lane.active_request, self.lane.busy = None, False
+            self.app.tick()
+            self.assertTrue({'progress', 'observe'} <= set(requested()), requested())
+
+
+class ManagedRowTests(unittest.TestCase):
+    """CMW rows on a scheduler-backed node, from fixtures until the node can submit (#81 S15)."""
+
+    def setUp(self):
+        self.backend = FakeSchedulerBackend(scheduler_report()).submitting(*SUBMITTED)
+
+    def test_scheduler_facts_on_managed_rows_are_validated(self):
+        good = self.backend.call('status')
+        validate_envelope(deepcopy(good), 'status')
+        unconfirmed = deepcopy(good)
+        unconfirmed['result']['state']['jobs'][1]['scheduler']['id'] = None
+        validate_envelope(unconfirmed, 'status')  # Two submissions may both await their job IDs.
+        first = lambda state: state['jobs'][1]['scheduler']
+        for mutate in (lambda state: state['jobs'][1].update(scheduler='8.server1'),
+                       lambda state: first(state).update(id='8 server1'),
+                       lambda state: first(state).update(id=''),
+                       lambda state: first(state).update(state='Q\nR'),
+                       lambda state: first(state).update(exit_status=True),
+                       lambda state: first(state).update(exit_status='0'),
+                       lambda state: first(state).update(used=[]),
+                       lambda state: state['jobs'][2]['scheduler'].update(id='8.server1'),
+                       lambda state: state.pop('scheduler_report')):
+            changed = deepcopy(good)
+            mutate(changed['result']['state'])
+            with self.subTest(state=changed['result']['state']), self.assertRaises(NodeError) as caught:
+                validate_envelope(changed, 'status')
+            self.assertEqual(caught.exception.code, 'INVALID_RESPONSE')
+
+    def test_status_lists_each_job_once(self):
+        state = self.backend.call('status')['result']['state']
+        report = state['scheduler_report']
+        self.assertEqual(managed_text([], report), report_text(report))  # A read-only node prints as before.
+        output = io.StringIO()
+        with patch('cmw.nodes.jobs_cli.connect', return_value=self.backend), redirect_stdout(output):
+            self.assertEqual(main(['jobs', '--node', 'cluster', 'status']), 0)
+        text = output.getvalue()
+        self.assertIn('CMW JOBS — submitted by CMW, run by PBS · CMW Hold 1 · Queue 2 · Run 1', text)
+        self.assertRegex(text, r'J2\.1\s+Queue\s+8\.server1\s+Q\s')
+        self.assertRegex(text, r'J4\.1\s+Queue\?\s+—\s')
+        self.assertIn('all PBS queued 1 · running 1 · finished 1 · 3 of 3 shown · 2 listed above as CMW jobs', text)
+        for job_id in ('6.server1', '7.server1', '8.server1'):
+            self.assertEqual(text.count(job_id), 1, job_id)
+
 
 @unittest.skipIf(NodesApp is None, 'Jobs UI extra unavailable')
 class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
@@ -761,6 +859,56 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
                                  '    login1.cluster.example'])
         self.assertEqual(shlex.split('\n'.join(lines).replace(' \\\n', ' ')), shlex.split(OPEN))
         self.assertEqual(command_lines("ssh -S '/tmp/a b' x", 8), ['ssh -S \\', "    '/tmp/a b' \\", '    x'])
+
+    async def test_cmw_rows_on_a_cluster_lane_release_and_cancel_only(self):
+        from textual.widgets import DataTable
+        cluster = FakeSchedulerBackend(scheduler_report()).submitting(*SUBMITTED)
+        app = NodesApp({'MBP': FakeBackend('MBP'), 'cluster': cluster})
+        text = lambda selector: str(app.query_one(selector, Static).render())
+        async with app.run_test(size=(160, 30)) as pilot:  # Wide enough for the whole two-lane summary.
+            own = [row_key(job['target']) for job in cluster.jobs]
+            other = scheduler_key(cluster, {'id': '6.server1'})
+            await self.until(pilot, lambda: all(key in app.rows for key in (*own, other)))
+            # 7.server1 and 8.server1 are CMW's own jobs, listed once as CMW rows.
+            self.assertEqual(len(app.rows), 10)
+            self.assertIn('CMW Hold 1 · Queue 2 · Run 1 · all PBS queued 1 · running 1 · finished 1',
+                          text('#node-summary'))
+            self.assertIn('other jobs read-only', text('#node-summary'))
+            table = app.query_one('#table', DataTable)
+            self.assertEqual([str(table.get_cell(key, 'status')) for key in own], ['Hold', 'Queue', 'Run', 'Queue?'])
+
+            app.select(own[0])
+            app.render_state()
+            self.assertEqual(text('#shortcuts'), 'H Release · X Cancel · Q Detach')
+            self.assertIn('Scheduler: not submitted', text('#selected'))
+            self.assertFalse(app.query_one('#progress').display)
+            self.assertEqual([app.check_action(action, ()) for action in ('hold', 'cancel', 'dispatch', 'order', 'suspension')],
+                             [True, True, False, False, False])
+            for action in (app.action_dispatch, app.action_order, app.action_suspension):
+                app.message('')
+                action()
+                self.assertIn('Nothing was queued', text('#message'))
+            app.action_hold()
+            await self.until(pilot, lambda: isinstance(app.screen, NodeControlConfirm))
+            self.assertEqual(app.screen.preview['action'], 'release')
+            app.pop_screen()
+
+            app.select(own[2])
+            app.render_state()
+            self.assertEqual(text('#shortcuts'), 'X Cancel · Q Detach')
+            self.assertIn('Scheduler: 7.server1 · state R · exit —', text('#selected'))
+            self.assertIn('Scheduler-reported use: walltime=00:20:00 ncpus=8', text('#execution'))
+            self.assertFalse(app.check_action('hold', ()))
+            app.message('')
+            app.action_hold()  # A released job is the scheduler's; it cannot be held again.
+            self.assertIn('Nothing was queued', text('#message'))
+            app.action_cancel()
+            await self.until(pilot, lambda: isinstance(app.screen, NodeControlConfirm))
+            self.assertEqual(app.screen.preview['action'], 'cancel')
+            app.pop_screen()
+        self.assertEqual(cluster.previews, [('release', cluster.jobs[0]['target']),
+                                            ('cancel', cluster.jobs[2]['target'])])
+        self.assertFalse({'progress', 'observe', 'history'} & set(cluster.calls), cluster.calls)
 
     async def test_watch_lane_through_the_session_transport(self):
         temporary = tempfile.TemporaryDirectory()

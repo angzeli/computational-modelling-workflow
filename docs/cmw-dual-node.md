@@ -245,6 +245,21 @@ submits, signals or adopts a PBS job. The
 [scheduler-nodes design](architecture/scheduler-nodes.md) records the decisions
 and the probed cluster facts they rest on.
 
+From #81 Phase 2, a node that can submit also reports CMW's own jobs as managed
+rows. Such a row may carry `scheduler`, the scheduler's facts about that
+submission under a report row's field names: `id` (null until the job ID is
+confirmed), `state`, `exit_status`, `comment` and `used`, the
+scheduler-reported resource use. The frontend refuses malformed facts, facts on
+a node without a scheduler report, and two rows that claim one scheduler job.
+The report lists CMW's jobs again, so `status` and `watch` show each job once,
+as its CMW row, and label the scheduler's counts `all` because they include
+CMW's jobs. A released job is stored as `Starting`, because the scheduler
+launches it, and is shown as `Queue`, or `Queue?` until its job ID is
+confirmed. On a CMW row, H releases a held job and X cancels. P, O and U change
+nothing, because the scheduler dispatches and orders the jobs. The portal makes
+no automatic progress or worker reads for these rows, and scheduler-reported use
+replaces host usage. Other jobs stay read-only.
+
 ## Protocol and observation boundaries
 
 OpenSSH uses no PTY, batch authentication, strict host-key checking, no agent
