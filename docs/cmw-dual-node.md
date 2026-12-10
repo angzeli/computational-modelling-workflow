@@ -149,8 +149,8 @@ node (configuration schema 4):
 
 ```json
 {"kind": "pbs", "queue": "main", "runtime_observation_seconds": 30,
- "state": "/home/USER/cmw-pbs/queue",
- "storages": {"home": "/home/USER/cmw-pbs-jobs"},
+ "state": "/cluster/USER/cmw-pbs/queue",
+ "storages": {"home": "/cluster/USER/cmw-pbs-jobs"},
  "profiles": {"probe": {"engine": "Probe", "runner": "RUNNER_ASSETS/scripts/pbs/probe.sh", "max_cpus": 1}},
  "scheduler": {"qselect": "/opt/sched/bin/qselect", "qstat": "/opt/sched/bin/qstat",
                "qsub": "/opt/sched/bin/qsub", "qdel": "/opt/sched/bin/qdel",
@@ -175,7 +175,8 @@ node (configuration schema 4):
   it from the cluster's queue limits: an integer from 60 to 2,678,400 (31 days).
   It has no default.
 
-The state and storage roots appear in PBS directives, so they may use only
+Here `/cluster/USER` stands for the user's directory on the cluster's home
+filesystem. The state and storage roots appear in PBS directives, so they may use only
 letters, digits and `. _ + -` between slashes, in at most 512 characters. A
 network filesystem's device number can change when its host reboots, so this
 node pins its queue database and root, its storage root and every profile file
