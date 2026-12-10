@@ -525,6 +525,14 @@ class Store:
 
     @staticmethod
     def get(con, job_id):
+        # Internal integer IDs skip the unindexed label scan: display IDs always
+        # start with a letter (add/rename_id), so no label can equal str(int).
+        # `type(...) is int` keeps bools on the invalid-ID path below.
+        if type(job_id) is int:
+            row = con.execute("SELECT data FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                raise JobsError(f"No such job: {job_id}")
+            return _job_defaults(json.loads(row[0]))
         # Custom display labels resolve to the same immutable job/attempt record.
         row = con.execute("SELECT data FROM jobs WHERE json_extract(data, '$.display_id')=?",
                           (str(job_id),)).fetchone()

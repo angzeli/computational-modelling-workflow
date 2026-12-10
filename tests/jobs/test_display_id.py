@@ -46,6 +46,26 @@ class DisplayIdTests(unittest.TestCase):
                 self.store.get(con, 'M1.2')
         self.assertEqual(self.cli('cancel', 'M1.1')[1]['status'], 'Cancelled')
 
+    def test_integer_lookup_skips_label_scan_and_keeps_semantics(self):
+        self.store.rename_id('J1.1', 'M1.1')
+        statements = []
+        with self.store.transaction() as con:
+            con.set_trace_callback(statements.append)
+            job = self.store.get(con, 1)
+            con.set_trace_callback(None)
+            self.assertEqual((job['id'], job['display_id']), (1, 'M1.1'))
+            self.assertEqual(job, self.store.get(con, 'M1.1'))
+            self.assertFalse([s for s in statements if 'display_id' in s], statements)
+            for missing in (2, -1, 0):
+                with self.subTest(missing=missing), self.assertRaisesRegex(JobsError, 'No such job'):
+                    self.store.get(con, missing)
+            for invalid in (True, False):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(JobsError, 'Invalid job ID'):
+                    self.store.get(con, invalid)
+            for alias in ('1', 'J1', 'M1.1'):
+                with self.subTest(alias=alias):
+                    self.assertEqual(self.store.get(con, alias)['id'], 1)
+
     def test_invalid_labels_do_not_mutate(self):
         observed_at = 1700000000.0
         before = self.store.snapshot(now=observed_at)
