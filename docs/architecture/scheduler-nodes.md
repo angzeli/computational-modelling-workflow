@@ -301,8 +301,11 @@ evidence.
    The endpoint's runtime check has a fixed 10 s bound. On the network home
    filesystem the status scan took 11.2–12.4 s with 262 precompiled `.pyc`
    files, and every `status` was refused. Without them it took 4.7–5.7 s, but a
-   cold full scan took 9.5 s. Until #191 is decided, deploy `pbs` snapshots
-   without precompiled bytecode.
+   cold full scan took 9.5 s.
+   [#193](https://github.com/angzeli/computational-modelling-workflow/pull/193)
+   lets a `pbs` enrollment raise the bound to at most 60 s
+   (`runtime_observation_seconds`). Until a runtime with that change is
+   deployed, deploy `pbs` snapshots without precompiled bytecode.
 2. **Request timeout.** A handshake or status takes 13–17 s end to end, so the
    default 10 s connection `timeout` fails. The connection specification's
    existing `timeout` field, set to the 30 s poll interval, works.
