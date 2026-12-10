@@ -26,6 +26,19 @@ def scheduler_poll_interval(value):
     return value
 
 
+# The longest walltime an owner may enroll for a PBS node, in whole seconds.
+# The owner's enrolled maximum, not this bound, limits each job (#81).
+MAX_WALLTIME_BOUNDS = (60, 31 * 24 * 3600)
+
+
+def scheduler_max_walltime(value):
+    """An owner-enrolled PBS walltime limit in whole seconds."""
+    low, high = MAX_WALLTIME_BOUNDS
+    if type(value) is not int or not low <= value <= high:
+        raise NodeError('INVALID_PARAMS', f'max_walltime_seconds must be an integer from {low} to {high}')
+    return value
+
+
 def _finite(value, name):
     if type(value) not in (int, float):
         raise NodeError('INVALID_PARAMS', f'{name} must be a finite number')

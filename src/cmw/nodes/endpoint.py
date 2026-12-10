@@ -12,7 +12,7 @@ from .protocol import MAX_FRAME, PROTOCOL, NodeError, decode, encode, validate_r
 
 
 def default_backend(config_root, queue):
-    """The enrolled node kind selects its backend; a PBS node never opens a Store."""
+    """The enrolled node kind selects its backend; a PBS node opens its queue only as PBS-owned."""
     from .identity import load_node
     if load_node(config_root).get('kind') == 'pbs':
         from .scheduler import SchedulerBackend

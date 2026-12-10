@@ -1,4 +1,9 @@
-"""Read-only identity checks for explicitly enrolled local calculation storage."""
+"""Read-only identity checks for explicitly enrolled calculation storage.
+
+Store-backed nodes enroll local disks (schema 1). A PBS node enrolls storage on
+the cluster's shared network filesystem instead (schema 2, #81 S09), pinned by
+the statfs filesystem ID because such a filesystem has no volume UUID (F08).
+"""
 from __future__ import annotations
 
 import json
@@ -11,11 +16,18 @@ import sys
 from uuid import uuid4
 import re
 
+from cmw.core.fs_identity import STATFS, filesystem_id, pin
+
 
 _LOCAL_FILESYSTEMS = frozenset({'apfs', 'hfs', 'hfsplus', 'ext2', 'ext3', 'ext4',
                               'xfs', 'btrfs', 'zfs', 'ufs', 'exfat', 'msdos', 'vfat'})
 _STORAGE_FIELDS = {'schema', 'storage_id', 'root', 'root_identity', 'mount_point',
                    'volume_uuid', 'filesystem', 'device', 'local'}
+# Only filesystems whose statfs ID has been probed are accepted (F08).
+_NETWORK_FILESYSTEMS = frozenset({'gpfs'})
+_NETWORK_STORAGE_FIELDS = {'schema', 'storage_id', 'root', 'root_identity', 'identity',
+                           'mount_point', 'source', 'filesystem', 'local'}
+_NETWORK_EVIDENCE = {'mount_point', 'source', 'filesystem', 'mounted'}
 
 
 def _canonical_directory(value):
@@ -94,12 +106,82 @@ def _observe(root, probe):
             **evidence, 'mount_point': str(mount), 'filesystem': filesystem}
 
 
-def identify_storage(root, *, probe=None):
+def network_volume(root):
+    """Observe the network filesystem holding ``root`` through findmnt (Linux only)."""
+    if not sys.platform.startswith('linux'):
+        raise ValueError('Network storage identity is supported on Linux only')
+    executable = shutil.which('findmnt')
+    if executable is None:
+        raise ValueError('Network volume discovery requires findmnt')
+    result = subprocess.run([executable, '--json', '--target', str(root), '--output',
+                             'TARGET,SOURCE,FSTYPE'], check=True, capture_output=True, timeout=5)
+    if len(result.stdout) > 256 * 1024:
+        raise ValueError('Volume evidence exceeds 256 KiB')
+    rows = json.loads(result.stdout).get('filesystems', [])
+    if len(rows) != 1:
+        raise ValueError('Expected one exact mounted filesystem')
+    value = rows[0]
+    return {'mount_point': value.get('target'), 'source': value.get('source'),
+            'filesystem': value.get('fstype'), 'mounted': True}
+
+
+def _observe_network(root, probe):
+    root = _canonical_directory(root)
+    before = root.lstat()
+    evidence = (network_volume if probe is None else probe)(root)
+    if not isinstance(evidence, dict) or set(evidence) != _NETWORK_EVIDENCE:
+        raise ValueError('Malformed network volume evidence')
+    for key in ('mount_point', 'source', 'filesystem'):
+        value = evidence[key]
+        if not isinstance(value, str) or not value or len(value) > 4096 or '\0' in value:
+            raise ValueError(f'Volume {key} is unavailable or invalid')
+    filesystem = evidence['filesystem'].lower()
+    if filesystem not in _NETWORK_FILESYSTEMS:
+        raise ValueError('PBS storage must be on a probed network filesystem: '
+                         + ', '.join(sorted(_NETWORK_FILESYSTEMS)))
+    mount = _canonical_directory(evidence['mount_point'])
+    if (evidence['mounted'] is not True or not root.is_relative_to(mount)
+            or filesystem_id(mount) != filesystem_id(root)):
+        raise ValueError('Registered network filesystem is not mounted at its declared mount')
+    identity = pin(root, STATFS, info=before)
+    if pin(root, STATFS, info=_canonical_directory(root).lstat()) != identity:
+        raise ValueError('Storage root changed during observation')
+    return {'root': str(root), 'root_identity': identity, 'identity': STATFS, 'mount_point': str(mount),
+            'source': evidence['source'], 'filesystem': filesystem, 'local': False}
+
+
+def identify_storage(root, *, probe=None, network=False):
     """Create enrollment evidence without creating a root, mount or directory."""
+    if network:
+        return {'schema': 2, 'storage_id': uuid4().hex, **_observe_network(root, probe)}
     return {'schema': 1, 'storage_id': uuid4().hex, **_observe(root, probe)}
 
 
-def validate_storage(identity):
+def _validate_network_storage(identity):
+    if not isinstance(identity, dict) or set(identity) != _NETWORK_STORAGE_FIELDS:
+        raise ValueError('Malformed network storage enrollment')
+    if type(identity['schema']) is not int or identity['schema'] != 2 or identity['identity'] != STATFS:
+        raise ValueError('Unsupported network storage enrollment schema')
+    if not isinstance(identity['storage_id'], str) or re.fullmatch(r'[0-9a-f]{32}', identity['storage_id']) is None:
+        raise ValueError('Storage identity must be a lowercase 32-hex UUID')
+    root_identity = identity['root_identity']
+    if not isinstance(root_identity, list) or len(root_identity) != 2 or any(
+            type(value) is not int or value < 0 for value in root_identity) or root_identity[0] == 0:
+        raise ValueError('Malformed storage directory identity')
+    for key in ('root', 'mount_point', 'source', 'filesystem'):
+        value = identity[key]
+        if not isinstance(value, str) or not value or len(value) > 4096 or '\0' in value:
+            raise ValueError(f'Malformed storage {key}')
+    if not Path(identity['root']).is_absolute() or not Path(identity['mount_point']).is_absolute():
+        raise ValueError('Storage paths must be absolute')
+    if identity['local'] is not False or identity['filesystem'] not in _NETWORK_FILESYSTEMS:
+        raise ValueError('Network storage enrollment must identify a probed network filesystem')
+    return identity
+
+
+def validate_storage(identity, *, network=False):
+    if network:
+        return _validate_network_storage(identity)
     if not isinstance(identity, dict) or set(identity) != _STORAGE_FIELDS:
         raise ValueError('Malformed storage enrollment')
     if type(identity['schema']) is not int or identity['schema'] != 1:
@@ -121,11 +203,11 @@ def validate_storage(identity):
     return identity
 
 
-def check_storage(identity, *, probe=None):
+def check_storage(identity, *, probe=None, network=False):
     """Report missing/replaced storage without repairing it or creating paths."""
     try:
-        validate_storage(identity)
-        observed = _observe(identity['root'], probe)
+        validate_storage(identity, network=network)
+        observed = (_observe_network if network else _observe)(identity['root'], probe)
         expected = {key: identity[key] for key in observed}
         if observed != expected:
             raise ValueError('Enrolled storage identity changed; explicit review is required')

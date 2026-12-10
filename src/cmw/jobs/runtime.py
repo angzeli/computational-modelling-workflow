@@ -66,6 +66,7 @@ def detached(arguments, log):
 
 
 def start(store):
+    store.require_local()
     store.ensure_private_root()
     # Serialize client start requests separately from the long-lived owner lock.
     with exclusive(store.root / "start.lock"):
@@ -157,6 +158,7 @@ def _stop(store, con):
 
 
 def stop(store):
+    store.require_local()
     with store.transaction() as con:
         _stop(store, con)
 
@@ -285,6 +287,7 @@ def update_heartbeat(store, con, control):
 
 
 def tick(store):
+    store._local_only()
     launch = None
     # OS collection is outside the write transaction. All controls/order are
     # read again under the existing claim transaction after the fresh scan.
@@ -352,6 +355,7 @@ def tick(store):
 
 
 def controller(store):
+    store.require_local()
     store.ensure_private_root()
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     with exclusive(store.root / "controller.lock"):

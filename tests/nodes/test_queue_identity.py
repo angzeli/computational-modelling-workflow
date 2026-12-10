@@ -1,7 +1,9 @@
 """Explicit target-local queue enrollment; no live jobs or host discovery."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -12,6 +14,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from cmw.cli import main
+from cmw.jobs import runtime
 from cmw.jobs.store import ACTIVE, JobsError, Store
 
 
@@ -306,3 +310,84 @@ finally:
         self.add(suspension_backend='local-command-v1')
         self.assertEqual(self.store.snapshot()['schema'], 3)
         self.assertIsNone(self.store.queue_identity())
+
+
+class SchedulerOwnedQueueTests(unittest.TestCase):
+    """A PBS node's queue (#81 S08): PBS runs its jobs, so only its endpoint opens it."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='cmw-pbs-queue-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.state = self.root / 'state'
+        self.owner = Store(self.state, scheduler='pbs')
+        self.record = self.owner.enroll_queue('node-fixture', 'linux:hardware-fixture')
+
+    def files(self):
+        return {path.name: path.read_bytes() for path in self.state.iterdir()}
+
+    def test_enrollment_marks_pbs_ownership_and_pins_statfs_identity(self):
+        database = self.state / 'queue.sqlite3'
+        self.assertEqual((self.record['schema'], self.record['identity'], self.record['scheduler']),
+                         (2, 'statfs-v1', 'pbs'))
+        self.assertEqual(self.record['root_identity'], [os.statvfs(self.state).f_fsid, self.state.stat().st_ino])
+        self.assertEqual(self.record['database_identity'], [os.statvfs(database).f_fsid, database.stat().st_ino])
+        self.assertEqual(self.owner.queue_identity(), self.record)
+        self.assertEqual(self.owner.snapshot()['queue_identity'], self.record)
+        self.assertEqual(self.owner.enroll_queue('node-fixture', 'linux:hardware-fixture'), self.record)
+        self.assertEqual(Store(self.state).owning_scheduler(), 'pbs')
+        self.assertIsNone(Store(self.root / 'missing').owning_scheduler())
+
+    def test_local_reads_writes_and_runtime_are_refused_without_changes(self):
+        local, before = Store(self.state), self.files()
+        actions = {'identity': local.queue_identity, 'snapshot': local.snapshot,
+                   'dispatch': lambda: local.dispatch(True), 'enroll': lambda: local.enroll_queue('node-fixture', 'x'),
+                   'add': lambda: local.add(argv=['/unexecuted/fixture'], cwd=self.root, name='Fixture', hold=True),
+                   'start': lambda: runtime.start(local), 'stop': lambda: runtime.stop(local),
+                   'controller': lambda: runtime.controller(local)}
+        for name, action in actions.items():
+            with self.subTest(name), self.assertRaisesRegex(JobsError, 'belongs to a PBS node'):
+                action()
+        with self.assertRaisesRegex(JobsError, 'belongs to a PBS node'):
+            with local.read_transaction():
+                pass
+        self.assertEqual(self.files(), before)
+
+    def test_the_owner_cannot_dispatch_or_change_jobs_directly(self):
+        job = self.owner.add(argv=['/unexecuted/fixture'], cwd=self.root, name='Fixture', hold=True)
+        for name, action in {'dispatch': lambda: self.owner.dispatch(True), 'tick': lambda: runtime.tick(self.owner),
+                             'release': lambda: self.owner.change(job['id'], 'release'),
+                             'start': lambda: runtime.start(self.owner)}.items():
+            with self.subTest(name), self.assertRaisesRegex(JobsError, 'PBS, not a CMW controller'):
+                action()
+        self.assertEqual(self.owner.snapshot()['jobs'][0]['status'], 'Hold')
+
+    def test_other_queues_and_the_default_root_are_refused_to_a_pbs_owner(self):
+        local = Store(self.root / 'local')
+        local.enroll_queue('node-fixture', 'darwin:hardware-fixture')
+        with self.assertRaisesRegex(JobsError, 'not enrolled for a PBS node'):
+            Store(local.root, scheduler='pbs').queue_identity()
+        with self.assertRaisesRegex(JobsError, 'Unsupported queue scheduler'):
+            Store(self.state, scheduler='slurm')
+        default = self.root / 'default'
+        with patch.dict(os.environ, {'CMW_JOBS_STATE': str(default)}), \
+                self.assertRaisesRegex(JobsError, 'own state root'):
+            Store(default, scheduler='pbs').enroll_queue('node-fixture', 'linux:hardware-fixture')
+        self.assertFalse(default.exists())
+
+    def test_changed_identity_kind_is_refused(self):
+        with closing(sqlite3.connect(self.state / 'queue.sqlite3')) as con, con:
+            con.execute("UPDATE meta SET value=? WHERE key='queue_identity'",
+                        (json.dumps({**self.record, 'identity': 'device'}),))
+        with self.assertRaisesRegex(JobsError, 'malformed'):
+            self.owner.queue_identity()
+
+    def test_local_cli_refuses_before_touching_the_queue(self):
+        before = self.files()
+        for argv in (['status'], ['start'], ['pause'], ['stop'], ['hold', '1'], ['cancel', '1']):
+            output = io.StringIO()
+            with self.subTest(argv=argv), redirect_stdout(output), redirect_stderr(output):
+                code = main(['jobs', '--state', str(self.state), *argv])
+            self.assertEqual(code, 2, output.getvalue())
+            self.assertIn('belongs to a PBS node', output.getvalue())
+        self.assertEqual(self.files(), before)

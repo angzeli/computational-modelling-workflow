@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -15,14 +16,18 @@ import time
 import unittest
 from unittest.mock import patch
 
+from cmw.jobs.runner_assets import runner_path
+from cmw.jobs.store import JobsError, Store
 from cmw.nodes.endpoint import default_backend, serve
 from cmw.nodes.identity import check_node, enroll, load_node
 from cmw.nodes import identity, runtime_observation
 from cmw.nodes import scheduler
 from cmw.nodes.protocol import MAX_FRAME, NodeError, encode, validate_envelope
 from cmw.nodes.scheduler import HELPER, MAX_JOBS, MAX_OUTPUT, QUERY_TIMEOUT, SchedulerBackend, pbs_status
+from cmw.nodes.storage import check_storage, identify_storage
 from cmw.nodes.transport_events import compatible_capabilities
 from tests.nodes.test_identity import RUNTIME
+from tests.nodes.test_storage import gpfs_volume
 
 HOST = {'platform': 'linux', 'hardware_id': 'ab' * 16}
 USER = 'tester'
@@ -70,19 +75,24 @@ class FakePBS:
         return subprocess.CompletedProcess(argv, self.qstat_code, output, b'qstat: Unknown Job Id 100.server1')
 
 
+def install_tools(root, names):
+    """Stand-ins for the PBS clients behind a symlinked bin directory, as on a cluster."""
+    tools = root / 'opt-pbs' / 'bin_enabled'
+    tools.mkdir(parents=True)
+    (root / 'opt-pbs' / 'bin').symlink_to(tools)
+    for name in names:
+        path = tools / name
+        path.write_text('#!/bin/sh\nexit 0\n')
+        path.chmod(0o755)
+    return root / 'opt-pbs' / 'bin'
+
+
 class PBSNodeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
-        tools = self.root / 'opt-pbs' / 'bin_enabled'
-        tools.mkdir(parents=True)
-        (self.root / 'opt-pbs' / 'bin').symlink_to(tools)
-        for name in ('qselect', 'qstat'):
-            path = tools / name
-            path.write_text('#!/bin/sh\nexit 0\n')
-            path.chmod(0o755)
-        self.bin = self.root / 'opt-pbs' / 'bin'
+        self.bin = install_tools(self.root, ('qselect', 'qstat'))
         self.config_root = self.root / 'node'
         self.spec = {'kind': 'pbs', 'queue': 'main',
                      'scheduler': {'qselect': str(self.bin / 'qselect'), 'qstat': str(self.bin / 'qstat')}}
@@ -403,6 +413,177 @@ class PBSNodeTests(unittest.TestCase):
             time.sleep(.05)
         else:
             self.fail('PBS client survived the helper timeout')
+
+
+class SubmittingPBSNodeTests(unittest.TestCase):
+    """Schema 4 (#81 Phase 2): the PBS-owned queue, network storage, typed profiles and qsub/qdel."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.bin = install_tools(self.root, ('qselect', 'qstat', 'qsub', 'qdel'))
+        self.storage = self.root / 'home' / 'calculations'
+        self.storage.mkdir(parents=True)
+        (self.root / 'private').mkdir()
+        self.state = self.root / 'private' / 'queue'
+        self.config_root = self.root / 'node'
+        self.probe = str(runner_path('pbs/probe.sh'))
+        self.spec = {'kind': 'pbs', 'queue': 'main', 'state': str(self.state),
+                     'storages': {'home': str(self.storage)},
+                     'profiles': {'probe': {'engine': 'Probe', 'runner': self.probe, 'max_cpus': 1}},
+                     'scheduler': {**{name: str(self.bin / name) for name in ('qselect', 'qstat', 'qsub', 'qdel')},
+                                   'max_walltime_seconds': 3600}}
+        self.providers = {'host_provider': lambda: dict(HOST), 'runtime_provider': lambda: dict(RUNTIME)}
+        self.checked = {**self.providers,
+                        'storage_provider': lambda record: check_storage(record, probe=gpfs_volume, network=True)}
+
+    def enroll(self, spec=None, root=None):
+        return enroll(self.config_root if root is None else root, self.spec if spec is None else spec,
+                      storage_provider=lambda path: identify_storage(path, probe=gpfs_volume, network=True),
+                      **self.providers)
+
+    def test_enrollment_creates_a_pbs_owned_queue_and_pins_paths_by_statfs(self):
+        config = self.enroll()
+        self.assertEqual((config['schema'], config['kind'], config['filesystem_identity']), (4, 'pbs', 'statfs-v1'))
+        self.assertEqual(load_node(self.config_root), config)
+        self.assertEqual(sorted(path.name for path in self.config_root.iterdir()), ['node.json'])
+        queue = config['queues']['main']
+        self.assertEqual((queue['state'], queue['scheduler'], queue['identity']), (str(self.state), 'pbs', 'statfs-v1'))
+        self.assertEqual(Store(self.state, scheduler='pbs').queue_identity(),
+                         {key: value for key, value in queue.items() if key != 'state'})
+        self.assertEqual(Store(self.state).owning_scheduler(), 'pbs')
+        self.assertEqual(sorted(config['scheduler']), ['kind', 'max_walltime_seconds', 'qdel', 'qselect', 'qstat', 'qsub'])
+        self.assertEqual(config['scheduler']['qsub']['resolved_path'], str(self.root / 'opt-pbs' / 'bin_enabled' / 'qsub'))
+        self.assertEqual(config['storages']['home']['root_identity'],
+                         [os.statvfs(self.storage).f_fsid, self.storage.stat().st_ino])
+        profile = config['profiles']['probe']
+        self.assertEqual((profile['engine'], profile['max_cpus'], profile['max_ranks']), ('Probe', 1, 1))
+        self.assertEqual(profile['runner_identity']['identity'][:2], [os.statvfs(self.probe).f_fsid, os.stat(self.probe).st_ino])
+        self.assertEqual({Path(item['path']).name for item in profile['dependencies']}, {'probe.sh', 'runtime_python.sh'})
+        with self.assertRaisesRegex(ValueError, 'never overwritten'):
+            self.enroll()
+
+    def test_partial_unsafe_or_untyped_specs_are_refused_before_any_state(self):
+        other = self.root / 'home' / 'other'
+        other.mkdir()
+        spaced = self.root / 'home' / 'with space'
+        spaced.mkdir()
+        tools = self.spec['scheduler']
+        without = lambda value, key: {name: item for name, item in value.items() if name != key}
+        observing = {'kind': 'pbs', 'queue': 'main', 'scheduler': without(without(tools, 'qdel'), 'max_walltime_seconds')}
+        profile = self.spec['profiles']['probe']
+        cases = {
+            'no state': without(self.spec, 'state'), 'no storage': without(self.spec, 'storages'),
+            'no profiles': without(self.spec, 'profiles'), 'no qdel': {**self.spec, 'scheduler': without(tools, 'qdel')},
+            'no walltime limit': {**self.spec, 'scheduler': without(tools, 'max_walltime_seconds')},
+            'qsub without a queue': observing,
+            'two storages': {**self.spec, 'storages': {'home': str(self.storage), 'other': str(other)}},
+            'command profile': {**self.spec, 'profiles': {'run': {**profile, 'engine': 'Command'}}},
+            'two cpus': {**self.spec, 'profiles': {'probe': {**profile, 'max_cpus': 2}}},
+            'unpackaged runner': {**self.spec, 'profiles': {'probe': {**profile, 'runner': str(self.bin / 'qsub')}}},
+            'state in storage': {**self.spec, 'state': str(self.storage / 'queue')},
+            'storage in state': {**self.spec, 'state': str(self.root / 'home')},
+            'unsafe state': {**self.spec, 'state': str(self.root / 'private' / 'my queue')},
+            'unsafe storage': {**self.spec, 'storages': {'home': str(spaced)}},
+            'relative state': {**self.spec, 'state': 'queue'},
+            'poll interval 1': {**self.spec, 'scheduler': {**tools, 'poll_interval_seconds': 1}}}
+        for value in (59, 31 * 24 * 3600 + 1, 3600.0, True, '3600'):
+            cases[f'walltime {value!r}'] = {**self.spec, 'scheduler': {**tools, 'max_walltime_seconds': value}}
+        for name, spec in cases.items():
+            with self.subTest(name), self.assertRaises((ValueError, OSError)):
+                self.enroll(spec, self.root / 'refused')
+        self.assertFalse((self.root / 'refused').exists())
+        self.assertFalse(self.state.exists())
+
+    def test_a_configuration_error_leaves_no_queue_to_refuse_a_corrected_retry(self):
+        tools = self.spec['scheduler']
+        with self.assertRaises(ValueError):
+            self.enroll({**self.spec, 'scheduler': {**tools, 'poll_interval_seconds': 1}})
+        self.assertFalse(self.state.exists())
+        config = self.enroll({**self.spec, 'scheduler': {**tools, 'poll_interval_seconds': 60}})
+        self.assertEqual((config['schema'], config['scheduler']['poll_interval_seconds']), (4, 60))
+
+    def test_default_state_root_is_refused(self):
+        with patch.dict(os.environ, {'CMW_JOBS_STATE': str(self.state)}), \
+                self.assertRaisesRegex(JobsError, 'own state root'):
+            self.enroll()
+        self.assertFalse(self.state.exists())
+
+    def test_readiness_checks_the_queue_storage_profiles_and_all_four_clients(self):
+        config = self.enroll()
+        ready = check_node(config, **self.checked)
+        self.assertTrue(ready['ready'], ready)
+        self.assertEqual((ready['storage_ready'], ready['profiles_ready']), (True, True))
+        self.assertEqual(sorted(ready['scheduler']), ['qdel', 'qselect', 'qstat', 'qsub'])
+        status = check_node(config, operation='status', queue_alias='main', **self.providers)
+        self.assertTrue(status['ready'], status)
+        self.assertNotIn('storages', status)
+        self.assertFalse(check_node(config, operation='execution', queue_alias='main', **self.providers)['ready'])
+        changed = deepcopy(config)
+        changed['profiles']['probe']['runner_identity']['sha256'] = '0' * 64
+        result = check_node(changed, **self.checked)
+        self.assertEqual((result['profiles_ready'], result['ready']), (False, False))
+        (self.root / 'opt-pbs' / 'bin_enabled' / 'qdel').unlink()
+        self.assertEqual(check_node(config, **self.checked)['scheduler_ready'], False)
+
+    def test_replaced_queue_database_is_an_identity_change(self):
+        config = self.enroll()
+        database = self.state / 'queue.sqlite3'
+        shutil.copy2(database, self.root / 'copy.sqlite3')
+        os.replace(self.root / 'copy.sqlite3', database)
+        result = check_node(config, operation='status', queue_alias='main', **self.providers)
+        self.assertEqual((result['identity_ready'], result['ready']), (False, False))
+
+    def test_validation_refuses_changed_or_mixed_records(self):
+        config = self.enroll()
+        observing = enroll(self.root / 'observing', {'kind': 'pbs', 'queue': 'main', 'scheduler': {
+            name: str(self.bin / name) for name in ('qselect', 'qstat')}}, **self.providers)
+        mutations = {
+            'queue scheduler': lambda value: value['queues']['main'].update(scheduler='slurm'),
+            'queue identity kind': lambda value: value['queues']['main'].update(identity='device'),
+            'node identity kind': lambda value: value.update(filesystem_identity='device'),
+            'observing queue record': lambda value: value['queues'].update(main=observing['queues']['main']),
+            'missing qsub': lambda value: value['scheduler'].pop('qsub'),
+            'walltime limit': lambda value: value['scheduler'].update(max_walltime_seconds=0),
+            'local storage': lambda value: value['storages']['home'].update(local=True),
+            'second storage': lambda value: value['storages'].update(other=deepcopy(value['storages']['home'])),
+            'command profile': lambda value: value['profiles']['probe'].update(engine='Command'),
+            'profile cpus': lambda value: value['profiles']['probe'].update(max_cpus=2),
+            'no profiles': lambda value: value.pop('profiles'),
+            'schema 3 with storage': lambda value: value.update(schema=3)}
+        for name, mutate in mutations.items():
+            changed = deepcopy(config)
+            mutate(changed)
+            with self.subTest(name), self.assertRaises(ValueError):
+                check_node(changed, **self.checked)
+
+    def test_scheduler_backend_serves_read_only_status(self):
+        config = self.enroll()
+        readiness = check_node(config, operation='status', queue_alias='main', **self.providers)
+        backend = SchedulerBackend(self.config_root, 'main', clock=lambda: 100.,
+            identity_loader=lambda _: deepcopy(config), identity_checker=lambda _: deepcopy(readiness),
+            boot_provider=lambda: 'boot-1', run=FakePBS(), user=USER)
+        self.assertEqual(backend.call('capabilities')['result']['operations'], ['capabilities', 'status'])
+        status = backend.call('status')
+        validate_envelope(status, 'status')
+        self.assertEqual(status['result']['state']['jobs'], [])
+        self.assertIsInstance(default_backend(self.config_root, 'main'), SchedulerBackend)
+
+    def test_probe_runner_prints_facts_and_refuses_arguments(self):
+        refused = subprocess.run(['/bin/bash', self.probe, 'extra'], capture_output=True, timeout=10)
+        self.assertEqual(refused.returncode, 64)
+        stub = self.root / 'stub'
+        stub.mkdir()
+        (stub / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+        (stub / 'sleep').chmod(0o755)
+        environment = {**os.environ, 'PATH': f"{stub}:{os.environ['PATH']}", 'PBS_JOBID': '7.server1'}
+        result = subprocess.run(['/bin/bash', self.probe], capture_output=True, timeout=10, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        facts = dict(line.split('=', 1) for line in result.stdout.decode().splitlines())
+        self.assertEqual(facts['pbs_jobid'], '7.server1')
+        self.assertTrue({'machine_id', 'boot_id', 'session', 'process_group', 'working_directory',
+                         'directory_device_inode', 'filesystem_id_type', 'cgroup'} <= set(facts))
 
 
 if __name__ == '__main__':

@@ -72,7 +72,10 @@ when `executable` and `runtime_id` alone differ. It requires a verified
 handshake with the new endpoint and archives the previous registry under
 `FRONTEND_CONFIG/history/`. Between the two steps the frontend refuses the node
 with `RUNTIME_MISMATCH`. Roll back the same way, switching to the retained
-previous snapshot. Scheduler-backed (`pbs`) nodes are not supported.
+previous snapshot. A `pbs` node switches the same way and keeps its enrolled
+`runtime_observation_seconds`. An observing `pbs` node's `SWITCH.json` holds only
+`expected_runtime`. A submitting one's also holds its `profiles`, and its queue
+blocks the switch like any other.
 
 ## Read-only PBS-backed nodes
 
@@ -136,6 +139,49 @@ no state: a reconnect starts a new observer session beside any endpoint that has
 not yet exited, and loses nothing. An endpoint whose configuration cannot be read
 is bounded in the same way. Other node kinds keep waiting until the frontend
 closes the stream.
+
+### Enrolling a PBS node that can submit
+
+Issue #81 Phase 2 adds submission in steps; so far only enrollment exists, and
+the endpoint still answers only `capabilities` and `status`. Adding `state`,
+`storages` and `profiles` to the spec, all three together, enrolls a submitting
+node (configuration schema 4):
+
+```json
+{"kind": "pbs", "queue": "main", "runtime_observation_seconds": 30,
+ "state": "/cluster/USER/cmw-pbs/queue",
+ "storages": {"home": "/cluster/USER/cmw-pbs-jobs"},
+ "profiles": {"probe": {"engine": "Probe", "runner": "RUNNER_ASSETS/scripts/pbs/probe.sh", "max_cpus": 1}},
+ "scheduler": {"qselect": "/opt/sched/bin/qselect", "qstat": "/opt/sched/bin/qstat",
+               "qsub": "/opt/sched/bin/qsub", "qdel": "/opt/sched/bin/qdel",
+               "max_walltime_seconds": 3600, "poll_interval_seconds": 30}}
+```
+
+- `state` is the private root of the node's queue database. Enrollment creates
+  the database there and marks it as owned by PBS. Local `cmw jobs --state`
+  commands, controllers and dispatch refuse such a queue, even to read it. It may
+  not be the default local queue root, and it and the storage root may not
+  contain each other.
+- `storages` names exactly one existing directory on the cluster's shared
+  network filesystem, where job directories will live. It is identified by the
+  filesystem type, source and mount that `findmnt` reports, and by its `statfs`
+  filesystem ID and inode. Only `gpfs` is accepted so far.
+- `profiles` takes typed profiles only, and `Command` is refused. Phase 2
+  provides `Probe`: the snapshot's packaged `scripts/pbs/probe.sh` (`RUNNER_ASSETS`
+  is the snapshot's `cmw/_runner_assets` directory), one CPU, no arguments. It
+  prints the compute-node facts the live probe records and exits after about 30 s.
+- `scheduler` adds the pinned `qsub` and `qdel` clients and
+  `max_walltime_seconds`, the longest walltime a job may request. The owner sets
+  it from the cluster's queue limits: an integer from 60 to 2,678,400 (31 days).
+  It has no default.
+
+Here `/cluster/USER` stands for the user's directory on the cluster's home
+filesystem. The state and storage roots appear in PBS directives, so they may use only
+letters, digits and `. _ + -` between slashes, in at most 512 characters. A
+network filesystem's device number can change when its host reboots, so this
+node pins its queue database and root, its storage root and every profile file
+by `statfs` filesystem ID and inode instead. Readiness checks the queue on every
+request, and the storage and profiles when the whole node is checked.
 
 ### Session connections
 
