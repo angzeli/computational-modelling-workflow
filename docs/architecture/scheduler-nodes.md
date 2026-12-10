@@ -76,7 +76,7 @@ They are reused unchanged.
 | --- | --- |
 | D01, D04, D07, D08, D09, D15–D17, D21–D23, D25, D26, D30, D32 | Apply unchanged. D32 means Phase 2's probe job uses a sandbox namespace, not the production queue. |
 | D19 | The NPAR, KPAR and NCORE rules apply unchanged. The ranks × threads bound is the requested `ncpus`, not the login node's physical cores. |
-| D02 | One node enrollment and one queue (`main`), as for the Macs. Storage may need more than one enrollment if open question 2 selects both the home and the scratch filesystem. |
+| D02 | One node enrollment and one queue (`main`), as for the Macs, and one storage enrollment, on the home filesystem (open question 2). |
 | D05 | Not applicable: there is no key authentication on which to place a forced command. S16 moves D23 enforcement into the endpoint. |
 | D06 | Applies when P3b lands. Until then, transfer uses SFTP through the same master (S02). |
 | D10, D11 | Extended by S03 (`AUTH_REQUIRED`) and S05 (per-lane interval and threshold). |
@@ -136,7 +136,7 @@ Each phase is one PR, separately authorized, and updates
 | --- | --- | --- |
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
-| 2 | S08/S09 store and storage choice (after F09 and open question 2). S10–S14: held submission and release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification against a fake PBS. Then one authorized one-core, one-minute probe job in a sandbox namespace, which also confirms fact F14. | One authorized job. |
+| 2 | S08/S09 store, and storage on the home filesystem (F09, open question 2). The runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)), which refuses `pbs` nodes today, is extended to them, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. S10–S14: held submission and release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification against a fake PBS. Then one authorized one-core, one-minute probe job in a sandbox namespace, which also confirms fact F14. | One authorized job. |
 | 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, walltime-aware stop, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
@@ -206,14 +206,22 @@ them.
 2. **Job directory location (Phase 2).** The home filesystem, a group project
    allocation, or the auto-deleting scratch filesystem? Deferred by the owner on
    2026-11-20 to Phase 2, before the first submission; Phase 1 enrolls no
-   storage. This sets the storage enrollments (S09, D02).
+   storage. This sets the storage enrollments (S09, D02). **Decided by the
+   owner on 2026-12-10: the home filesystem**, so Phase 2 enrolls one storage
+   there. The choice is revisited before Phase 3, when VASP jobs need more
+   space.
 3. **Submission cap (Phase 2).** Should CMW cap how many jobs it has submitted
-   to PBS at once, or leave ordering entirely to PBS?
+   to PBS at once, or leave ordering entirely to PBS? **Decided by the owner on
+   2026-12-10: no cap.** Release submits at once (S10), and PBS orders the jobs
+   within the site's per-user limits (F05). A submission that `qsub` refuses is
+   not retried automatically (S11).
 4. **First engine (Phase 3).** VASP or ORCA? Is VASP available on the cluster
    under the group's licence? Fact F13 informs the answer.
 5. **Frontends (Phase 2).** May only the MacBook submit to the cluster, or the
    Mini as well? This interacts with the #41 rule that the owner frontend
-   allocates job IDs from its local ledger.
+   allocates job IDs from its local ledger. **Decided by the owner on
+   2026-12-10: the MacBook only.** The #41 rule applies unchanged, and any
+   other frontend's connection to the node stays `read_only`.
 
 ## 8. Phase 1b: session transport and lane
 
