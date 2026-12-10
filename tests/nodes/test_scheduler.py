@@ -486,7 +486,8 @@ class SubmittingPBSNodeTests(unittest.TestCase):
             'storage in state': {**self.spec, 'state': str(self.root / 'home')},
             'unsafe state': {**self.spec, 'state': str(self.root / 'private' / 'my queue')},
             'unsafe storage': {**self.spec, 'storages': {'home': str(spaced)}},
-            'relative state': {**self.spec, 'state': 'queue'}}
+            'relative state': {**self.spec, 'state': 'queue'},
+            'poll interval 1': {**self.spec, 'scheduler': {**tools, 'poll_interval_seconds': 1}}}
         for value in (59, 31 * 24 * 3600 + 1, 3600.0, True, '3600'):
             cases[f'walltime {value!r}'] = {**self.spec, 'scheduler': {**tools, 'max_walltime_seconds': value}}
         for name, spec in cases.items():
@@ -494,6 +495,14 @@ class SubmittingPBSNodeTests(unittest.TestCase):
                 self.enroll(spec, self.root / 'refused')
         self.assertFalse((self.root / 'refused').exists())
         self.assertFalse(self.state.exists())
+
+    def test_a_configuration_error_leaves_no_queue_to_refuse_a_corrected_retry(self):
+        tools = self.spec['scheduler']
+        with self.assertRaises(ValueError):
+            self.enroll({**self.spec, 'scheduler': {**tools, 'poll_interval_seconds': 1}})
+        self.assertFalse(self.state.exists())
+        config = self.enroll({**self.spec, 'scheduler': {**tools, 'poll_interval_seconds': 60}})
+        self.assertEqual((config['schema'], config['scheduler']['poll_interval_seconds']), (4, 60))
 
     def test_default_state_root_is_refused(self):
         with patch.dict(os.environ, {'CMW_JOBS_STATE': str(self.state)}), \

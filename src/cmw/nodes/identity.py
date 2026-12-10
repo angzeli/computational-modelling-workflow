@@ -547,7 +547,12 @@ def _validate_pbs_submission(value, state):
         _validate_pins(profile)
 
 
-def _validate_pbs_config(value):
+def _validate_pbs_config(value, *, pending_state=None):
+    """Validate a PBS node configuration.
+
+    `pending_state` checks a submitting node before its queue is enrolled: the
+    queue record does not exist yet, so its state root stands in for it.
+    """
     submitting = isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] == 4
     fields = _PBS_CONFIG_FIELDS | (_PBS_SUBMIT_FIELDS if submitting else set())
     _object(value, fields | {'runtime_observation', 'runtime_observation_seconds'}, fields, 'PBS node configuration')
@@ -570,7 +575,7 @@ def _validate_pbs_config(value):
     state = None
     for alias, queue in queues.items():
         if submitting:
-            state = _validate_pbs_queue(alias, queue, value)
+            state = pending_state if pending_state is not None else _validate_pbs_queue(alias, queue, value)
             continue
         fields = {'schema', 'kind', 'node_id', 'host_id', 'queue_id'}
         _object(queue, fields, fields, 'PBS queue enrollment')
@@ -821,14 +826,16 @@ def _enroll_pbs(config_root, spec, *, host_provider=None, runtime_provider=None,
         raise ValueError('A PBS node enrolls exactly one storage')
     storages = {alias: (identify_storage(root, network=True) if storage_provider is None else storage_provider(root))
                 for alias, root in aliases.items()}
-    _validate_pbs_storages(storages, state)  # Before anything is created.
     profiles = {alias: _pbs_profile(profile, runtime)
                 for alias, profile in _aliases(spec['profiles'], 'Profiles').items()}
+    value.update(schema=4, filesystem_identity=STATFS, storages=storages, profiles=profiles)
+    # Refuse every configuration error before anything is created: an enrolled queue keeps
+    # this attempt's node identity, so it would refuse a corrected retry.
+    _validate_pbs_config(value, pending_state=state)
     root = _new_root(config_root)
     from cmw.jobs.store import Store
     record = (Store if store_factory is None else store_factory)(state, scheduler='pbs').enroll_queue(node_id, host_id)
-    value.update(schema=4, filesystem_identity=STATFS, queues={queue: {**record, 'state': str(state)}},
-                 storages=storages, profiles=profiles)
+    value['queues'] = {queue: {**record, 'state': str(state)}}
     return _write_config(root, _validate_config(value))
 
 
