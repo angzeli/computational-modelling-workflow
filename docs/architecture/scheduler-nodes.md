@@ -188,7 +188,7 @@ This table records only what bears on the decisions.
 | F08 | The home and scratch filesystems are on the same GPFS mount. `findmnt` reports no UUID; `statfs` reports type `gpfs` and a nonzero filesystem ID. | S09 (identifier), S08. |
 | F09 | 2026-12-10, between two login nodes, in one disposable directory removed afterwards. POSIX `fcntl` record locks are coherent across nodes. BSD `flock` locks are not: the other node acquires a lock that one node holds, while a second process on the holding node is blocked. A reader on the other node saw every `rename` replace the file atomically (1,376 reads, none torn or missing). A rollback-journal SQLite database created on one node reopened intact on the other, and a write transaction on one node locked out writers on the other. | S08: SQLite in rollback mode and atomic renames work on the home filesystem. CMW's own locks use `flock` ([`locks.py`](../../src/cmw/core/locks.py) and the Jobs modules), so they protect only within one host. S08's single writer, the endpoint on the pinned login node, must hold, and no Phase 2 coordination between a login node and a compute node (S12) may rely on an `flock`. |
 | F10 | The system Python is below the 3.11 minimum. Module and Miniforge interpreters of 3.11 and later are available. 2026-12-10: the endpoint starts in a bare SSH environment with no module loaded. There, a 3.11 module interpreter failed to import `sqlite3` because it resolved an older system library; a 3.14 module interpreter ran unchanged. | S06: pin a module or Miniforge interpreter, never the system Python, and check that it runs under `env -i`. Linux with Python 3.14 is outside the CI qualification matrix (README "Tested support"). |
-| F11 | Partial. The user-opened master worked, and several commands ran through it with `ControlMaster=no` and `BatchMode=yes`. Through the master, `ssh -v` shows `mux_client_request_session` and no server host key. SFTP, idle lifetime and reconnect were not tested. 2026-12-10: SFTP through the master works, and the master stayed up through more than an hour of use. Reconnect after a network change, and `AUTH_REQUIRED` with the master closed, were not tested live. | S02, S03, S04. |
+| F11 | Partial. The user-opened master worked, and several commands ran through it with `ControlMaster=no` and `BatchMode=yes`. Through the master, `ssh -v` shows `mux_client_request_session` and no server host key. SFTP, idle lifetime and reconnect were not tested. 2026-12-10: SFTP through the master works, and the master stayed up through more than an hour of use. Closing the master and reopening it with the command CMW shows worked (§9). Reconnect after a network change was not tested. | S02, S03, S04. |
 | F12 | Remote and local UTC epochs agreed to within the 1 s resolution of the command round trip. | D25. |
 | F13 | Several VASP modules are available. No group name contains `vasp`, so how the licence is enforced is unknown. VASP was not run. | S16; open question 4. |
 | F14 | Deferred to the Phase 2 probe job. | S12. |
@@ -291,6 +291,7 @@ evidence.
 | `cmw jobs watch --all-nodes` | The cluster lane showed the scheduler rows read-only, with no CMW controls. It was Online about 20 s after start; once it took about 3 min, when the first connection attempt failed and the automatic retry succeeded. |
 | Endpoint ended under a running portal | The lane showed Last reported and Disconnected (1/3), then returned Online on a new endpoint session within a minute. |
 | Silent channel (portal paused, channel left open) | The endpoint exited by itself 120–160 s after its last request, as the four-interval idle exit specifies. |
+| Master closed, then reopened | With the master closed, the lane showed Session required, its last report and the command to reopen the session, and prompted for nothing. After the master was reopened with that command, the lane returned Online at its next 30 s retry. |
 | Processes left on the login node | None, after each CLI call and after each portal exit. |
 
 **Findings.**
@@ -309,11 +310,13 @@ evidence.
    not the round-robin name (F06), and the `AUTH_REQUIRED` command names that
    alias. When the cluster account name differs from the local one, the
    frontend's SSH configuration needs a `User` for that host, or the command
-   asks for the wrong account.
+   asks for the wrong account. Opening the master to the pinned node's own name
+   for the first time also asks the user to confirm its host key under that
+   name.
 4. **Locks.** CMW's `flock` locks protect only within one host (F09).
 
-**Not covered.** `AUTH_REQUIRED` with the master closed; reconnect after a
-network change; and the cluster lane beside the Mac lanes, because the sandbox
+**Not covered.** Reconnect after a network change, and the cluster lane beside
+the Mac lanes, because the sandbox
 registry lists only the cluster and a sandbox may not target production queues
 (D32). Production enrollment of the cluster and its registry entry are a
 separate step.
