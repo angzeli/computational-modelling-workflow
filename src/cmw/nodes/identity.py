@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from importlib import metadata
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import os
 from pathlib import Path
@@ -19,7 +19,8 @@ from cmw.periodic.vasp.result_runner import MAX_MPI_RANKS
 
 from .storage import identify_storage, check_storage, validate_storage
 from .runtime_observation import (RuntimeRefusal, RuntimeVerifier, file_epoch, inventory,
-                                  observation, validate_observation, RuntimeCollection)
+                                  observation, validate_observation, RuntimeCollection,
+                                  MAX_ENROLLED_OBSERVATION_SECONDS, MAX_OBSERVATION_SECONDS)
 from .runner_profiles import (interpreter_observation, pin_interpreter, profile_version,
                               validate_interpreter)
 
@@ -108,14 +109,14 @@ def _package_digest(root, epoch, collection):
     return digest.hexdigest()
 
 
-def runtime_observed(*, diagnostics=None, request_boundary=None):
+def runtime_observed(*, diagnostics=None, request_boundary=None, observation_seconds=None):
     """Policy-3 bounded sequential member verification, never replacement trust."""
     import cmw
     source = Path(cmw.__file__).absolute()
     if source.is_symlink() or source.parent != source.parent.resolve(strict=True):
         raise RuntimeRefusal('path_replacement', phase='origin', path=str(source))
     root = source.parent
-    collection = RuntimeCollection(root, diagnostics)
+    collection = RuntimeCollection(root, diagnostics, seconds=observation_seconds)
     try:
         return _collect_runtime(root, collection, request_boundary=request_boundary)
     except RuntimeRefusal as exc:
@@ -217,7 +218,7 @@ def _runtime_record(root, package_digest):
     return record
 
 
-def runtime_boundary_observed(snapshot):
+def runtime_boundary_observed(snapshot, *, observation_seconds=None):
     """Re-observe every authority/epoch without a second package-content read.
 
     The digest is the request's already verified digest, not a cached trust
@@ -226,7 +227,7 @@ def runtime_boundary_observed(snapshot):
     import cmw
     source = Path(cmw.__file__).absolute()
     root = source.parent
-    collection = RuntimeCollection(root)
+    collection = RuntimeCollection(root, seconds=observation_seconds)
     collection.generation = 'response-boundary'
     try:
         if source.is_symlink() or root != root.resolve(strict=True):
@@ -453,7 +454,10 @@ def _validate_tool(value, label):
 
 
 def _validate_pbs_config(value):
-    _object(value, _PBS_CONFIG_FIELDS | {'runtime_observation'}, _PBS_CONFIG_FIELDS, 'PBS node configuration')
+    _object(value, _PBS_CONFIG_FIELDS | {'runtime_observation', 'runtime_observation_seconds'},
+            _PBS_CONFIG_FIELDS, 'PBS node configuration')
+    if 'runtime_observation_seconds' in value:
+        _observation_seconds(value['runtime_observation_seconds'])
     if 'runtime_observation' in value:
         validate_observation(value['runtime_observation'])
         if value['runtime_observation']['package_sha256'] != value['runtime']['package_sha256']:
@@ -650,9 +654,21 @@ def _pbs_tool(path):
     return {'path': path, 'resolved_path': resolved}
 
 
+def _observation_seconds(value):
+    """An enrolled runtime-check bound in whole seconds, never below the local one (#191)."""
+    if type(value) is not int or not MAX_OBSERVATION_SECONDS <= value <= MAX_ENROLLED_OBSERVATION_SECONDS:
+        raise ValueError(f'runtime_observation_seconds must be an integer from {int(MAX_OBSERVATION_SECONDS)} '
+                         f'to {MAX_ENROLLED_OBSERVATION_SECONDS}')
+    return value
+
+
 def _enroll_pbs(config_root, spec, *, host_provider=None, runtime_provider=None):
     """Enroll a read-only PBS-backed node: identities only, no queue database."""
-    _object(spec, {'kind', 'node_id', 'queue', 'scheduler'}, {'kind', 'queue', 'scheduler'}, 'PBS node enrollment')
+    _object(spec, {'kind', 'node_id', 'queue', 'scheduler', 'runtime_observation_seconds'},
+            {'kind', 'queue', 'scheduler'}, 'PBS node enrollment')
+    seconds = {}
+    if 'runtime_observation_seconds' in spec:
+        seconds['runtime_observation_seconds'] = _observation_seconds(spec['runtime_observation_seconds'])
     node_id = _uuid(spec.get('node_id', uuid4().hex), 'Node identity')
     queue = spec['queue']
     _aliases({queue: None} if isinstance(queue, str) else None, 'Queues')
@@ -661,14 +677,16 @@ def _enroll_pbs(config_root, spec, *, host_provider=None, runtime_provider=None)
     if 'poll_interval_seconds' in tools:
         scheduler['poll_interval_seconds'] = tools['poll_interval_seconds']  # Else the S05 floor, 30 s.
     host = _host((host_evidence if host_provider is None else host_provider)())
-    runtime, original = runtime_observed() if runtime_provider is None else (runtime_provider(), None)
+    runtime, original = (runtime_observed(observation_seconds=seconds.get('runtime_observation_seconds'))
+                         if runtime_provider is None else (runtime_provider(), None))
     _validate_runtime(runtime)
     host_id = host['platform'] + ':' + host['hardware_id']
     value = _validate_config({
         'schema': 3, 'kind': 'pbs', 'node_id': node_id, 'host_id': host_id, 'host': host, 'runtime': runtime,
         'queues': {queue: {'schema': 1, 'kind': 'pbs', 'node_id': node_id, 'host_id': host_id,
                            'queue_id': uuid4().hex}},
-        'scheduler': scheduler, **({'runtime_observation': original} if original is not None else {})})
+        'scheduler': scheduler, **seconds,
+        **({'runtime_observation': original} if original is not None else {})})
     return _write_config(_new_root(config_root), value)
 
 
@@ -685,15 +703,19 @@ def _observe_runtime(result, config, *, operation, runtime_provider, runtime_ver
                      runtime_request, runtime_response):
     try:
         verifier = runtime_verifier or RuntimeVerifier(config['runtime'], config.get('runtime_observation'))
+        # Only a scheduler-backed node may carry an enrolled bound; others keep the local one.
+        seconds = config.get('runtime_observation_seconds')
+        observed = partial(runtime_observed, observation_seconds=seconds)
         if runtime_provider is not None:
             result['runtime'] = runtime_provider()
         elif runtime_request is not None:
             if operation != 'status':
                 raise ValueError('Request-local runtime verification is restricted to status')
-            result['runtime'] = verifier.verify_request(runtime_observed, runtime_boundary_observed,
+            result['runtime'] = verifier.verify_request(observed,
+                partial(runtime_boundary_observed, observation_seconds=seconds),
                 runtime_request, response=runtime_response)
         else:
-            result['runtime'] = verifier.verify(runtime_observed)
+            result['runtime'] = verifier.verify(observed)
         if result['runtime']['fingerprint'] != config['runtime']['fingerprint']:
             raise ValueError('Actual CMW runtime differs from the enrolled fingerprint')
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:

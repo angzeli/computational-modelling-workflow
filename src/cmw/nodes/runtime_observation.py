@@ -153,6 +153,9 @@ def file_epoch(path, *, collection=None):
 # Darwin SDK sys/stat.h: document-ID tracking. Never apply to other object kinds.
 UF_TRACKED = 0x40
 MAX_OBSERVATION_SECONDS = 10.0
+# A scheduler-backed node's enrollment may raise the bound when its runtime is on
+# a network filesystem, where one scan takes longer than on a local disk (#191).
+MAX_ENROLLED_OBSERVATION_SECONDS = 60
 MAX_READ_BYTES = 256 * 1024**2
 
 
@@ -173,9 +176,9 @@ def _member_difference(old, new):
 
 class RuntimeCollection:
     """One sequential verification: no package restarts, at most two reads/member."""
-    def __init__(self, root, diagnostics=None):
+    def __init__(self, root, diagnostics=None, *, seconds=None):
         self.root = root
-        self.deadline = time.monotonic() + MAX_OBSERVATION_SECONDS
+        self.deadline = time.monotonic() + (MAX_OBSERVATION_SECONDS if seconds is None else seconds)
         self.objects, self.epochs, self.hashes, self.read_epochs = {}, {}, {}, {}
         self.transitions, self.reads = {}, {}
         self.strict_members = set()
