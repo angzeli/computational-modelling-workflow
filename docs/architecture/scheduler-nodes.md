@@ -8,7 +8,8 @@ probe ran on 2026-11-20 against one login node and is summarized in
 [§6](#6-probe-results). The Phase 1 live check ran on 2026-12-10
 ([§9](#9-phase-1-live-check)) and completed F06 and F09. One defect it found,
 [#191](https://github.com/angzeli/computational-modelling-workflow/issues/191),
-is open; F11 (reconnect) and F14 are still open. This
+was fixed and passed a live re-check the same day. F11 (reconnect) and F14 are
+still open. This
 document began as the Phase 0 deliverable of
 [issue #81](https://github.com/angzeli/computational-modelling-workflow/issues/81).
 It extends the [multi-host nodes delta specification](multi-host-nodes.md)
@@ -304,11 +305,14 @@ evidence.
    cold full scan took 9.5 s.
    [#193](https://github.com/angzeli/computational-modelling-workflow/pull/193)
    lets a `pbs` enrollment raise the bound to at most 60 s
-   (`runtime_observation_seconds`). Until a runtime with that change is
-   deployed, deploy `pbs` snapshots without precompiled bytecode.
+   (`runtime_observation_seconds`). With it set to 30 s, a snapshot installed
+   with precompiled bytecode passed every check (re-check below), so `pbs`
+   snapshots no longer need `--no-compile`.
 2. **Request timeout.** A handshake or status takes 13–17 s end to end, so the
    default 10 s connection `timeout` fails. The connection specification's
-   existing `timeout` field, set to the 30 s poll interval, works.
+   existing `timeout` field, set to the 30 s poll interval, works. With
+   precompiled bytecode and the raised bound, a status took 20–22 s, and the
+   re-check set `timeout` to 60 s.
 3. **Pinned login node.** The enrolled `ssh_alias` names the pinned login node,
    not the round-robin name (F06), and the `AUTH_REQUIRED` command names that
    alias. When the cluster account name differs from the local one, the
@@ -317,6 +321,24 @@ evidence.
    for the first time also asks the user to confirm its host key under that
    name.
 4. **Locks.** CMW's `flock` locks protect only within one host (F09).
+
+**Re-check after the fix.** Later the same day, in the same window and sandbox
+namespace, a snapshot of commit `9c50457`, which includes
+[#193](https://github.com/angzeli/computational-modelling-workflow/pull/193) and
+whose main run passed, was installed with pip's default precompiled bytecode
+(262 `.pyc` files), the layout that had failed. It was enrolled with
+`runtime_observation_seconds: 30`, and the frontend used a snapshot of the same
+commit with a connection `timeout` of 60 s.
+
+| Check | Result |
+| --- | --- |
+| `cmw nodes enroll` with `runtime_observation_seconds: 30` | Enrolled in 7.8 s. |
+| `cmw nodes connect`, `cmw nodes check` | Passed, 10–11 s end to end. |
+| `cmw jobs --node ALIAS status` | Passed 5 of 5, 20–22 s each. The report listed the same 132 jobs as `qselect -x -u`. |
+| `cmw jobs watch --all-nodes` | The cluster lane came up Online and read-only on its first connection, about 90 s after the endpoint started. |
+| Processes left | None on either host after the portal closed. |
+
+The recovery, idle-exit and session rows of the first table were not repeated.
 
 **Not covered.** Reconnect after a network change, and the cluster lane beside
 the Mac lanes, because the sandbox
