@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 import json
@@ -23,6 +23,7 @@ from cmw.jobs.cli import elapsed, machine_text, machine_detail, usage_summary
 from cmw.jobs.copy_ui import FrozenText, SelectableStatic
 from cmw.jobs.history_ui import ProgressHistory
 from cmw.jobs.snapshot import HandoffSnapshot, capture_snapshot
+from cmw.jobs.store import TERMINAL
 from cmw.jobs.sources_ui import Sources
 from cmw.jobs.review_ui import ReviewScreen
 from cmw.jobs.catalogue_ui import NodeCatalogue
@@ -36,7 +37,8 @@ from .codec import decode_typed, encode_typed
 from .connections import observed_machine_usage, observed_status_usage
 from .contracts import (Reachability, NodeEvent, NodeState, transition, estimate_clock_skew,
                         POLL_INTERVAL_SECONDS, STALE_INTERVALS)
-from .scheduler_report import counts_text, coverage_text, job_facts, job_resources, job_status
+from .scheduler_report import (counts_text, coverage_text, job_facts, job_resources, job_status,
+                               managed_counts_text, managed_facts, managed_ids, managed_status)
 from .view_freshness import NodeViews, ViewReceipt
 from .protocol import NodeError
 from .transport_events import classify_failure, compatible_capabilities, FailureKind
@@ -54,6 +56,11 @@ def row_key(target):
 def scheduler_key(backend, job):
     """A scheduler-reported row's key; it never collides with a CMW attempt target."""
     return f"{backend.node_id}/{backend.queue_id}/scheduler/{job['id']}"
+
+
+# On a scheduler-backed node CMW releases a held job or cancels; it never dispatches, orders or signals (S10, S14).
+SCHEDULER_CONTROLS = ("The scheduler dispatches and orders this node's jobs: H releases a held job and "
+                      'X cancels. Nothing was queued.')
 
 
 def command_lines(command, width):
@@ -239,8 +246,18 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             return False
         if action in {'files', 'logs', 'dispatch', 'hold', 'order', 'cancel', 'suspension'}:
             selected = self.selected()
-            return bool(selected and self.lanes[selected[0]].fresh(self.clock()))
+            if not (selected and self.lanes[selected[0]].fresh(self.clock())):
+                return False
+            if self.scheduler_lane(selected[0]):
+                status = selected[1]['status']
+                return (action in {'files', 'logs'} or (action == 'hold' and status == 'Hold')
+                        or (action == 'cancel' and status not in TERMINAL))
+            return True
         return True
+
+    def scheduler_lane(self, owner):
+        """A lane whose node's jobs a scheduler, not a CMW controller, runs (#81 S07, S15)."""
+        return 'scheduler_report' in (self.lanes[owner].state or {})
 
     def navigation_context(self, screen):
         if screen is self.screen_stack[0]:
@@ -290,7 +307,8 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         for owner, lane in self.lanes.items():
             self.expire_receipts(lane, now)
             selected = self.selected()
-            if (selected and selected[0] == owner and lane.fresh(now)
+            # A scheduler-backed node has no CMW worker to observe and no automatic progress reads (#81 Phase 2).
+            if (selected and selected[0] == owner and lane.fresh(now) and not self.scheduler_lane(owner)
                     and now >= lane.next_progress
                     and (not lane.pending or 'progress' not in
                          lane.cache.get(target_key(selected[1]['target']), {}))):
@@ -575,13 +593,21 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             result = (lane.status_envelope or {}).get('result',{})
             partial_counts = 'status_counts' not in result and result.get('has_more',False)
             count_scope = 'page Run' if partial_counts else 'Run' if lane.fresh(now) else 'last Run'
-            counted = (f'{count_scope} {count}' + (f' Unknown {unknown}' if unknown else '') if report is None
-                       else ('' if lane.fresh(now) else 'last ') + counts_text(report))
+            managed = [job for job in state.get('jobs', ()) if job.get('target') and (
+                job['target']['node_id'], job['target']['queue_id']) == (lane.backend.node_id, lane.backend.queue_id)]
+            if report is None:
+                counted = f'{count_scope} {count}' + (f' Unknown {unknown}' if unknown else '')
+            else:
+                # The scheduler's counts include CMW's own jobs, so both counts say whose they are (S15).
+                cmw = (managed_counts_text(counts or Counter(job['status'] for job in managed), active_only=True)
+                       + ' · all ' if managed or result.get('job_count') else '')
+                counted = ('' if lane.fresh(now) else 'last ') + cmw + counts_text(report)
             status = f'{identity} {condition} {received} · {counted}'
             if partial_counts and report is None:
                 status += ' · other blockers unknown'
             if report is not None:
-                label, prefix, machine = '\nScheduler: ', '', coverage_text(report) + ' · read-only'
+                label, prefix, machine = '\nScheduler: ', '', coverage_text(report) + (
+                    ' · other jobs read-only' if managed else ' · read-only')
             else:
                 label, prefix, machine = '\nMachine: ', '', machine_text(self.machine_usage(owner)).removeprefix('Machine: ')
             if self.size.width >= 100:
@@ -599,11 +625,12 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             else:
                 summary = status + (label if len(self.lanes) == 1 else ' · ' + prefix) + machine
                 summaries.append('\n'.join(fit_text(line, width) for line in summary.splitlines()))
-            for job in state.get('jobs', ()):
-                target = job.get('target')
-                if target and (target['node_id'], target['queue_id']) == (lane.backend.node_id, lane.backend.queue_id):
-                    rows[row_key(target)] = (owner, job)
+            for job in managed:
+                rows[row_key(job['target'])] = (owner, job)
+            own = managed_ids(managed)
             for job in (report or {}).get('jobs', ()):
+                if job['id'] in own:
+                    continue  # CMW's own job: listed once, as its CMW row (S15).
                 rows[scheduler_key(lane.backend, job)] = (owner, {
                     'display_id': job['id'], 'name': job.get('name') or '', 'status': job_status(job), '_scheduler': job})
         rows = self.catalogue_rows(rows)
@@ -628,7 +655,8 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             self.row_keys = keys
         for key, (owner, job) in rows.items():
             lane = self.lanes[owner]
-            status = effective_status(job)
+            status = (managed_status(job) if '_scheduler' not in job and self.scheduler_lane(owner)
+                      else effective_status(job))
             if not lane.fresh(now) or job.get('_catalogue_stale'):
                 status = 'Last ' + status
             scheduled = job.get('_scheduler')
@@ -657,6 +685,8 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         table.set_class(selected is None and scheduled is None, 'navigation-unavailable')
         if scheduled is not None:
             self.render_scheduled(rows[self.selected_key][0], scheduled, now)
+        elif selected and self.scheduler_lane(selected[0]):
+            self.render_managed(*selected, now)
         elif selected:
             owner, job = selected
             lane = self.lanes[owner]
@@ -721,6 +751,28 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         self.query_one('#execution', Static).update(literal(execution))
         self.query_one('#progress', Static).display = False
         self.query_one('#shortcuts', Static).update('Scheduler-reported row · read-only, no CMW controls · Q Detach')
+
+    def render_managed(self, owner, job, now):
+        """A CMW row on a scheduler-backed node: scheduler facts replace host usage and progress (S15)."""
+        lane = self.lanes[owner]
+        status = managed_status(job)
+        identity = 'SELECTED · ' + self.label(owner, job)
+        if lane.fresh(now):
+            connection = self.connection_text(owner) + ' · ' + status
+        else:
+            identity += f" · {status} — {self.connection_text(owner).split(' · received')[0]}"
+            connection = self.receipt_caption(owner, self.view_receipt(owner, 'status')).format(
+                '', max(1, self.size.width - 5))
+        facts, used = managed_facts(job)
+        width = max(20, self.size.width - 7)
+        self.query_one('#selected', Static).update(literal('\n'.join(
+            fit_text(line, width) for line in (identity, connection, facts))))
+        self.query_one('#execution', Static).update(literal(fit_text(used, width)))
+        self.query_one('#progress', Static).display = False
+        keys = (['H Release'] if job['status'] == 'Hold' else []) + (
+            ['X Cancel'] if job['status'] not in TERMINAL else [])
+        self.query_one('#shortcuts', Static).update(' · '.join([*keys, 'Q Detach']) if lane.fresh(now)
+                                                    else 'Owner commands disabled until fresh status · Q Detach')
 
     def select(self, key):
         if key == self.selected_key:
@@ -1371,14 +1423,23 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             view.query_one('#node-control-status', Static).update(literal(text))
         self.message(text)
 
+    def scheduler_refusal(self, selected):
+        """Refuse a control that a scheduler-backed node does not offer; True when refused."""
+        if self.scheduler_lane(selected[0]):
+            self.message(SCHEDULER_CONTROLS)
+            return True
+        return False
+
     def action_hold(self):
         selected = self.selected()
         if selected:
+            if selected[1]['status'] != 'Hold' and self.scheduler_refusal(selected):
+                return  # A released job belongs to the scheduler and cannot be held again (S10).
             self.preview_control('release' if selected[1]['status'] == 'Hold' else 'hold')
 
     def action_dispatch(self):
         selected = self.selected()
-        if selected:
+        if selected and not self.scheduler_refusal(selected):
             control = self.lanes[selected[0]].state['controller']
             self.preview_control('dispatch.pause' if control.get('dispatch') else
                                  'dispatch.resume' if control.get('online') else 'controller.start')
@@ -1388,12 +1449,12 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
 
     def action_suspension(self):
         selected = self.selected()
-        if selected:
+        if selected and not self.scheduler_refusal(selected):
             self.preview_control('continue' if effective_status(selected[1]) == 'Suspended' else 'suspend')
 
     def action_order(self):
         selected = self.selected()
-        if selected is None:
+        if selected is None or self.scheduler_refusal(selected):
             return
         owner, _ = selected
         lane = self.lanes[owner]
