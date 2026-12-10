@@ -8,8 +8,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
-import hashlib
-import json
 import os
 from pathlib import Path
 import signal
@@ -20,11 +18,11 @@ import time
 from uuid import uuid4
 
 from cmw.core.provenance import atomic_write_json
-from .ownership import exclusive, group_exists, group_members, identity, lock_held, owner_alive, signal_session
+from .ownership import exclusive, identity, lock_held, owner_alive, signal_session
 from .freshness import age_seconds, clock_stamp
 from .guard_history import configure_recovery, record_guard
 from .store import ACTIVE, PENDING, TERMINAL, JobsError, Store, private_opener
-from . import activity, ownership_hold, sharing
+from . import activity, anchor, ownership_hold, sharing
 from .ownership import (OwnershipStatus, OwnershipUnavailable, OwnershipContradiction,
                         is_unavailable, observe_owner)
 
@@ -443,7 +441,7 @@ def _wait_for_group_end(pgid, *, session=False, wait=None):
     delay = .25
     while True:
         try:
-            if not group_exists(pgid) and not (session and group_members(pgid, session=True)):
+            if anchor.absent(pgid, session=session):
                 return
         except Exception as exc:
             if not is_unavailable(exc):
@@ -452,22 +450,6 @@ def _wait_for_group_end(pgid, *, session=False, wait=None):
         # becomes a contradiction merely because five seconds have passed.
         (wait or time.sleep)(delay)
         delay = min(delay * 2, ownership_hold.MAX_RETRY)
-
-
-def _receipt(path):
-    """A missing receipt differs from an unreadable one, on every Python version."""
-    try:
-        with path.open('rb') as handle:
-            payload = handle.read(4097)
-    except FileNotFoundError:
-        return None
-    try:
-        value = json.loads(payload)
-        if len(payload) > 4096 or not isinstance(value, dict) or type(value.get('exit_code')) is not int:
-            raise ValueError('invalid receipt')
-    except (ValueError, UnicodeError) as exc:
-        raise OwnershipContradiction('Payload receipt is malformed') from exc
-    return value, hashlib.sha256(payload).hexdigest()
 
 
 def _read_job(store, job_id):
@@ -566,18 +548,14 @@ class _AdmissionRefusal:
             self.closed = True
             self.leader.stdin.close()  # EOF ends only this unadmitted helper.
 
-        def reap():
-            try:
-                # This is an observation interval, not a termination grace.
-                # A refused helper is never sent TERM/KILL; retain its driver
-                # until EOF produces an observed exit, however long that takes.
-                return self.leader.wait(timeout=.25)
-            except subprocess.TimeoutExpired as exc:
-                raise OwnershipUnavailable('admission.exit', 'Unstarted helper exit pending') from exc
-        self.read('unstarted helper exit', reap)
+        # The reap is an observation interval, not a termination grace. A
+        # refused helper is never sent TERM/KILL; retain its driver until EOF
+        # produces an observed exit, however long that takes.
+        self.read('unstarted helper exit',
+                  lambda: anchor.reap(self.leader, 'admission.exit', 'Unstarted helper exit pending'))
 
         def absent():
-            if group_exists(self.leader.pid):
+            if not anchor.absent(self.leader.pid):
                 raise OwnershipUnavailable('admission.absence', 'Unstarted helper absence pending')
         self.read('unstarted helper absence', absent)
         if self.coordinator:
@@ -628,9 +606,7 @@ class _Completion:
     def _drained(self):
         if self.coordinator:
             return self.coordinator.ready_to_release()
-        members = (group_members(self.leader.pid, session=True) if self.session
-                   else group_members(self.leader.pid))
-        return set(members) == {self.leader.pid}
+        return anchor.drained(self.leader.pid, session=self.session)
 
     def freeze_timing(self):
         if getattr(self, '_timing_frozen', False):
@@ -683,7 +659,7 @@ class _Completion:
         while not self.release_attempted:
             try:
                 self.authority.wait()
-                current = self.authority.read_domain(lambda: _receipt(receipt))
+                current = self.authority.read_domain(lambda: anchor.read_receipt(receipt))
                 if current is None:
                     raise OwnershipUnavailable('receipt', 'Previously observed receipt is unavailable')
                 if current != evidence:
@@ -705,8 +681,7 @@ class _Completion:
                     if self.authority.generation != generation:
                         continue  # COMMIT waited too; the pending marker is idempotent.
                     self.release_attempted = True
-                    self.leader.stdin.write(b'RELEASE\n')
-                    self.leader.stdin.flush()
+                    anchor.release(self.leader)
             except Exception as exc:
                 if not is_unavailable(exc):
                     raise
@@ -715,7 +690,7 @@ class _Completion:
                 delay = min(delay * 2, ownership_hold.MAX_RETRY)
         # After this point no path returns to signal delivery or RELEASE.
         def verify_receipt():
-            current = _receipt(receipt)
+            current = anchor.read_receipt(receipt)
             if current is None:
                 raise OwnershipUnavailable('receipt', 'Completion receipt is temporarily unavailable')
             if current != evidence:
@@ -723,12 +698,8 @@ class _Completion:
         self.read('receipt verification', verify_receipt)
 
     def finish(self, status, code, reason, *, termination_signal=None):
-        def reap():
-            try:
-                return self.leader.wait(timeout=.25)
-            except subprocess.TimeoutExpired as exc:
-                raise OwnershipUnavailable('anchor.exit', 'Awaiting original anchor exit') from exc
-        returncode = self.read('anchor exit', reap)
+        returncode = self.read('anchor exit',
+                               lambda: anchor.reap(self.leader, 'anchor.exit', 'Awaiting original anchor exit'))
         if self.release_attempted and returncode != 0:
             raise OwnershipContradiction('Protected anchor did not acknowledge normal RELEASE')
         self.freeze_timing()
@@ -737,7 +708,7 @@ class _Completion:
             if self.coordinator:
                 if not self.coordinator.verify_released():
                     raise OwnershipUnavailable('drainage', 'Original control domain is still draining')
-            elif group_exists(self.leader.pid) or (self.session and group_members(self.leader.pid, session=True)):
+            elif not anchor.absent(self.leader.pid, session=self.session):
                 raise OwnershipUnavailable('drainage', 'Original group/session is still draining')
         self.read('final absence observation', absent)
         # Freeze at the first established completion observation, not a later
@@ -840,11 +811,8 @@ def worker(store, job_id, claim):
             env['CMW_SUSPENSION_CONTEXT'] = str(attempt/'suspension'/'context.json')
         import_path = ownership_hold.retry_read(lambda: runtime_environment()['PYTHONPATH'])
         try:
-            # A pipe carries only GO/RELEASE, never computational output.
-            leader = subprocess.Popen(["/bin/bash", str(Path(__file__).with_name("payload.sh")),
-                sys.executable, import_path, str(receipt), job["logs"]["stdout"], job["logs"]["stderr"], *job["argv"]],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                cwd=job["cwd"], env=env, start_new_session=True, close_fds=True)
+            leader = anchor.launch(receipt, job["logs"]["stdout"], job["logs"]["stderr"], job["argv"],
+                                   import_path=import_path, cwd=job["cwd"], env=env)
         except OSError as exc:
             finish(store, job_id, claim, "Fail", None, f"Launch failed: {exc}")
             return
@@ -932,8 +900,7 @@ def worker(store, job_id, claim):
                             if con.execute('PRAGMA locking_mode=EXCLUSIVE').fetchone()[0] != 'exclusive':
                                 raise JobsError('Cannot retain queue authority through payload GO')
                             _commit_job(store, con, job, authority.queue_wait)
-                            leader.stdin.write(b"GO\n")
-                            leader.stdin.flush()
+                            anchor.go(leader)
                             break
                     if refusal is not None:
                         refusal.finish()
@@ -960,13 +927,13 @@ def worker(store, job_id, claim):
             code = None
             session = job.get('env', {}).get('CMW_JOBS_OWN_SESSION') == '1'
             def members():
-                return group_members(leader.pid, session=True) if session else group_members(leader.pid)
+                return anchor.members(leader.pid, session=session)
 
             while True:
                 try:
                     job = authority.wait()
                     observed_members = authority.read_domain(members)
-                    receipt_evidence = authority.read_domain(lambda: _receipt(receipt))
+                    receipt_evidence = authority.read_domain(lambda: anchor.read_receipt(receipt))
                     if coordinator and not job.get('cancel_requested') and not job.get('termination_requested'):
                         coordinator.tick(job, receipt_present=receipt_evidence is not None)
                         job = coordinator.current()
@@ -1008,14 +975,16 @@ def worker(store, job_id, claim):
                                     outcome = signal_session(
                                         group, signum, check_authority=authority.wait,
                                         read_domain=authority.read_domain, send_group=send,
-                                        anchor_ready_for_release=lambda: _receipt(receipt) is not None and set(members()) == {leader.pid})
+                                        anchor_ready_for_release=lambda: (anchor.read_receipt(receipt) is not None
+                                                                          and anchor.drained(leader.pid, session=session)))
                                     release_ready = outcome is False
                                 else:
                                     try:
                                         send(leader.pid, signum)
                                     except OSError as exc:
                                         def observe_denied_send():
-                                            if _receipt(receipt) is not None and set(members()) == {leader.pid}:
+                                            if (anchor.read_receipt(receipt) is not None
+                                                    and anchor.drained(leader.pid, session=session)):
                                                 return True
                                             raise OwnershipUnavailable('group_send', 'Denied delivery awaits natural receipt and drainage')
                                         authority.read_domain(observe_denied_send,
@@ -1032,12 +1001,12 @@ def worker(store, job_id, claim):
                                                   137 if job['cancel_requested'] else 124, "Termination confirmed",
                                                   termination_signal=signal.SIGKILL)
                                 return
-                    receipt_evidence = authority.read_domain(lambda: _receipt(receipt))
+                    receipt_evidence = authority.read_domain(lambda: anchor.read_receipt(receipt))
                     if receipt_evidence is not None:
                         code = receipt_evidence[0]['exit_code']
                         generation = authority.generation
                         drained = (coordinator.ready_to_release() if coordinator
-                                   else set(authority.read_domain(members)) == {leader.pid})
+                                   else authority.read_domain(lambda: anchor.drained(leader.pid, session=session)))
                         if drained:
                             authority.wait()
                             if authority.generation != generation:

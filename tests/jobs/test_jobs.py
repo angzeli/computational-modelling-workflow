@@ -255,7 +255,7 @@ from cmw.jobs import runtime
 from cmw.jobs.store import Store
 from tests.jobs.isolated_runtime import install
 isolation = install()
-runtime.group_members = lambda pid: [pid]
+runtime.anchor.group_members = lambda pid: [pid]
 runtime.worker(Store(sys.argv[1]),1,'enumeration-race')
 """
         worker = None
