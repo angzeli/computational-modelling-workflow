@@ -1,10 +1,14 @@
 # Scheduler-backed nodes: PBS Pro design
 
-Status: **Phases 0 and 1 implemented; no deployment.** Phase 1a (enrollment and
-the read-only endpoint) and Phase 1b (session transport and the read-only lane,
+Status: **Phases 0 and 1 implemented and Phase 1 checked live in a sandbox; no
+production deployment.** Phase 1a (enrollment and the read-only endpoint) and
+Phase 1b (session transport and the read-only lane,
 [§8](#8-phase-1b-session-transport-and-lane)) are implemented. The read-only fact
 probe ran on 2026-11-20 against one login node and is summarized in
-[§6](#6-probe-results); F09, F11 (idle lifetime) and F14 are still open. This
+[§6](#6-probe-results). The Phase 1 live check ran on 2026-12-10
+([§9](#9-phase-1-live-check)) and completed F06 and F09. One defect it found,
+[#191](https://github.com/angzeli/computational-modelling-workflow/issues/191),
+is open; F11 (reconnect) and F14 are still open. This
 document began as the Phase 0 deliverable of
 [issue #81](https://github.com/angzeli/computational-modelling-workflow/issues/81).
 It extends the [multi-host nodes delta specification](multi-host-nodes.md)
@@ -179,12 +183,12 @@ This table records only what bears on the decisions.
 | F03 | Job history is enabled, with a `job_history_duration` of 48 h. `qstat -x -u` lists finished jobs. | S13, §3. |
 | F04 | `man qsub` gives the `-N` format only as "Job Name", with no length. | S11: confirm the limit with the Phase 2 probe job. |
 | F05 | The default queue is a routing queue; maximum walltime depends on the destination queue. The server supplies default CPUs, memory and walltime for missing values. Per-user limits on queued jobs and running CPUs exist. Users may query other users' jobs. `kill_delay` was not visible. | S10, S15; open question 3. S14: the grace period is still unconfirmed. |
-| F06 | Linux, with a valid 32-hex `/etc/machine-id`. Only one login node was reached. | S04: uniqueness across login nodes is unconfirmed. |
+| F06 | Linux, with a valid 32-hex `/etc/machine-id`. Only one login node was reached. 2026-12-10: the round-robin login name resolves to four login nodes, and each has a distinct machine-id. | S04: confirmed. A master opened to the round-robin name may land on any of them, so the master and the enrolled `ssh_alias` name the pinned login node (§9). |
 | F07 | Shell CPU, memory and process limits are unlimited. The session runs in a systemd user slice with CPU and memory cgroups; their limits were not read. The site policy on long-running login processes was not read in full. | S05. |
 | F08 | The home and scratch filesystems are on the same GPFS mount. `findmnt` reports no UUID; `statfs` reports type `gpfs` and a nonzero filesystem ID. | S09 (identifier), S08. |
-| F09 | Not run (writes). | S08 stays open until it runs, before Phase 2. |
-| F10 | The system Python is below the 3.11 minimum. Module and Miniforge interpreters of 3.11 and later are available. | S06: pin a module or Miniforge interpreter, never the system Python. |
-| F11 | Partial. The user-opened master worked, and several commands ran through it with `ControlMaster=no` and `BatchMode=yes`. Through the master, `ssh -v` shows `mux_client_request_session` and no server host key. SFTP, idle lifetime and reconnect were not tested. | S02, S03, S04. |
+| F09 | 2026-12-10, between two login nodes, in one disposable directory removed afterwards. POSIX `fcntl` record locks are coherent across nodes. BSD `flock` locks are not: the other node acquires a lock that one node holds, while a second process on the holding node is blocked. A reader on the other node saw every `rename` replace the file atomically (1,376 reads, none torn or missing). A rollback-journal SQLite database created on one node reopened intact on the other, and a write transaction on one node locked out writers on the other. | S08: SQLite in rollback mode and atomic renames work on the home filesystem. CMW's own locks use `flock` ([`locks.py`](../../src/cmw/core/locks.py) and the Jobs modules), so they protect only within one host. S08's single writer, the endpoint on the pinned login node, must hold, and no Phase 2 coordination between a login node and a compute node (S12) may rely on an `flock`. |
+| F10 | The system Python is below the 3.11 minimum. Module and Miniforge interpreters of 3.11 and later are available. 2026-12-10: the endpoint starts in a bare SSH environment with no module loaded. There, a 3.11 module interpreter failed to import `sqlite3` because it resolved an older system library; a 3.14 module interpreter ran unchanged. | S06: pin a module or Miniforge interpreter, never the system Python, and check that it runs under `env -i`. Linux with Python 3.14 is outside the CI qualification matrix (README "Tested support"). |
+| F11 | Partial. The user-opened master worked, and several commands ran through it with `ControlMaster=no` and `BatchMode=yes`. Through the master, `ssh -v` shows `mux_client_request_session` and no server host key. SFTP, idle lifetime and reconnect were not tested. 2026-12-10: SFTP through the master works, and the master stayed up through more than an hour of use. Closing the master and reopening it with the command CMW shows worked (§9). Reconnect after a network change was not tested. | S02, S03, S04. |
 | F12 | Remote and local UTC epochs agreed to within the 1 s resolution of the command round trip. | D25. |
 | F13 | Several VASP modules are available. No group name contains `vasp`, so how the licence is enforced is unknown. VASP was not run. | S16; open question 4. |
 | F14 | Deferred to the Phase 2 probe job. | S12. |
@@ -261,3 +265,61 @@ part of `Job_Owner` with the endpoint's Unix user, so a site that maps names
 would hide jobs rather than show another user's; the requested and used resource
 keys are a fixed allowlist of PBS Pro names, so other resources are omitted from
 rows; and host identity needs a distinct `/etc/machine-id` per login node (F06).
+
+## 9. Phase 1 live check
+
+The check ran on 2026-12-10 at commit `dd9cfa6`, whose main run passed. It ran
+in a window the owner authorized, through a master the owner opened. Both the
+frontend and the cluster used a sandbox namespace (D32): their own runtime
+snapshots, node enrollments and frontend registry. No production configuration
+or registry changed, nothing was submitted to PBS, and no job was signalled.
+Site details and raw evidence are in the owner's local notes.
+
+**Deployment (S06).** The cluster snapshot was built from the commit's wheel and
+requirements exported with hashes from `uv.lock`. It was frozen read-only and
+given a SHA-256 manifest, and its endpoint executable is the `-I -B` wrapper. A
+first snapshot, installed with pip's default precompiled bytecode, could not
+serve `status` (finding 1). A second snapshot, installed with
+`pip install --no-compile`, was enrolled instead; the first is kept only as
+evidence.
+
+| Check | Result |
+| --- | --- |
+| `cmw nodes enroll` with the `pbs` specification | Enrolled. One attempt on a cold cache was refused by the runtime-check deadline (finding 1); the retry passed. |
+| `cmw nodes connect`, `cmw nodes check` | Passed, 15–22 s end to end. |
+| `cmw jobs --node ALIAS status` | Passed 5 of 5, 13–15 s each. The report listed the same 132 jobs as `qselect -x -u`. |
+| `cmw jobs watch --all-nodes` | The cluster lane showed the scheduler rows read-only, with no CMW controls. It was Online about 20 s after start; once it took about 3 min, when the first connection attempt failed and the automatic retry succeeded. |
+| Endpoint ended under a running portal | The lane showed Last reported and Disconnected (1/3), then returned Online on a new endpoint session within a minute. |
+| Silent channel (portal paused, channel left open) | The endpoint exited by itself 120–160 s after its last request, as the four-interval idle exit specifies. |
+| Master closed, then reopened | With the master closed, the lane showed Session required, its last report and the command to reopen the session, and prompted for nothing. After the master was reopened with that command, the lane returned Online at its next 30 s retry. |
+| Processes left on the login node | None, after each CLI call and after each portal exit. |
+
+**Findings.**
+
+1. **Runtime-check deadline
+   ([#191](https://github.com/angzeli/computational-modelling-workflow/issues/191)).**
+   The endpoint's runtime check has a fixed 10 s bound. On the network home
+   filesystem the status scan took 11.2–12.4 s with 262 precompiled `.pyc`
+   files, and every `status` was refused. Without them it took 4.7–5.7 s, but a
+   cold full scan took 9.5 s.
+   [#193](https://github.com/angzeli/computational-modelling-workflow/pull/193)
+   lets a `pbs` enrollment raise the bound to at most 60 s
+   (`runtime_observation_seconds`). Until a runtime with that change is
+   deployed, deploy `pbs` snapshots without precompiled bytecode.
+2. **Request timeout.** A handshake or status takes 13–17 s end to end, so the
+   default 10 s connection `timeout` fails. The connection specification's
+   existing `timeout` field, set to the 30 s poll interval, works.
+3. **Pinned login node.** The enrolled `ssh_alias` names the pinned login node,
+   not the round-robin name (F06), and the `AUTH_REQUIRED` command names that
+   alias. When the cluster account name differs from the local one, the
+   frontend's SSH configuration needs a `User` for that host, or the command
+   asks for the wrong account. Opening the master to the pinned node's own name
+   for the first time also asks the user to confirm its host key under that
+   name.
+4. **Locks.** CMW's `flock` locks protect only within one host (F09).
+
+**Not covered.** Reconnect after a network change, and the cluster lane beside
+the Mac lanes, because the sandbox
+registry lists only the cluster and a sandbox may not target production queues
+(D32). Production enrollment of the cluster and its registry entry are a
+separate step.
