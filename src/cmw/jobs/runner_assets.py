@@ -12,6 +12,7 @@ _CLOSURES = {
     'orca/run_orca.sh': ('orca/run_orca.sh',),
     'workflows/run_opt_freq_sp.sh': ('workflows/run_opt_freq_sp.sh', 'orca/run_orca.sh'),
     'multiwfn/run_ifct.sh': ('multiwfn/run_ifct.sh', 'multiwfn/multiwfn_runtime.sh'),
+    'pbs/probe.sh': ('pbs/probe.sh',),
     **{f'workflows/{name}': (f'workflows/{name}', 'workflows/multiwfn_cube_workflow.sh',
                             'multiwfn/multiwfn_runtime.sh') for name in
        ('generate_homo_lumo_cubes.sh', 'generate_esp_cubes.sh', 'generate_igmh_cubes.sh')},

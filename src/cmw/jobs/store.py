@@ -16,6 +16,7 @@ import unicodedata
 from uuid import uuid4
 
 from cmw.core.execution_layout import resolve_recorded_layout
+from cmw.core.fs_identity import DEVICE, STATFS, pin
 from .freshness import age_seconds, clock_stamp
 
 # Manifest jobs saved in the innermost open transaction of this thread; their
@@ -27,6 +28,14 @@ ACTIVE = {"Starting", "Run", "Cancelling", "Unknown"}
 TERMINAL = {"Done", "Fail", "Cancelled"}
 NOTE_LIMIT = 4096
 NOTE_FIELDS = ("note", "note_revision", "note_updated_at")
+# Queue identity schema 1 pins a Store-backed node's queue by device. Schema 2
+# marks a queue owned by a scheduler (#81): PBS, not a CMW controller, runs its
+# jobs, and its root sits on a network filesystem, so it is pinned by statfs ID.
+_QUEUE_IDENTITY_FIELDS = {'schema', 'node_id', 'host_id', 'queue_id', 'state_root',
+                          'root_identity', 'database_identity'}
+SCHEDULERS = frozenset({'pbs'})
+SCHEDULER_OWNED = ('This queue belongs to a PBS node: PBS, not a CMW controller, runs its jobs. '
+                   'Use cmw jobs --node ALIAS from the frontend instead')
 
 
 class JobsError(ValueError):
@@ -140,9 +149,13 @@ def normalized_argv(argv):
 
 
 class Store:
-    def __init__(self, root: Path | str | None = None):
+    def __init__(self, root: Path | str | None = None, *, scheduler: str | None = None):
+        if scheduler is not None and scheduler not in SCHEDULERS:
+            raise JobsError('Unsupported queue scheduler')
         self.root = Path(root).expanduser().resolve() if root is not None else default_state()
         self.path = self.root / "queue.sqlite3"
+        # Only the scheduler's own endpoint may open a scheduler-owned queue (#81).
+        self.scheduler = scheduler
 
     def ensure_private_root(self, *, create=True):
         if os.name != 'posix':
@@ -280,10 +293,12 @@ class Store:
             return None
         try:
             record = json.loads(row[0])
-            expected = {'schema', 'node_id', 'host_id', 'queue_id', 'state_root',
-                        'root_identity', 'database_identity'}
-            if (not isinstance(record, dict) or set(record) != expected
-                    or type(record['schema']) is not int or record['schema'] != 1
+            version = record.get('schema') if isinstance(record, dict) else None
+            if type(version) is not int or version not in {1, 2}:
+                raise ValueError('Malformed queue identity')
+            expected = _QUEUE_IDENTITY_FIELDS | ({'identity', 'scheduler'} if version == 2 else set())
+            if (set(record) != expected
+                    or version == 2 and (record['identity'] != STATFS or record['scheduler'] not in SCHEDULERS)
                     or schema != 4 or not re.fullmatch(r'[a-f0-9]{32}', record['queue_id'])
                     or any(not isinstance(record[key], list) or len(record[key]) != 2
                            or any(type(value) is not int or value < 0 for value in record[key])
@@ -292,13 +307,16 @@ class Store:
                            or len(record[key]) > 256 or any(ord(char) < 33 for char in record[key])
                            for key in ('node_id', 'host_id'))):
                 raise ValueError('Malformed queue identity')
+            if record.get('scheduler') != self.scheduler:
+                raise self._scheduler_refusal()
+            kind = STATFS if version == 2 else DEVICE
             root_info = self.root.lstat()
             database_info = self.path.lstat()
             if (not stat.S_ISDIR(root_info.st_mode) or not stat.S_ISREG(database_info.st_mode)
                     or self.root.resolve(strict=True) != self.root
                     or record['state_root'] != str(self.root)
-                    or record['root_identity'] != [root_info.st_dev, root_info.st_ino]
-                    or record['database_identity'] != [database_info.st_dev, database_info.st_ino]):
+                    or record['root_identity'] != pin(self.root, kind, info=root_info)
+                    or record['database_identity'] != pin(self.path, kind, info=database_info)):
                 raise JobsError('Enrolled queue was moved, replaced or copied; explicit new enrollment is required')
         except (ValueError, TypeError, KeyError, OSError) as exc:
             if isinstance(exc, JobsError):
@@ -307,7 +325,7 @@ class Store:
         return record
 
     @contextmanager
-    def read_transaction(self):
+    def read_transaction(self, *, _gate=True):
         """Observe an existing rollback-journal database without sidecar creation."""
         before = self.path.lstat()
         if not stat.S_ISREG(before.st_mode):
@@ -325,12 +343,66 @@ class Store:
                 raise JobsError('Unsupported database journal format for read-only observation') from exc
             if journal_mode != 'delete':
                 raise JobsError('Unsupported database journal format for read-only observation')
+            if _gate:
+                self._scheduler_gate(con)
             yield con
             after = self.path.lstat()
             if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
                 raise JobsError('Queue database changed while reading observation')
         finally:
             con.close()
+
+    @staticmethod
+    def _recorded_scheduler(con):
+        """``(enrolled, scheduler)`` from the identity record; never validates it."""
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() is None:
+            return False, None
+        row = con.execute("SELECT value FROM meta WHERE key='queue_identity'").fetchone()
+        try:
+            record = json.loads(row[0]) if row else None
+        except (TypeError, ValueError):
+            record = None
+        return row is not None, record.get('scheduler') if isinstance(record, dict) else None
+
+    def _scheduler_refusal(self):
+        return JobsError(SCHEDULER_OWNED if self.scheduler is None else 'This queue is not enrolled for a PBS node')
+
+    def _scheduler_gate(self, con):
+        """Refuse an enrolled queue owned by another kind of runtime (#81).
+
+        Only the scheduler's endpoint opens a scheduler-owned queue, and that
+        endpoint opens nothing else. Validation of the record stays with
+        ``_queue_identity``; this gate decides ownership only.
+        """
+        enrolled, scheduler = self._recorded_scheduler(con)
+        if enrolled and scheduler != self.scheduler:
+            raise self._scheduler_refusal()
+
+    def _local_only(self):
+        """Refuse controller dispatch and direct job changes on a scheduler-owned queue."""
+        if self.scheduler is not None:
+            raise JobsError('PBS, not a CMW controller, runs this queue; its jobs change only through PBS')
+
+    def require_local(self):
+        """Refuse a scheduler-owned queue before a local runtime touches its root (#81)."""
+        self._local_only()
+        if self.owning_scheduler() is not None:
+            raise JobsError(SCHEDULER_OWNED)
+
+    def owning_scheduler(self):
+        """The scheduler named by this queue's identity record, or None (#81).
+
+        Local commands use this to refuse a PBS node's queue with a clear
+        message before acting. It never initializes anything: an unreadable or
+        unenrolled queue reports None and keeps the command's own behaviour.
+        """
+        try:
+            if not stat.S_ISREG(self.path.lstat().st_mode):
+                return None
+            with self.read_transaction(_gate=False) as con:
+                return self._recorded_scheduler(con)[1]
+        except (OSError, sqlite3.Error, JobsError):
+            return None
 
     def queue_identity(self):
         """Read enrollment without initializing, migrating or probing execution."""
@@ -354,6 +426,9 @@ class Store:
             if (not isinstance(value, str) or not value or len(value) > 256
                     or any(ord(char) < 33 for char in value)):
                 raise JobsError(f'{label} identity must be a nonempty bounded identifier')
+        # A local command without --state must never land on a PBS node's queue.
+        if self.scheduler is not None and self.root == default_state().resolve():
+            raise JobsError('A PBS node queue needs its own state root, not the default local queue')
         with self.transaction() as con:
             control = self.control(con)
             existing = self._queue_identity(con, control['schema'])
@@ -366,11 +441,14 @@ class Store:
             if (any(job['status'] in ACTIVE for job in self.rows(con))
                     or lock_held(self.root / 'controller.lock') or blocks_replacement(control.get('owner'))):
                 raise JobsError('Queue enrollment requires no active or unresolved attempts and an offline controller')
+            kind = DEVICE if self.scheduler is None else STATFS
             root_info, database_info = self.root.stat(), self.path.stat()
             record = {'schema': 1, 'node_id': node_id, 'host_id': host_id,
                       'queue_id': uuid4().hex, 'state_root': str(self.root),
-                      'root_identity': [root_info.st_dev, root_info.st_ino],
-                      'database_identity': [database_info.st_dev, database_info.st_ino]}
+                      'root_identity': pin(self.root, kind, info=root_info),
+                      'database_identity': pin(self.path, kind, info=database_info)}
+            if self.scheduler is not None:
+                record.update(schema=2, identity=STATFS, scheduler=self.scheduler)
             con.execute("INSERT INTO meta(key, value) VALUES ('queue_identity', ?)", (json.dumps(record),))
             # Older workers reject this schema rather than bypass node-local gates.
             control['schema'] = 4
@@ -860,6 +938,7 @@ class Store:
             self._dispatch(con, enabled)
 
     def _dispatch(self, con, enabled):
+        self._local_only()
         control = self.control(con)
         if enabled and any(j.get("ownership_holds") or j["status"] in {"Unknown", "Cancelling"} for j in self.rows(con)):
             raise JobsError("Needs attention or cancellation is unresolved; dispatch remains paused")
@@ -875,6 +954,7 @@ class Store:
 
     def _change(self, con, job_id, action, *, position=None, confirm=False, expected=None,
                 expected_attempt_id=None):
+        self._local_only()
         # Captured UI/node targets use internal IDs, never mutable display aliases.
         if expected_attempt_id is not None and type(job_id) is int:
             row = con.execute("SELECT data FROM jobs WHERE id=?", (job_id,)).fetchone()

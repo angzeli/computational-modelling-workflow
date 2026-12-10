@@ -13,6 +13,7 @@ import subprocess
 import sys
 from uuid import UUID, uuid4
 
+from cmw.core.fs_identity import DEVICE, STATFS, filesystem_id
 from cmw.core.fsio import StrictJSONError, loads_strict
 from cmw.core.provenance import canonical_json_bytes, stable_hash
 from cmw.periodic.vasp.result_runner import MAX_MPI_RANKS
@@ -32,10 +33,27 @@ _ALIAS = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,47}\Z')
 # runner profile, because PBS, not CMW, executes on them.
 _PBS_CONFIG_FIELDS = {'schema', 'kind', 'node_id', 'host_id', 'host', 'runtime', 'queues', 'scheduler'}
 _PBS_TOOLS = ('qselect', 'qstat')
+# Schema 4 adds what submission needs (#81 Phase 2), all or nothing: the queue
+# Store at an explicit state root, one network storage, typed profiles, the
+# qsub/qdel clients and the owner's walltime limit. Its paths sit on a network
+# filesystem whose device number is not stable, so they are pinned by statfs ID.
+_PBS_SUBMIT_FIELDS = {'filesystem_identity', 'storages', 'profiles'}
+_PBS_SUBMIT_SPEC = {'state', 'storages', 'profiles'}
+_PBS_SUBMIT_TOOLS = ('qsub', 'qdel')
+_PBS_QUEUE_FIELDS = {'schema', 'node_id', 'host_id', 'queue_id', 'state_root', 'state',
+                     'root_identity', 'database_identity', 'identity', 'scheduler'}
+_PBS_PROFILE_FIELDS = {'engine', 'runner', 'max_cpus', 'max_ranks', 'runner_identity',
+                       'dependencies', 'runtime_fingerprint', 'qualification'}
+# Roots appear in #PBS directives and job scripts, so they use a plain alphabet.
+_PBS_PATH = re.compile(r'(?:/[A-Za-z0-9._+-]+)+\Z')
+MAX_PBS_ROOT = 512
+PBS_PROBE_RUNNER = 'pbs/probe.sh'
 _CONFIG_FIELDS = {'schema', 'node_id', 'host_id', 'host', 'runtime', 'queues', 'storages', 'profiles'}
 _PROFILE_FIELDS = {'engine', 'runner', 'max_cpus', 'max_ranks', 'dependencies', 'runtime',
                    'binary_manifests', 'schema', 'runner_interpreter'}
 MAX_PROFILE_FILE_BYTES = 2 * 1024**3
+_CONFIGURED_ONLY = {'implementation': 'configured', 'synthetic_tested': False,
+                    'real_engine': False, 'suspend_continue': False}
 
 
 def _object(value, allowed, required, label):
@@ -284,7 +302,7 @@ def _profile_file_digest(value, epoch):
     return digest.hexdigest()
 
 
-def _file_identity(value):
+def _file_identity(value, kind=DEVICE):
     if not isinstance(value, str) or not Path(value).is_absolute() or '\0' in value:
         raise ValueError('Profile dependency paths must be absolute')
     path = Path(value)
@@ -295,7 +313,8 @@ def _file_identity(value):
     epoch = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
     digest = _profile_file_digest(str(resolved), epoch)
     after = resolved.stat()
-    identity = [before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns]
+    identity = [before.st_dev if kind == DEVICE else filesystem_id(resolved),
+                before.st_ino, before.st_size, before.st_mtime_ns]
     if epoch != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) or path.resolve(strict=True) != resolved:
         raise ValueError('Profile dependency changed during fingerprinting')
     return {'path': str(path), 'resolved_path': str(resolved), 'identity': identity,
@@ -381,9 +400,31 @@ def _profile(spec, runtime):
         raise ValueError('Command/VASP profiles cannot carry a molecular runtime')
     return {**runtime_record, **interpreter, 'engine': spec['engine'], 'runner': spec['runner'], 'max_cpus': cpus, 'max_ranks': ranks,
             'runner_identity': runner, 'dependencies': [_file_identity(path) for path in dependencies],
-            'runtime_fingerprint': runtime['fingerprint'],
-            'qualification': {'implementation': 'configured', 'synthetic_tested': False,
-                              'real_engine': False, 'suspend_continue': False}}
+            'runtime_fingerprint': runtime['fingerprint'], 'qualification': dict(_CONFIGURED_ONLY)}
+
+
+def _pbs_profile(spec, runtime):
+    """A typed profile for a PBS node (S16): Phase 2 offers only the packaged probe.
+
+    A ``Command`` profile would let a job script run anything, so PBS nodes
+    refuse it. The probe takes one CPU and no arguments; its runner and the
+    runtime launcher are pinned by statfs ID, like every PBS path.
+    """
+    _object(spec, {'engine', 'runner', 'max_cpus', 'max_ranks'}, {'engine', 'runner', 'max_cpus'}, 'PBS runner profile')
+    if spec['engine'] != 'Probe':
+        raise ValueError('PBS nodes accept only typed profiles; Phase 2 provides the packaged Probe profile')
+    if any(type(spec.get(key, 1)) is not int or spec.get(key, 1) != 1 for key in ('max_cpus', 'max_ranks')):
+        raise ValueError('The Probe profile runs one process on one CPU')
+    from cmw.jobs.runner_assets import runner_dependencies, runner_path
+    if not isinstance(spec['runner'], str) or Path(runner_path(PBS_PROBE_RUNNER)).resolve() != Path(spec['runner']).resolve():
+        raise ValueError('The Probe profile requires its packaged runner')
+    runner = _file_identity(spec['runner'], STATFS)
+    if not os.access(spec['runner'], os.X_OK):
+        raise ValueError('Configured runner is not executable')
+    dependencies = sorted({item['path'] for item in runner_dependencies(PBS_PROBE_RUNNER)})
+    return {'engine': 'Probe', 'runner': spec['runner'], 'max_cpus': 1, 'max_ranks': 1,
+            'runner_identity': runner, 'dependencies': [_file_identity(path, STATFS) for path in dependencies],
+            'runtime_fingerprint': runtime['fingerprint'], 'qualification': dict(_CONFIGURED_ONLY)}
 
 
 def _private_root(config_root, *, create=False):
@@ -453,16 +494,70 @@ def _validate_tool(value, label):
     return value
 
 
+def _pbs_path(value, label):
+    """A canonical absolute root safe to write into a PBS directive."""
+    path = _absolute(value, label)
+    if len(value) > MAX_PBS_ROOT or _PBS_PATH.fullmatch(value) is None:
+        raise ValueError(f'{label} may use only letters, digits and . _ + - between slashes, '
+                         f'in at most {MAX_PBS_ROOT} characters')
+    return path
+
+
+def _validate_pbs_queue(alias, queue, value):
+    _object(queue, _PBS_QUEUE_FIELDS, _PBS_QUEUE_FIELDS, 'PBS queue enrollment')
+    if (type(queue['schema']) is not int or queue['schema'] != 2 or queue['identity'] != STATFS
+            or queue['scheduler'] != 'pbs'):
+        raise ValueError('Unsupported PBS queue identity schema')
+    for key in ('root_identity', 'database_identity'):
+        if (not isinstance(queue[key], list) or len(queue[key]) != 2
+                or any(type(item) is not int or item < 0 for item in queue[key]) or queue[key][0] == 0):
+            raise ValueError('Malformed enrolled queue filesystem identity')
+    if queue['node_id'] != value['node_id'] or queue['host_id'] != value['host_id']:
+        raise ValueError(f'Queue {alias} belongs to another node or host')
+    _uuid(queue['queue_id'], 'Queue identity')
+    if queue['state'] != queue['state_root']:
+        raise ValueError('Queue state root contradicts enrollment')
+    return _pbs_path(queue['state'], 'PBS queue state root')
+
+
+def _validate_pbs_storages(storages, state):
+    if len(storages) != 1:
+        raise ValueError('A PBS node enrolls exactly one storage')
+    for storage in storages.values():
+        validate_storage(storage, network=True)
+        root = _pbs_path(storage['root'], 'PBS storage root')
+        if state.is_relative_to(root) or root.is_relative_to(state):
+            raise ValueError('The queue state root and the storage root must not contain each other')
+
+
+def _validate_pbs_submission(value, state):
+    """Schema 4's storage, profiles, clients and walltime limit (#81 Phase 2)."""
+    from .contracts import scheduler_max_walltime
+    if value['filesystem_identity'] != STATFS:
+        raise ValueError('Unsupported PBS filesystem identity')
+    scheduler_max_walltime(value['scheduler']['max_walltime_seconds'])
+    _validate_pbs_storages(_aliases(value['storages'], 'Storages'), state)
+    for profile in _aliases(value['profiles'], 'Profiles').values():
+        _object(profile, _PBS_PROFILE_FIELDS, _PBS_PROFILE_FIELDS, 'pinned PBS runner profile')
+        if profile['runtime_fingerprint'] != value['runtime']['fingerprint']:
+            raise ValueError('Profile runtime does not match the node pin')
+        if (profile['engine'] != 'Probe' or any(type(profile[key]) is not int or profile[key] != 1
+                                                for key in ('max_cpus', 'max_ranks'))):
+            raise ValueError('Unsupported pinned PBS runner profile')
+        _validate_pins(profile)
+
+
 def _validate_pbs_config(value):
-    _object(value, _PBS_CONFIG_FIELDS | {'runtime_observation', 'runtime_observation_seconds'},
-            _PBS_CONFIG_FIELDS, 'PBS node configuration')
+    submitting = isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] == 4
+    fields = _PBS_CONFIG_FIELDS | (_PBS_SUBMIT_FIELDS if submitting else set())
+    _object(value, fields | {'runtime_observation', 'runtime_observation_seconds'}, fields, 'PBS node configuration')
     if 'runtime_observation_seconds' in value:
         _observation_seconds(value['runtime_observation_seconds'])
     if 'runtime_observation' in value:
         validate_observation(value['runtime_observation'])
         if value['runtime_observation']['package_sha256'] != value['runtime']['package_sha256']:
             raise ValueError('Original runtime observation contradicts enrolled digest')
-    if type(value['schema']) is not int or value['schema'] != 3 or value['kind'] != 'pbs':
+    if type(value['schema']) is not int or value['schema'] not in {3, 4} or value['kind'] != 'pbs':
         raise ValueError('Unsupported scheduler-backed node kind')
     _uuid(value['node_id'], 'Node identity')
     host = _host(value['host'])
@@ -472,7 +567,11 @@ def _validate_pbs_config(value):
     queues = _aliases(value['queues'], 'Queues')
     if len(queues) != 1:
         raise ValueError('A PBS node enrolls exactly one scheduler-backed queue')
+    state = None
     for alias, queue in queues.items():
+        if submitting:
+            state = _validate_pbs_queue(alias, queue, value)
+            continue
         fields = {'schema', 'kind', 'node_id', 'host_id', 'queue_id'}
         _object(queue, fields, fields, 'PBS queue enrollment')
         if type(queue['schema']) is not int or queue['schema'] != 1 or queue['kind'] != 'pbs':
@@ -481,19 +580,27 @@ def _validate_pbs_config(value):
             raise ValueError(f'Queue {alias} belongs to another node or host')
         _uuid(queue['queue_id'], 'Queue identity')
     scheduler = value['scheduler']
-    _object(scheduler, {'kind', 'poll_interval_seconds', *_PBS_TOOLS}, {'kind', *_PBS_TOOLS}, 'PBS scheduler tools')
+    tools, limits = _pbs_tools(value), {'max_walltime_seconds'} if submitting else set()
+    _object(scheduler, {'kind', 'poll_interval_seconds', *tools, *limits}, {'kind', *tools, *limits},
+            'PBS scheduler tools')
     if scheduler['kind'] != 'pbs':
         raise ValueError('Unsupported scheduler kind')
-    for tool in _PBS_TOOLS:
+    for tool in tools:
         _validate_tool(scheduler[tool], f'PBS {tool} tool')
     if 'poll_interval_seconds' in scheduler:
         from .contracts import scheduler_poll_interval
         scheduler_poll_interval(scheduler['poll_interval_seconds'])
+    if submitting:
+        _validate_pbs_submission(value, state)
     return value
 
 
+def _pbs_tools(config):
+    return _PBS_TOOLS + (_PBS_SUBMIT_TOOLS if config['schema'] == 4 else ())
+
+
 def _validate_config(value):
-    if isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] == 3:
+    if isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] in {3, 4}:
         return _validate_pbs_config(value)
     _object(value, _CONFIG_FIELDS | {'runtime_observation'}, _CONFIG_FIELDS, 'node configuration')
     if 'runtime_observation' in value:
@@ -544,17 +651,20 @@ def _validate_config(value):
                 or not 1 <= profile['max_ranks'] <= profile['max_cpus']
                 or profile['engine'] == 'VASP' and profile['max_ranks'] > MAX_MPI_RANKS):
             raise ValueError('Unsupported pinned runner resources')
-        _validate_file(profile['runner_identity'])
-        if profile['runner'] != profile['runner_identity']['path']:
-            raise ValueError('Pinned runner path contradicts its identity')
-        if not isinstance(profile['dependencies'], list) or len(profile['dependencies']) > 64:
-            raise ValueError('Malformed pinned dependency list')
-        for dependency in profile['dependencies']:
-            _validate_file(dependency)
-        if profile['qualification'] != {'implementation': 'configured', 'synthetic_tested': False,
-                                         'real_engine': False, 'suspend_continue': False}:
-            raise ValueError('Configuration alone cannot establish scientific qualification')
+        _validate_pins(profile)
     return value
+
+
+def _validate_pins(profile):
+    _validate_file(profile['runner_identity'])
+    if profile['runner'] != profile['runner_identity']['path']:
+        raise ValueError('Pinned runner path contradicts its identity')
+    if not isinstance(profile['dependencies'], list) or len(profile['dependencies']) > 64:
+        raise ValueError('Malformed pinned dependency list')
+    for dependency in profile['dependencies']:
+        _validate_file(dependency)
+    if profile['qualification'] != _CONFIGURED_ONLY:
+        raise ValueError('Configuration alone cannot establish scientific qualification')
 
 
 def load_node(config_root):
@@ -583,7 +693,8 @@ def enroll(config_root, spec, *, host_provider=None, runtime_provider=None,
     """Explicitly create private node and queue identities; no execution occurs."""
     from cmw.jobs.store import Store
     if isinstance(spec, dict) and spec.get('kind') == 'pbs':
-        return _enroll_pbs(config_root, spec, host_provider=host_provider, runtime_provider=runtime_provider)
+        return _enroll_pbs(config_root, spec, host_provider=host_provider, runtime_provider=runtime_provider,
+                           storage_provider=storage_provider, store_factory=store_factory)
     _object(spec, {'node_id', 'queues', 'storages', 'profiles'}, {'queues', 'storages', 'profiles'}, 'node enrollment')
     node_id = _uuid(spec.get('node_id', uuid4().hex), 'Node identity')
     host = _host((host_evidence if host_provider is None else host_provider)())
@@ -662,18 +773,34 @@ def _observation_seconds(value):
     return value
 
 
-def _enroll_pbs(config_root, spec, *, host_provider=None, runtime_provider=None):
-    """Enroll a read-only PBS-backed node: identities only, no queue database."""
-    _object(spec, {'kind', 'node_id', 'queue', 'scheduler', 'runtime_observation_seconds'},
-            {'kind', 'queue', 'scheduler'}, 'PBS node enrollment')
+def _enroll_pbs(config_root, spec, *, host_provider=None, runtime_provider=None,
+                storage_provider=None, store_factory=None):
+    """Enroll a PBS-backed node; nothing is submitted and PBS is not contacted.
+
+    Without ``state``, ``storages`` and ``profiles`` the node only observes
+    (schema 3): identities and the read-only clients, no queue database. With
+    all three it can submit (schema 4): its Store is created at the explicit
+    state root and marked as owned by PBS, so no local command or controller
+    can act on it.
+    """
+    submitting = isinstance(spec, dict) and bool(spec.keys() & _PBS_SUBMIT_SPEC)
+    extra = _PBS_SUBMIT_SPEC if submitting else set()
+    _object(spec, {'kind', 'node_id', 'queue', 'scheduler', 'runtime_observation_seconds', *extra},
+            {'kind', 'queue', 'scheduler', *extra}, 'PBS node enrollment')
     seconds = {}
     if 'runtime_observation_seconds' in spec:
         seconds['runtime_observation_seconds'] = _observation_seconds(spec['runtime_observation_seconds'])
     node_id = _uuid(spec.get('node_id', uuid4().hex), 'Node identity')
     queue = spec['queue']
     _aliases({queue: None} if isinstance(queue, str) else None, 'Queues')
-    tools = _object(spec['scheduler'], {'poll_interval_seconds', *_PBS_TOOLS}, set(_PBS_TOOLS), 'PBS scheduler tools')
-    scheduler = {'kind': 'pbs', **{tool: _pbs_tool(tools[tool]) for tool in _PBS_TOOLS}}
+    names = _PBS_TOOLS + (_PBS_SUBMIT_TOOLS if submitting else ())
+    limits = {'max_walltime_seconds'} if submitting else set()
+    tools = _object(spec['scheduler'], {'poll_interval_seconds', *names, *limits}, {*names, *limits},
+                    'PBS scheduler tools')
+    scheduler = {'kind': 'pbs', **{tool: _pbs_tool(tools[tool]) for tool in names}}
+    if submitting:
+        from .contracts import scheduler_max_walltime
+        scheduler['max_walltime_seconds'] = scheduler_max_walltime(tools['max_walltime_seconds'])
     if 'poll_interval_seconds' in tools:
         scheduler['poll_interval_seconds'] = tools['poll_interval_seconds']  # Else the S05 floor, 30 s.
     host = _host((host_evidence if host_provider is None else host_provider)())
@@ -681,13 +808,28 @@ def _enroll_pbs(config_root, spec, *, host_provider=None, runtime_provider=None)
                          if runtime_provider is None else (runtime_provider(), None))
     _validate_runtime(runtime)
     host_id = host['platform'] + ':' + host['hardware_id']
-    value = _validate_config({
-        'schema': 3, 'kind': 'pbs', 'node_id': node_id, 'host_id': host_id, 'host': host, 'runtime': runtime,
-        'queues': {queue: {'schema': 1, 'kind': 'pbs', 'node_id': node_id, 'host_id': host_id,
-                           'queue_id': uuid4().hex}},
-        'scheduler': scheduler, **seconds,
-        **({'runtime_observation': original} if original is not None else {})})
-    return _write_config(_new_root(config_root), value)
+    value = {'schema': 3, 'kind': 'pbs', 'node_id': node_id, 'host_id': host_id, 'host': host, 'runtime': runtime,
+             'queues': {queue: {'schema': 1, 'kind': 'pbs', 'node_id': node_id, 'host_id': host_id,
+                                'queue_id': uuid4().hex}},
+             'scheduler': scheduler, **seconds,
+             **({'runtime_observation': original} if original is not None else {})}
+    if not submitting:
+        return _write_config(_new_root(config_root), _validate_config(value))
+    state = _pbs_path(spec['state'], 'PBS queue state root')
+    aliases = _aliases(spec['storages'], 'Storages')
+    if len(aliases) != 1:
+        raise ValueError('A PBS node enrolls exactly one storage')
+    storages = {alias: (identify_storage(root, network=True) if storage_provider is None else storage_provider(root))
+                for alias, root in aliases.items()}
+    _validate_pbs_storages(storages, state)  # Before anything is created.
+    profiles = {alias: _pbs_profile(profile, runtime)
+                for alias, profile in _aliases(spec['profiles'], 'Profiles').items()}
+    root = _new_root(config_root)
+    from cmw.jobs.store import Store
+    record = (Store if store_factory is None else store_factory)(state, scheduler='pbs').enroll_queue(node_id, host_id)
+    value.update(schema=4, filesystem_identity=STATFS, queues={queue: {**record, 'state': str(state)}},
+                 storages=storages, profiles=profiles)
+    return _write_config(root, _validate_config(value))
 
 
 def _observe_host(result, config, host_provider):
@@ -725,8 +867,14 @@ def _observe_runtime(result, config, *, operation, runtime_provider, runtime_ver
 
 
 def _check_pbs(config, *, host_provider, runtime_provider, operation, queue_alias,
-               runtime_verifier, runtime_request, runtime_response):
-    """Readiness of a PBS-backed node: identity, runtime and its pinned PBS clients."""
+               runtime_verifier, runtime_request, runtime_response, storage_provider=None,
+               store_factory=None):
+    """Readiness of a PBS-backed node: identity, runtime and its pinned PBS clients.
+
+    A submitting node (schema 4) also needs its queue Store for every
+    operation. An unscoped check adds its storage and profile pins; scoped
+    submission readiness arrives with submission itself.
+    """
     if operation is not None:
         from .protocol import OPERATIONS
         if operation not in OPERATIONS | {'execution'} or queue_alias not in config['queues']:
@@ -741,7 +889,11 @@ def _check_pbs(config, *, host_provider, runtime_provider, operation, queue_alia
     if operation == 'execution':
         result['identity_errors'].append('PBS nodes do not run CMW executions; PBS owns dispatch')
     result['queues'] = deepcopy(config['queues'])
-    for tool in _PBS_TOOLS:
+    if config['schema'] == 4:
+        _check_pbs_queue(result, config, store_factory)
+        if operation is None:
+            _check_pbs_dependencies(result, config, storage_provider)
+    for tool in _pbs_tools(config):
         expected = config['scheduler'][tool]
         try:
             if _pbs_tool(expected['path']) != expected:
@@ -754,8 +906,49 @@ def _check_pbs(config, *, host_provider, runtime_provider, operation, queue_alia
     result['identity_ready'] = not result['identity_errors']
     result['runtime_ready'] = not result['runtime_errors']
     result['errors'] += result['identity_errors'] + result['runtime_errors']
-    result['ready'] = result['identity_ready'] and result['runtime_ready'] and result['scheduler_ready']
+    result['ready'] = (result['identity_ready'] and result['runtime_ready'] and result['scheduler_ready']
+                       and result.get('storage_ready', True) and result.get('profiles_ready', True))
     return result
+
+
+def _check_pbs_queue(result, config, store_factory):
+    from cmw.jobs.store import Store
+    store_type = Store if store_factory is None else store_factory
+    for alias, expected in config['queues'].items():
+        try:
+            observed = store_type(expected['state'], scheduler='pbs').queue_identity()
+            if observed != {key: value for key, value in expected.items() if key != 'state'}:
+                raise ValueError('Queue identity changed or enrollment is unavailable')
+            result['queues'][alias] = observed
+        except (OSError, ValueError) as exc:
+            result['identity_errors'].append(f'{alias}: {exc}')
+
+
+def _check_pbs_dependencies(result, config, storage_provider):
+    result.update(storage_ready=True, profiles_ready=True, storages={}, profiles={})
+    for alias, expected in config['storages'].items():
+        observed = (check_storage(expected, network=True) if storage_provider is None
+                    else storage_provider(expected))
+        result['storages'][alias] = observed
+        if observed.get('ready') is not True:
+            result['storage_ready'] = False
+            result['errors'].append(f'{alias}: {observed.get("error", "Storage unavailable")}')
+    for alias, profile in config['profiles'].items():
+        try:
+            _require_pins_current(profile, STATFS)
+            result['profiles'][alias] = {'ready': True, 'error': None}
+        except (OSError, ValueError, KeyError) as exc:
+            result['profiles_ready'] = False
+            result['profiles'][alias] = {'ready': False, 'error': str(exc)}
+            result['errors'].append(f'{alias}: {exc}')
+
+
+def _require_pins_current(profile, kind=DEVICE):
+    for expected in [profile['runner_identity'], *profile['dependencies']]:
+        if _file_identity(expected['path'], kind) != expected:
+            raise ValueError('Pinned runner/dependency identity changed')
+    if not os.access(profile['runner'], os.R_OK if profile['engine'] == 'Multiwfn' else os.X_OK):
+        raise ValueError('Pinned runner is no longer executable')
 
 
 def check_node(config, *, host_provider=None, runtime_provider=None,
@@ -768,7 +961,8 @@ def check_node(config, *, host_provider=None, runtime_provider=None,
     if config.get('kind') == 'pbs':
         return _check_pbs(config, host_provider=host_provider, runtime_provider=runtime_provider,
                           operation=operation, queue_alias=queue_alias, runtime_verifier=runtime_verifier,
-                          runtime_request=runtime_request, runtime_response=runtime_response)
+                          runtime_request=runtime_request, runtime_response=runtime_response,
+                          storage_provider=storage_provider, store_factory=store_factory)
     scoped = operation is not None
     if scoped:
         from .protocol import OPERATIONS
@@ -827,11 +1021,7 @@ def check_node(config, *, host_provider=None, runtime_provider=None,
                 pinned = {item['path'] for item in profile['dependencies']}
                 if any(str(path) not in pinned for path in toolchain_sources(profile['runner'])):
                     raise ValueError('VASP toolchain dependency is not pinned')
-            for expected in [profile['runner_identity'], *profile['dependencies']]:
-                if _file_identity(expected['path']) != expected:
-                    raise ValueError('Pinned runner/dependency identity changed')
-            if not os.access(profile['runner'], os.R_OK if profile['engine'] == 'Multiwfn' else os.X_OK):
-                raise ValueError('Pinned runner is no longer executable')
+            _require_pins_current(profile)
             result['profiles'][alias] = {'ready': True, 'error': None, 'runner_interpreter': interpreter}
         except (OSError, ValueError, KeyError) as exc:
             result['profiles_ready'] = False

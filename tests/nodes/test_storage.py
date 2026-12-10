@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cmw.nodes.storage import check_storage, identify_storage, validate_storage, platform_volume
+from cmw.nodes.storage import (check_storage, identify_storage, network_volume, platform_volume,
+                               validate_storage)
 
 
 def volume(root):
@@ -17,6 +18,15 @@ def volume(root):
         mount = mount.parent
     return {'mount_point': str(mount), 'volume_uuid': 'fixture-volume-uuid',
             'filesystem': 'apfs', 'device': 'fixture-local-device', 'local': True, 'mounted': True}
+
+
+def gpfs_volume(root):
+    """Network-filesystem evidence for a local fixture root: its filesystem's top, an invented source."""
+    mount, fsid = Path(root), os.statvfs(root).f_fsid
+    while mount.parent != mount and os.statvfs(mount.parent).f_fsid == fsid:
+        mount = mount.parent
+    return {'mount_point': str(mount), 'source': 'fixture-cluster-filesystem', 'filesystem': 'gpfs',
+            'mounted': True}
 
 
 class StorageTests(unittest.TestCase):
@@ -88,3 +98,62 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(value['volume_uuid'], 'fixture-volume')
             self.assertEqual(run.call_args_list[0].args[0], ['/bin/df', '-P', str(self.root)])
             self.assertEqual(run.call_args_list[1].args[0][-1], '/dev/disk3s5')
+
+
+class NetworkStorageTests(unittest.TestCase):
+    """A PBS node's storage (#81 S09): a network filesystem pinned by statfs ID, not a volume UUID."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve() / 'calculations'
+        self.root.mkdir()
+
+    def test_network_storage_is_pinned_by_statfs_identity_without_creating_files(self):
+        record = identify_storage(self.root, probe=gpfs_volume, network=True)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual((record['schema'], record['identity'], record['filesystem'], record['local']),
+                         (2, 'statfs-v1', 'gpfs', False))
+        self.assertEqual(record['root_identity'], [os.statvfs(self.root).f_fsid, self.root.stat().st_ino])
+        self.assertTrue(check_storage(record, probe=gpfs_volume, network=True)['ready'])
+        # Each schema is accepted only by the caller that asked for it.
+        with self.assertRaises(ValueError):
+            validate_storage(record)
+        self.assertFalse(check_storage(record, probe=gpfs_volume)['ready'])
+        with self.assertRaises(ValueError):
+            validate_storage(identify_storage(self.root, probe=volume), network=True)
+
+    def test_unprobed_or_inconsistent_network_evidence_is_refused(self):
+        elsewhere = self.root.parent / 'elsewhere'
+        elsewhere.mkdir()
+        for change in ({'filesystem': 'nfs'}, {'filesystem': 'apfs'}, {'source': ''}, {'mounted': False},
+                       {'mount_point': str(elsewhere)}, {'mount_point': 'relative'}, {'unexpected': 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                identify_storage(self.root, probe=lambda path: {**gpfs_volume(path), **change}, network=True)
+        missing = lambda path: {key: value for key, value in gpfs_volume(path).items() if key != 'source'}
+        with self.assertRaises(ValueError):
+            identify_storage(self.root, probe=missing, network=True)
+
+    def test_replaced_root_or_changed_filesystem_identity_is_not_ready(self):
+        record = identify_storage(self.root, probe=gpfs_volume, network=True)
+        fsid, inode = record['root_identity']
+        moved = {**record, 'root_identity': [fsid + 1, inode]}
+        self.assertFalse(check_storage(moved, probe=gpfs_volume, network=True)['ready'])
+        for change in ({'identity': 'device'}, {'local': True}, {'root_identity': [0, inode]}, {'schema': 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_storage({**record, **change}, network=True)
+        self.root.rename(self.root.parent / 'old')
+        self.root.mkdir()
+        self.assertFalse(check_storage(record, probe=gpfs_volume, network=True)['ready'])
+
+    def test_network_volume_reads_one_findmnt_row_on_linux_only(self):
+        row = b'{"filesystems": [{"target": "/cluster", "source": "fs0", "fstype": "gpfs"}]}'
+        with patch('cmw.nodes.storage.sys.platform', 'linux'), \
+                patch('cmw.nodes.storage.shutil.which', return_value='/usr/bin/findmnt'), \
+                patch('cmw.nodes.storage.subprocess.run', return_value=SimpleNamespace(stdout=row)) as run:
+            self.assertEqual(network_volume(self.root), {'mount_point': '/cluster', 'source': 'fs0',
+                                                         'filesystem': 'gpfs', 'mounted': True})
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/findmnt', '--json', '--target', str(self.root),
+                                                     '--output', 'TARGET,SOURCE,FSTYPE'])
+        with patch('cmw.nodes.storage.sys.platform', 'darwin'), self.assertRaisesRegex(ValueError, 'Linux'):
+            network_volume(self.root)
