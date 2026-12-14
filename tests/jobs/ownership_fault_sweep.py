@@ -25,14 +25,14 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from cmw.jobs import ownership, ownership_hold, runtime, suspension, suspension_protocol
+from cmw.jobs import anchor, ownership, ownership_hold, runtime, suspension, suspension_protocol
 from cmw.core import process_identity
 from cmw.jobs.store import Store
 from cmw.molecular.orca import suspension as orca_suspension
 from tests.jobs.test_cancellation_anchor import WorkerCancellationModel
 
 
-MODULES = (ownership, ownership_hold, suspension, suspension_protocol, runtime, orca_suspension)
+MODULES = (ownership, ownership_hold, suspension, suspension_protocol, runtime, anchor, orca_suspension)
 SOURCES = {str(Path(module.__file__).resolve()): module.__name__ for module in MODULES}
 FRAME_PATHS = {}
 READ_NAMES = frozenset({
@@ -475,7 +475,7 @@ def run_lifecycle(outcome, route='group', point=None, fault=None, *, identity_ve
                 def members(pgid, *, pids=None, session=False, **kwargs):
                     return REAL_GROUP_MEMBERS(pgid, pids=pids, session=session,
                                               process_factory=ownership.psutil.Process)
-                for module in (ownership, runtime, suspension):
+                for module in (ownership, anchor, suspension):
                     stack.enter_context(patch.object(module, 'group_members', members))
                 injector.install(stack, model)
                 stack.enter_context(patch.object(model.store, 'snapshot',

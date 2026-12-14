@@ -279,7 +279,7 @@ class NodePreflightTests(RegistrationFixture, unittest.TestCase):
             stack.enter_context(patch.object(runtime.signal, 'signal'))
             stack.enter_context(patch.object(runtime.subprocess, 'Popen', return_value=leader))
             stack.enter_context(patch.object(runtime, 'identity', side_effect=lambda pid=None: fixtures.owner(pid or 700)))
-            stack.enter_context(patch.object(runtime, 'group_exists', return_value=False))
+            stack.enter_context(patch.object(runtime.anchor, 'group_exists', return_value=False))
             stack.enter_context(patch.object(runtime, 'observe_owner', return_value=Mock(
                 status=runtime.OwnershipStatus.VERIFIED, deciding_check='identity')))
             stack.enter_context(patch('cmw.jobs.ownership_hold.observe_owner', return_value=Mock(status='VERIFIED')))

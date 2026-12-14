@@ -155,7 +155,7 @@ def trace_runtime(root):
         except Exception:
             return None
 
-    killpg, exists, finish, unknown = os.killpg, runtime.group_exists, runtime.finish, runtime.mark_unknown
+    killpg, exists, finish, unknown = os.killpg, runtime.anchor.group_exists, runtime.finish, runtime.mark_unknown
     update = suspension.Coordinator.update
     validate = suspension.Coordinator._validate
     previous = {}
@@ -224,7 +224,7 @@ def trace_runtime(root):
 
     with ExitStack() as patches:
         patches.enter_context(patch.object(os, 'killpg', signal_group))
-        patches.enter_context(patch.object(runtime, 'group_exists', group_exists))
+        patches.enter_context(patch.object(runtime.anchor, 'group_exists', group_exists))
         patches.enter_context(patch.object(runtime, 'finish', finished))
         patches.enter_context(patch.object(runtime, 'mark_unknown', uncertain))
         patches.enter_context(patch.object(suspension.Coordinator, 'update', updated))

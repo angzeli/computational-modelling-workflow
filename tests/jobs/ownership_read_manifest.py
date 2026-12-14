@@ -43,7 +43,7 @@ FAMILIES = {
                      'mpi_runtime_identity', 'controlled_driver', 'main'),
     },
     'cmw.jobs.runtime': {
-        'worker': ('runtime_environment', 'finish', '_wait_for_group_end', '_receipt',
+        'worker': ('runtime_environment', 'finish', '_wait_for_group_end',
                    '_read_job', '_commit_job', '_Completion', '_worker_intent', 'worker',
                    ),
         'recovery': ('_AdmissionRefusal', '_wait_unobserved_domain'),
@@ -51,6 +51,9 @@ FAMILIES = {
                      '_prepare_start', '_stop', 'mark_unknown',
                      'reconcile', 'launch_blocker', 'dispatch_authority', 'tick', 'controller'),
         'effect': ('detached',),
+    },
+    'cmw.jobs.anchor': {
+        'worker': ('read_receipt', 'members', 'absent', 'reap'),
     },
     'cmw.molecular.orca.suspension': {
         'worker': ('_read_private_record', 'verify_completion'),
@@ -69,6 +72,9 @@ CONTRACT_TESTS = {
                        'tests/jobs/test_clock_freshness.py',
                        'tests/jobs/test_completion_retry.py',
                        'tests/jobs/test_controller_start_retry.py'],
+    'cmw.jobs.anchor': ['tests/jobs/test_cancellation_anchor.py',
+                        'tests/jobs/test_completion.py',
+                        'tests/jobs/test_completion_retry.py'],
     'cmw.molecular.orca.suspension': ['tests/runtime/test_orca_suspension.py'],
 }
 LIMITS = [

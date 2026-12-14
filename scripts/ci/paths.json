@@ -3,7 +3,7 @@
   "fault_matrix": [
     "src/**/*ownership*", "src/**/*hold*", "src/**/*runtime*",
     "src/**/*suspension*", "src/**/*identity*", "src/**/*runner*",
-    "src/cmw/jobs/lifecycle.py", "src/cmw/jobs/payload.sh", "src/cmw/jobs/store.py",
+    "src/cmw/jobs/anchor.py", "src/cmw/jobs/lifecycle.py", "src/cmw/jobs/payload.sh", "src/cmw/jobs/store.py",
     "src/cmw/jobs/activity.py", "src/cmw/jobs/sharing.py",
     "tests/**/*ownership*", "tests/**/*hold*", "tests/**/*runtime*",
     "tests/**/*suspension*", "tests/**/*identity*", "tests/**/*runner*",

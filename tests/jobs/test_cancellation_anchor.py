@@ -284,7 +284,8 @@ class WorkerCancellationModel:
                     stack.enter_context(patch.object(module, 'observe_owner', side_effect=self.observe))
                 else:
                     stack.enter_context(patch.object(module, 'owner_alive', side_effect=self.owner_alive))
-                stack.enter_context(patch.object(module, 'group_members', side_effect=self.members))
+                stack.enter_context(patch.object(runtime.anchor if module is runtime else module,
+                                                 'group_members', side_effect=self.members))
             stack.enter_context(patch('os.getsid', side_effect=self.sid))
             stack.enter_context(patch('os.getpgid', side_effect=self.pgid))
             stack.enter_context(patch('os.killpg', side_effect=self.send_group))

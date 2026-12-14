@@ -27,7 +27,7 @@ class CompletionTests(unittest.TestCase):
         self.clock += seconds
 
     def test_transient_permission_failure_requires_later_kernel_absence(self):
-        with patch.object(runtime, 'group_exists', side_effect=[permission_failure(), True, False]) as probe:
+        with patch.object(runtime.anchor, 'group_exists', side_effect=[permission_failure(), True, False]) as probe:
             runtime._wait_for_group_end(10)
         self.assertEqual(probe.call_count, 3)
         self.assertEqual(self.sleep.call_count, 2)
@@ -41,28 +41,28 @@ class CompletionTests(unittest.TestCase):
                     if self.clock < 65:
                         raise error
                     return False
-                with patch.object(runtime, 'group_exists', side_effect=probe):
+                with patch.object(runtime.anchor, 'group_exists', side_effect=probe):
                     runtime._wait_for_group_end(10)
                 self.assertGreaterEqual(self.clock, 65)
                 self.assertLess(self.clock, 70)
                 self.signals.assert_not_called()
 
     def test_empty_enumeration_cannot_override_existing_kernel_group(self):
-        with patch.object(runtime, 'group_exists', side_effect=lambda pgid: self.clock < 65), \
-             patch.object(runtime, 'group_members', return_value=[]) as members:
+        with patch.object(runtime.anchor, 'group_exists', side_effect=lambda pgid: self.clock < 65), \
+             patch.object(runtime.anchor, 'group_members', return_value=[]) as members:
             runtime._wait_for_group_end(10, session=True)
         self.assertGreaterEqual(self.clock, 65)
         members.assert_called_once_with(10, session=True)
 
     def test_session_members_must_end_after_primary_group_is_absent(self):
-        with patch.object(runtime, 'group_exists', return_value=False), \
-             patch.object(runtime, 'group_members', side_effect=[[11], []]) as members:
+        with patch.object(runtime.anchor, 'group_exists', return_value=False), \
+             patch.object(runtime.anchor, 'group_members', side_effect=[[11], []]) as members:
             runtime._wait_for_group_end(10, session=True)
         self.assertEqual(members.call_count, 2)
         self.assertEqual(self.sleep.call_count, 1)
 
     def test_other_observation_error_is_not_swallowed(self):
-        with patch.object(runtime, 'group_exists', side_effect=JobsError('unrelated failure')):
+        with patch.object(runtime.anchor, 'group_exists', side_effect=JobsError('unrelated failure')):
             with self.assertRaisesRegex(JobsError, 'unrelated failure'):
                 runtime._wait_for_group_end(10)
         self.sleep.assert_not_called()

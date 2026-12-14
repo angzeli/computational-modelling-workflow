@@ -34,7 +34,7 @@ class CompletionRetryTests(unittest.TestCase):
         self.job = self.make_job()
         self.receipt = self.root / 'payload-exit.json'
         self.receipt.write_text(json.dumps({'exit_code': 0, 'recorded_at': 1099.0}))
-        self.evidence = runtime._receipt(self.receipt)
+        self.evidence = runtime.anchor.read_receipt(self.receipt)
         self.leader = Mock(pid=ANCHOR['pid'])
         self.leader.wait.return_value = 0
         self.authority = SimpleNamespace(
@@ -48,8 +48,8 @@ class CompletionRetryTests(unittest.TestCase):
             'boot_session_id': BOOT, 'monotonic': self.clock if now is None else now}))
         self.enterContext(patch.object(suspension_protocol, 'now_clock', side_effect=lambda: self.clock))
         self.enterContext(patch.object(suspension_protocol, 'clock_descriptor', return_value=CLOCK))
-        self.enterContext(patch.object(runtime, 'group_members', return_value=[ANCHOR['pid']]))
-        self.enterContext(patch.object(runtime, 'group_exists', return_value=False))
+        self.enterContext(patch.object(runtime.anchor, 'group_members', return_value=[ANCHOR['pid']]))
+        self.enterContext(patch.object(runtime.anchor, 'group_exists', return_value=False))
 
     def make_job(self):
         job = self.store.add(argv=['/bin/true'], cwd=self.root, name='completion fixture', cpus=1)
@@ -224,7 +224,7 @@ class CompletionRetryTests(unittest.TestCase):
                 publication_failed.append(True)
                 raise sqlite3.OperationalError('publication read temporarily unavailable')
             return original_control(con)
-        with patch.object(runtime, 'group_exists', side_effect=[
+        with patch.object(runtime.anchor, 'group_exists', side_effect=[
                 PermissionError(errno.EPERM, 'absence temporarily unreadable'), False]), \
                 patch.object(self.store, 'control', side_effect=read):
             completion.finish('Done', 0, 'Established completion')
@@ -237,7 +237,7 @@ class CompletionRetryTests(unittest.TestCase):
         self.leader.stdin.flush.assert_called_once_with()
 
     def test_receipt_retry_after_release_does_not_replay_release(self):
-        original = runtime._receipt
+        original = runtime.anchor.read_receipt
         reads = []
         def read(path):
             reads.append(1)
@@ -245,7 +245,7 @@ class CompletionRetryTests(unittest.TestCase):
                 raise OSError(errno.EAGAIN, 'receipt temporarily unreadable after RELEASE')
             return original(path)
         completion = self.completion()
-        with patch.object(runtime, '_receipt', side_effect=read):
+        with patch.object(runtime.anchor, 'read_receipt', side_effect=read):
             completion.release(self.receipt, self.evidence)
         completion.finish('Done', 0, 'Established completion')
         self.assertEqual(len(reads), 3)
@@ -346,7 +346,7 @@ class CompletionRetryTests(unittest.TestCase):
         self.authority.wait.side_effect = RetryBudgetExceeded('Released anchor cannot authorize completion')
         self.authority.read_domain.side_effect = RetryBudgetExceeded('Released anchor cannot own a held read')
         self.leader.wait.side_effect = [PermissionError(errno.EPERM, 'wait temporarily unreadable'), 0]
-        with patch.object(runtime, 'group_exists', side_effect=[
+        with patch.object(runtime.anchor, 'group_exists', side_effect=[
                 OSError(errno.EAGAIN, 'absence temporarily unreadable'), False]):
             completion.finish('Done', 0, 'Established completion')
         self.assert_completed_once()
@@ -380,7 +380,7 @@ class CompletionRetryTests(unittest.TestCase):
             self.assertEqual(current['status'], 'Starting')
         self.leader.stdin.close.side_effect = closed
         self.leader.wait.side_effect = [PermissionError(errno.EPERM, 'wait unreadable'), 125]
-        with patch.object(runtime, 'group_exists', side_effect=[
+        with patch.object(runtime.anchor, 'group_exists', side_effect=[
                 OSError(errno.EAGAIN, 'absence unreadable'), False]):
             refusal.finish()
         current = self.current()
@@ -477,7 +477,7 @@ class CompletionRetryTests(unittest.TestCase):
                 self.store.change(self.job['id'], 'cancel', confirm=True)
                 raise PermissionError(errno.EPERM, 'absence temporarily unreadable')
             return False
-        with patch.object(runtime, 'group_exists', side_effect=absence):
+        with patch.object(runtime.anchor, 'group_exists', side_effect=absence):
             refusal.finish()
         current = self.current()
         self.assertEqual(current['status'], 'Cancelled')

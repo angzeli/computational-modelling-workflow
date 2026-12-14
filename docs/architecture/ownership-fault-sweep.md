@@ -37,7 +37,7 @@ historical domain evidence into proof of safe release.
 
 ## Read-site inventory and limits
 
-`tests/jobs/ownership_read_manifest.py` builds a lexical inventory of the six
+`tests/jobs/ownership_read_manifest.py` builds a lexical inventory of the seven
 requested modules and rejects a newly unclassified read scope. The report marks
 whether each candidate call was reached in a fault-free baseline. A lexical
 entry is an inventory entry, not a claim that the corresponding lifecycle was

@@ -58,7 +58,8 @@ class TierTests(unittest.TestCase):
 
     def test_every_requested_critical_family_and_tests_select_both_matrices(self):
         paths = ['src/cmw/jobs/'+name for name in ('ownership.py', 'ownership_hold.py', 'runtime.py',
-                 'suspension.py', 'suspension_protocol.py', 'process_identity.py', 'payload.sh', 'store.py')]
+                 'suspension.py', 'suspension_protocol.py', 'process_identity.py', 'anchor.py', 'payload.sh',
+                 'store.py')]
         paths += ['src/cmw/nodes/identity.py', 'src/cmw/molecular/orca/suspension.py',
                   'tests/jobs/test_historical_vasp_runner.py', 'tests/jobs/ownership_read_manifest.py',
                   'tests/jobs/test_ownership_fault_sweep.py', 'tests/fixtures/vasp_port_51d8209/launch.py']
