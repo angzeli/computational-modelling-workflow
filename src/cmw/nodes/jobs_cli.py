@@ -19,9 +19,10 @@ def _status(backend):
 
 def _status_text(backend, state):
     from cmw.jobs.cli import status_text
-    from .scheduler_report import report_text
+    from .scheduler_report import managed_text
     return (f"NODE {backend.alias} / {backend.queue} ({backend.node_id})\n"
-            + (report_text(state['scheduler_report']) if 'scheduler_report' in state else status_text(state)))
+            + (managed_text(state['jobs'], state['scheduler_report']) if 'scheduler_report' in state
+               else status_text(state)))
 
 
 def status_all(args):
