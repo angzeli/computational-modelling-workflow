@@ -31,7 +31,7 @@ class PBSJobsCase(HeldSubmissionCase):
         self.backend = self.open()
 
     def held(self, body=None, walltime=60):
-        """A held job. The packaged probe sleeps 30 s, so most tests register a shorter payload."""
+        """A held job. The packaged probe sleeps two minutes, so most tests register a shorter payload."""
         spec = self.request()
         spec['resources']['walltime_seconds'] = walltime
         job = self.submit(spec)
@@ -294,7 +294,7 @@ class CancelTests(PBSJobsCase):
         self.assertEqual((self.cluster.jobs(), self.cluster.deletions()), ({}, []))
 
     def test_the_running_probe_is_deleted_by_pbs(self):
-        target = self.held()  # The packaged probe itself, in the middle of its 30 s sleep.
+        target = self.held()  # The packaged probe itself, in the middle of its sleep.
         self.act('release', target)
         log = Path(self.stored(target)['logs']['stdout'])
         wait_for(lambda: log.exists() and 'cgroup=' in log.read_text(), timeout=20, what='probe output')
