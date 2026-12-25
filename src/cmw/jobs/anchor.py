@@ -19,13 +19,18 @@ from .ownership import OwnershipContradiction, OwnershipUnavailable, group_exist
 PAYLOAD = Path(__file__).with_name('payload.sh')
 
 
-def launch(receipt, stdout, stderr, argv, *, import_path, cwd, env):
-    """Start the anchor as a new session leader; it waits for GO."""
+def launch(receipt, stdout, stderr, argv, *, import_path, cwd, env, own_session=True):
+    """Start the anchor as a group leader; it waits for GO.
+
+    By default it also leads a new session. A PBS job's guardian keeps it in the
+    job's own session instead, because PBS finds and kills a job by its session.
+    """
+    placement = {'start_new_session': True} if own_session else {'process_group': 0}
     # The pipe carries only GO/RELEASE, never computational output.
     return subprocess.Popen(['/bin/bash', str(PAYLOAD), sys.executable, import_path, str(receipt),
                              stdout, stderr, *argv],
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            cwd=cwd, env=env, start_new_session=True, close_fds=True)
+                            cwd=cwd, env=env, close_fds=True, **placement)
 
 
 def go(leader):
@@ -53,6 +58,11 @@ def read_receipt(path):
             payload = handle.read(4097)
     except FileNotFoundError:
         return None
+    return parse_receipt(payload)
+
+
+def parse_receipt(payload):
+    """The receipt in these bytes with its digest; a malformed one is a contradiction."""
     try:
         value = json.loads(payload)
         if len(payload) > 4096 or not isinstance(value, dict) or type(value.get('exit_code')) is not int:

@@ -75,7 +75,8 @@ with `RUNTIME_MISMATCH`. Roll back the same way, switching to the retained
 previous snapshot. A `pbs` node switches the same way and keeps its enrolled
 `runtime_observation_seconds`. An observing `pbs` node's `SWITCH.json` holds only
 `expected_runtime`. A submitting one's also holds its `profiles`, and its queue
-blocks the switch like any other.
+blocks the switch like any other, except that an `Unknown` job stops blocking once
+PBS answers that it has no current record of it.
 
 ## Read-only PBS-backed nodes
 
@@ -110,8 +111,8 @@ The endpoint serves the enrolled kind. An observing `pbs` endpoint answers only
 `mutations_supported` is false. Its `scheduler` capability states the kind, the
 enrolled poll interval and the idle exit below. `status` runs `qselect -x -u USER`,
 then `qstat -x -f -F json` for those IDs. Each call goes through the shell helper
-`pbs_client.sh`, which launches only an enrolled `qselect` or `qstat` with no
-inherited stdin, stops it one byte past a 16 MiB stdout bound and cuts stderr at
+`pbs_client.sh`, which launches only an enrolled PBS client, in a few fixed call
+shapes and with no inherited stdin, stops it one byte past a 16 MiB stdout bound and cuts stderr at
 4 KiB. A helper refusal, which launches nothing, is reported apart from a client's
 own exit status. Python checks that each job ID is a plain token between the calls, parses
 the JSON and stops the helper's process group after 30 s. Job IDs are opaque:
@@ -143,8 +144,9 @@ closes the stream.
 
 ### Enrolling a PBS node that can submit
 
-Issue #81 Phase 2 adds submission in steps. So far a job can be submitted to Hold;
-the endpoint does not offer release or cancel yet, so nothing reaches PBS. Adding `state`,
+Issue #81 Phase 2 adds submission: a job is submitted to Hold, and released to PBS
+or cancelled from there. It has been tested against a fake PBS only; the live
+probe has not run, so no production enrollment may submit yet. Adding `state`,
 `storages` and `profiles` to the spec, all three together, enrolls a submitting
 node (configuration schema 4):
 
@@ -188,10 +190,10 @@ whole node is checked.
 ### Submitting to a PBS node
 
 A submitting node's endpoint also answers `lookup`, `show`, `logs`, `request`,
-`submit.check`, `submit.preview`, `submit` and the `transfer` operations. All
-others stay `UNSUPPORTED_OPERATION`. Submission is the
-[reviewed held submission](#reviewed-held-submission) every node uses, with these
-differences:
+`submit.check`, `submit.preview`, `submit`, the `transfer` operations, and
+`control.preview` and `control` for release and cancel. All others stay
+`UNSUPPORTED_OPERATION`. Submission is the [reviewed held
+submission](#reviewed-held-submission) every node uses, with these differences:
 
 ```json
 {"schema": 1, "request_id": "…", "node_id": "…", "queue_id": "…",
@@ -224,6 +226,50 @@ under the request's lock instead.
 
 The one frontend that submits registers its connection with `"read_only": false`.
 Any other frontend keeps `true`.
+
+### Releasing and cancelling PBS jobs
+
+```bash
+cmw jobs --node ALIAS release J1.1 --preview
+cmw jobs --node ALIAS release J1.1
+cmw jobs --node ALIAS cancel J1.1 --yes
+cmw jobs --node ALIAS request REQUEST_ID
+```
+
+**Release submits the job to PBS at once.** The preview shows the exact request:
+one chunk with `ncpus`, `mpiprocs` and `mem`, the walltime, no queue, not
+rerunnable. The endpoint writes a generated job script and a launch
+specification to `pbs-1/` in the job's attempt directory (`pbs-2/` for a second
+release after a refusal), records the intent, and runs `qsub` once. The script
+contains only validated numbers and paths that CMW made. `logs` reads the
+payload's output from that directory; `pbs.out` and `pbs.err` there are PBS's own.
+
+The job is then `Starting`, shown as `Queue`, until PBS runs it. If PBS refuses
+the submission, the job returns to Hold with PBS's reason. If the reply is lost,
+the job is shown as `Queue?`, and the endpoint looks for a PBS job with this
+submission's name and output path. **It never submits again by itself.** With no
+match after two minutes the job is `Unknown`. `request` returns the recorded
+receipt with the job's `current` outcome. `qsub` may take up to 60 s, so a shorter
+connection `timeout` reports `OUTCOME_UNKNOWN` for a slow one; look the request up.
+
+PBS reports are read at each new connection and then at most once per poll
+interval, so states can lag by that much, also in `wait`. A pass that could not be
+completed changes nothing and is explained under `reconciliation` in the
+`capabilities` and `status` replies. A finished job is classified as follows:
+
+| Result | Evidence |
+| --- | --- |
+| `Done` | The payload's receipt says exit code 0, and no cancel was requested. |
+| `Fail` | The receipt has another exit code. Or PBS finished the job without a receipt, for example at the walltime; PBS's exit status and comment are shown. |
+| `Cancelled` | Cancel was requested, and PBS has ended the job. A receipt never makes it `Done`. |
+| `Unknown` | No PBS record and no receipt, a lost submission without a match, a job PBS started more than once, or files that contradict the submission. |
+
+**Cancel is permanent.** A held job is cancelled in the queue alone. A released job
+becomes `Cancelling` and is deleted with `qdel`, which each later pass repeats
+until PBS has ended it. PBS sends TERM and later KILL; the time between them is
+the server's setting. `Unknown` jobs cannot be cancelled or released, and block
+nothing else. Hold, move, suspend and the queue controls are refused, because PBS
+orders and runs the jobs. Jobs that CMW did not submit are never touched.
 
 ### Session connections
 
@@ -285,26 +331,26 @@ master. `status` prints the scheduler report; `--json` prints the envelope. A
 refusal prints `{"code", "message"}` and, for `AUTH_REQUIRED`, `command`. In
 `watch`, the node is one more lane: its rows are scheduler-reported and
 read-only, with no Files, Progress, Logs or controls, and the lane summary shows
-the queued, running and finished counts instead of machine usage. Nothing here
-signals or adopts a PBS job. The
+the queued, running and finished counts instead of machine usage. CMW never
+signals or adopts a PBS job that it did not submit. The
 [scheduler-nodes design](architecture/scheduler-nodes.md) records the decisions
 and the probed cluster facts they rest on.
 
-A node that can submit also reports CMW's own jobs as managed
-rows. Such a row may carry `scheduler`, the scheduler's facts about that
-submission under a report row's field names: `id` (null until the job ID is
-confirmed), `state`, `exit_status`, `comment` and `used`, the
-scheduler-reported resource use. The frontend refuses malformed facts, facts on
-a node without a scheduler report, and two rows that claim one scheduler job.
-The report lists CMW's jobs again, so `status` and `watch` show each job once,
-as its CMW row, and label the scheduler's counts `all` because they include
-CMW's jobs. A released job is stored as `Starting`, because the scheduler
-launches it, and is shown as `Queue`, or `Queue?` until its job ID is
-confirmed. On a CMW row, H asks for release of a held job and X for cancel; the
-endpoint refuses both until it offers them. P, O and U change
-nothing, because the scheduler dispatches and orders the jobs. The portal makes
-no automatic progress or worker reads for these rows, and scheduler-reported use
-replaces host usage. Other jobs stay read-only.
+A node that can submit also reports CMW's own jobs as managed rows. Such a row may
+carry `scheduler`, the scheduler's facts about that submission under a report row's
+field names: `id` (null until the job ID is confirmed), `state`, `exit_status`,
+`comment` and `used`, the scheduler-reported resource use. The endpoint adds the
+submission's `name`, number, directory, `run_count` and the time of the observation.
+The frontend refuses malformed facts, facts on a node without a scheduler report,
+and two rows that claim one scheduler job. The report lists CMW's jobs again, so
+`status` and `watch` show each job once, as its CMW row, and label the scheduler's
+counts `all` because they include CMW's jobs. A released job is stored as
+`Starting`, because the scheduler launches it, and is shown as `Queue`, or `Queue?`
+until its job ID is confirmed. On a CMW row, H releases a held job and X cancels,
+each after its preview is confirmed. P, O and U change nothing, because the
+scheduler dispatches and orders the jobs. The portal makes no automatic progress or
+worker reads for these rows, and scheduler-reported use replaces host usage. Other
+jobs stay read-only.
 
 ## Protocol and observation boundaries
 

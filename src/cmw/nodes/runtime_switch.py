@@ -14,6 +14,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import pwd
 import stat
 import sys
 
@@ -75,8 +76,12 @@ def _profile_changes(current, profiles):
     return changes
 
 
-def _queue_state(store, con):
-    """Count jobs and name what a runtime change would strand on this queue."""
+def _queue_state(store, con, ended=frozenset()):
+    """Count jobs and name what a runtime change would strand on this queue.
+
+    ``ended`` holds the Unknown attempts that PBS has nothing left of. Nothing can
+    finish, cancel or retire them, and a new runtime strands nothing of theirs.
+    """
     from cmw.jobs.ownership import lock_held
     from cmw.jobs.ownership_hold import blocks_replacement
     from cmw.jobs.store import ACTIVE, PENDING, TERMINAL
@@ -85,7 +90,7 @@ def _queue_state(store, con):
     counts = {name: sum(job['status'] in group for job in jobs)
               for name, group in (('terminal', TERMINAL), ('pending', PENDING), ('active', ACTIVE))}
     blockers = []
-    open_jobs = [label(job) for job in jobs if job['status'] not in TERMINAL]
+    open_jobs = [label(job) for job in jobs if job['status'] not in TERMINAL and _submission_key(job) not in ended]
     if open_jobs:
         blockers.append('non-terminal jobs ' + ', '.join(open_jobs[:8]) + ('…' if len(open_jobs) > 8 else '')
                         + ': finish, cancel or retire them first')
@@ -99,7 +104,27 @@ def _queue_state(store, con):
     return counts, blockers
 
 
-def _queues(config, store_type, *, gate, stack):
+def _submission_key(job):
+    record = job.get('pbs') or {}
+    return (job['id'], job['attempt_id'], job['status'], record.get('number'), record.get('id'))
+
+
+def _ended_in_pbs(config, store_type, run, user):
+    """Unknown attempts that a responsive PBS no longer has; asked before any queue is held (#81)."""
+    if config.get('kind') != 'pbs' or config['schema'] != 4:
+        return frozenset()
+    from .pbs_jobs import still_in_pbs
+    ended = set()
+    for queue in config['queues'].values():
+        store = store_type(queue['state'], scheduler='pbs')
+        with store.read_transaction() as con:
+            unknown = [job for job in store.rows(con) if job['status'] == 'Unknown' and job.get('pbs')]
+        waiting = still_in_pbs(config, unknown, user=user, run=run)
+        ended |= {_submission_key(job) for job in unknown if str(job.get('display_id') or job['id']) not in waiting}
+    return frozenset(ended)
+
+
+def _queues(config, store_type, *, gate, stack, ended=frozenset()):
     states, blockers = {}, []
     for alias, queue in config['queues'].items():
         if 'state' not in queue:
@@ -108,19 +133,19 @@ def _queues(config, store_type, *, gate, stack):
             continue
         store = store_type(queue['state'], **({'scheduler': 'pbs'} if config.get('kind') == 'pbs' else {}))
         con = stack.enter_context(store.delivery_gate() if gate else store.read_transaction())
-        counts, problems = _queue_state(store, con)
+        counts, problems = _queue_state(store, con, ended)
         states[alias] = {'queue_id': queue['queue_id'], 'jobs': counts}
         blockers += [f'{alias}: {problem}' for problem in problems]
     return states, blockers
 
 
 def switch_runtime(config_root, spec, *, apply=False, host_provider=None, runtime_provider=None,
-                   storage_provider=None, store_factory=None):
+                   storage_provider=None, store_factory=None, scheduler_run=None):
     """Preview, or with ``apply`` perform, the switch to the runtime running this process."""
     root = _private_root(config_root)
     if not apply:
         return _switch(root, spec, apply=False, host_provider=host_provider, runtime_provider=runtime_provider,
-                       storage_provider=storage_provider, store_factory=store_factory)
+                       storage_provider=storage_provider, store_factory=store_factory, scheduler_run=scheduler_run)
     lock = root / LOCK_NAME
     try:
         owner = acquire_lock(lock, job_id='nodes.switch-runtime')
@@ -128,12 +153,12 @@ def switch_runtime(config_root, spec, *, apply=False, host_provider=None, runtim
         raise NodeError('NODE_BUSY', f'Another node configuration change holds {LOCK_NAME}: {exc}') from exc
     try:
         return _switch(root, spec, apply=True, host_provider=host_provider, runtime_provider=runtime_provider,
-                       storage_provider=storage_provider, store_factory=store_factory)
+                       storage_provider=storage_provider, store_factory=store_factory, scheduler_run=scheduler_run)
     finally:
         release_lock(lock, token=owner.token)
 
 
-def _switch(root, spec, *, apply, host_provider, runtime_provider, storage_provider, store_factory):
+def _switch(root, spec, *, apply, host_provider, runtime_provider, storage_provider, store_factory, scheduler_run):
     from cmw.jobs.store import Store
     path = root / 'node.json'
     previous = path.read_bytes()
@@ -179,9 +204,11 @@ def _switch(root, spec, *, apply, host_provider, runtime_provider, storage_provi
     result = {'node_id': current['node_id'], 'host_id': current['host_id'],
               'runtime': {'from': _summary(current['runtime']), 'to': _summary(runtime)},
               'profiles': _profile_changes(current.get('profiles', {}), profiles), 'archive': None}
+    from .scheduler import run_helper
+    ended = _ended_in_pbs(current, store_type, scheduler_run or run_helper, pwd.getpwuid(os.getuid()).pw_name)
     with ExitStack() as stack:
         # Applying holds every queue against writers until node.json is replaced.
-        result['queues'], blockers = _queues(current, store_type, gate=apply, stack=stack)
+        result['queues'], blockers = _queues(current, store_type, gate=apply, stack=stack, ended=ended)
         blockers = [*readiness['errors'], *blockers]
         result['blockers'] = blockers
         if not apply:

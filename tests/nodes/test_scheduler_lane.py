@@ -40,9 +40,11 @@ from cmw.nodes.transport import (SESSION_CHECK, ProcessTransport, SessionRequire
                                  control_socket, open_session_command, session_command)
 from cmw.nodes.transfer import sftp_batch
 from cmw.nodes.transport_events import FailureKind, classify_failure
+from tests.nodes.fake_pbs import Cluster
 from tests.nodes.sftp_case import local_sftp_command
 from tests.nodes.test_identity import RUNTIME
 from tests.nodes.test_storage import gpfs_volume
+from tests.waiting import wait_for
 
 try:
     from cmw.nodes.portal import NodesApp, command_lines, row_key, scheduler_key
@@ -292,7 +294,7 @@ class EnrolledNode:
         providers = {'host_provider': lambda: dict(HOST), 'runtime_provider': lambda: dict(RUNTIME)}
         spec = {'kind': 'pbs', 'queue': 'main', 'scheduler': tools}
         if submitting:
-            for name in ('qsub', 'qdel'):  # Held submission must never launch either one.
+            for name in ('qsub', 'qdel'):  # Submitting to Hold must never launch either one.
                 (clients / name).write_text(f'#!/bin/bash\ntouch {json.dumps(str(root / "submitted"))}\nexit 1\n')
                 (clients / name).chmod(0o755)
                 tools[name] = str(clients / name)
@@ -698,8 +700,41 @@ exec {shlex.join(local_sftp_command(self))}
         code, output = self.jobs('logs', job['display_id'], '--json')
         self.assertEqual(json.loads(output)['result']['status'], 'NOT_CREATED', output)
         code, output = self.jobs('release', job['display_id'], '--preview')
-        self.assertEqual((code, json.loads(output)['code']), (2, 'UNSUPPORTED_OPERATION'))
+        self.assertEqual((code, json.loads(output)['result']['ready']), (0, True), output)
+        for refused in ('hold', 'suspend'):  # PBS orders and runs the jobs of this node.
+            code, output = self.jobs(refused, job['display_id'], '--preview')
+            self.assertEqual((code, json.loads(output)['code']), (2, 'UNSUPPORTED_OPERATION'), output)
         self.assertFalse((self.node.root / 'submitted').exists())
+
+    def test_cli_releases_follows_and_cancels_through_the_session(self):
+        cluster = Cluster(self.root / 'cluster', self.node.root / 'opt-sched' / 'bin', self.node.site.user)
+        self.addCleanup(cluster.close)
+
+        def answer(*arguments, code=0):
+            exit_code, output = self.jobs(*arguments)
+            self.assertEqual(exit_code, code, output)
+            return json.loads(output)
+        job = answer('submit', '--spec', str(self.spec))['result']['job']['display_id']
+        request_id = uuid4().hex
+        released = answer('release', job, '--request-id', request_id)['result']
+        (job_id, record), = cluster.jobs().items()
+        self.assertEqual((released['status'], released['submission']['scheduler']['id']), ('ACCEPTED', job_id))
+        self.assertTrue(record['Output_Path'].endswith('/pbs-1/pbs.out'))
+        again = answer('release', job, '--request-id', request_id, code=2)  # The same ID never submits twice.
+        self.assertIn(again['code'], {'REQUEST_CONFLICT', 'CONTROL_UNAVAILABLE'})
+        shown = lambda: answer('show', job, '--json')['result']['job']
+        wait_for(lambda: shown()['status'] == 'Run', timeout=30, what='a running job', detail=cluster.jobs)
+        code, output = self.jobs('status')
+        self.assertRegex(output, rf'{job}\s+Run\s+{job_id}\s+R\s')
+        self.assertEqual(answer('cancel', job, code=2)['code'], 'CONFIRMATION_REQUIRED')
+        self.assertEqual(cluster.deletions(), [])
+        answer('cancel', job, '--yes')
+        row = wait_for(lambda: (lambda row: row['status'] == 'Cancelled' and row)(shown()), timeout=30,
+                       what='a cancelled job', detail=cluster.jobs)
+        self.assertEqual((row['scheduler']['id'], row['scheduler']['state']), (job_id, 'F'))
+        found = answer('request', request_id)['result']
+        self.assertEqual((found['request']['result']['launch_status'], found['current']['status']), ('UNCONFIRMED', 'Cancelled'))
+        self.assertEqual(len(cluster.jobs()), 1)
 
     def test_upload_failure_is_auth_required_only_when_the_master_is_gone(self):
         for master_dies, expected in ((False, 'TRANSFER_INTERRUPTED'), (True, 'AUTH_REQUIRED')):

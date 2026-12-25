@@ -10,7 +10,8 @@ the scheduler reports.
 
 A submitting node (schema 4) also stages and registers CMW's own jobs on Hold in
 its PBS-owned queue, and reads them back as managed rows. A held job is inert
-(S10): nothing here submits, signals or adopts a scheduler job.
+until it is released. Release, cancel and the reconciliation of released jobs
+are in `pbs_jobs`; jobs CMW did not submit are only ever listed.
 """
 from __future__ import annotations
 
@@ -34,11 +35,14 @@ from .protocol import NodeError, is_mutation
 from .scheduler_report import PHASES, QUALIFICATION
 
 OPERATIONS = ('capabilities', 'status')
-# What a submitting node adds. Release and cancel are not among them yet, and
-# controller, dispatch, order and suspension never will be (S07).
+# What a submitting node adds. `control` takes only release and cancel; controller,
+# dispatch, order and suspension belong to PBS and are never offered (S07).
 SUBMISSION = ('request', 'submit.check', 'submit.preview', 'submit',
               'transfer.begin', 'transfer.publish', 'transfer.lookup')
-SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *SUBMISSION)
+CONTROLS = ('control.preview', 'control')
+SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *SUBMISSION, *CONTROLS)
+# Reads that first bring released jobs up to date with PBS, at most once per poll interval (S13).
+RECONCILED = frozenset({'capabilities', 'status', 'lookup', 'show'})
 DEFAULT_POLL_INTERVAL = SCHEDULER_POLL_BOUNDS[0]
 # The endpoint outlives the frontend's three-interval staleness threshold by one
 # interval, then exits: a lane that silent is already shown as stale.
@@ -96,10 +100,17 @@ def _integer(value):
     return value if type(value) is int and abs(value) <= 2**53 else None
 
 
+class HelperNotStarted(OSError):
+    """The shell helper process itself could not be created."""
+
+
 def run_helper(argv, timeout):
     """Start the fixed shell helper in its own session; a timeout stops its whole group."""
-    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, start_new_session=True, close_fds=True)
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True, close_fds=True)
+    except OSError as exc:
+        raise HelperNotStarted(str(exc)) from exc
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -112,22 +123,31 @@ def run_helper(argv, timeout):
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
-def _query(client, arguments, run):
-    """One read-only PBS client call through the shell helper; output is bounded there."""
+class NotLaunched(SchedulerError):
+    """The shell helper did not start the client at all, so the client changed nothing."""
+
+    def __init__(self, message):
+        super().__init__('SCHEDULER_UNAVAILABLE', message)
+
+
+def _query(client, arguments, run, timeout=None):
+    """One PBS client call through the shell helper; output is bounded there."""
     name = os.path.basename(client)
     argv = ['/bin/bash', str(HELPER), str(MAX_OUTPUT), client, *arguments]
     try:
-        completed = run(argv, QUERY_TIMEOUT)
+        completed = run(argv, QUERY_TIMEOUT if timeout is None else timeout)
     except subprocess.TimeoutExpired as exc:
         raise SchedulerError('SCHEDULER_UNAVAILABLE', f'{name} timed out') from exc
-    except OSError as exc:
-        raise SchedulerError('SCHEDULER_UNAVAILABLE', f'{name} could not run: {exc}') from exc
+    except HelperNotStarted as exc:
+        raise NotLaunched(f'{name} could not run: {exc}') from exc
+    except OSError as exc:  # Later than the start, so the client may have acted.
+        raise SchedulerError('SCHEDULER_UNAVAILABLE', f'{name} could not be followed: {exc}') from exc
     if len(completed.stdout) > MAX_OUTPUT:
         raise SchedulerError('SCHEDULER_UNAVAILABLE', f'{name} output exceeds its bound')
     if completed.returncode == 125 and completed.stderr.startswith(HELPER_REFUSED):
         # Nothing was launched; a client's own exit 125 carries no marker.
         reason = _text(completed.stderr[len(HELPER_REFUSED):512].decode('utf-8', errors='replace').strip(), 256)
-        raise SchedulerError('SCHEDULER_UNAVAILABLE', f'The PBS client helper refused {name}: {reason}')
+        raise NotLaunched(f'The PBS client helper refused {name}: {reason}')
     return completed
 
 
@@ -137,13 +157,13 @@ def _failure(completed, client):
                           f'{os.path.basename(client)} exited {completed.returncode}: {reason}')
 
 
-def own_job_ids(qselect, user, *, run=run_helper):
+def own_job_ids(qselect, user, *, run=run_helper, name=None):
     """One user's current and history-retained job IDs in the order qselect lists them.
 
     IDs are opaque: neither their sequence part nor a server suffix is parsed.
-    At most the last MAX_JOBS listed are kept.
+    At most the last MAX_JOBS listed are kept. ``name`` keeps only jobs of that name.
     """
-    completed = _query(qselect, ['-x', '-u', user], run)
+    completed = _query(qselect, ['-x', '-u', user, *([] if name is None else ['-N', name])], run)
     if completed.returncode != 0:
         raise _failure(completed, qselect)
     ids = []
@@ -186,6 +206,27 @@ def report(kind, rows, *, version=None, servers=None, reported_at=None, truncate
             'foreign_skipped': foreign_skipped, 'qualification': QUALIFICATION}
 
 
+def _records(qstat, ids, run):
+    """``(completed, document, jobs)`` of one bounded `qstat` call for exactly these IDs."""
+    completed = _query(qstat, ['-x', '-f', '-F', 'json', *ids], run)
+    try:
+        document = json.loads(completed.stdout) if completed.stdout.strip() else {}
+    except ValueError:
+        document = None
+    if not isinstance(document, dict):
+        raise (_failure(completed, qstat) if completed.returncode else
+               SchedulerError('SCHEDULER_UNAVAILABLE', 'qstat JSON is malformed'))
+    jobs = document.get('Jobs', {})  # PBS omits the mapping when no job matched.
+    if not isinstance(jobs, dict):
+        raise SchedulerError('SCHEDULER_UNAVAILABLE', 'qstat JSON lacks a job mapping')
+    return completed, document, jobs
+
+
+def _owned(record, user):
+    owner = record.get('Job_Owner')
+    return isinstance(owner, str) and owner.split('@', 1)[0] == user
+
+
 def pbs_status(qselect, qstat, user, *, run=run_helper):
     """The user's PBS jobs as a scheduler report, last listed first; values are verbatim.
 
@@ -194,28 +235,17 @@ def pbs_status(qselect, qstat, user, *, run=run_helper):
     single `qstat -f -F json -u` call would also have answered.
     """
     ids, truncated = own_job_ids(qselect, user, run=run)
-    document = {}
+    document, jobs = {}, {}
     if ids:
-        completed = _query(qstat, ['-x', '-f', '-F', 'json', *ids], run)
-        try:
-            document = json.loads(completed.stdout) if completed.stdout.strip() else {}
-        except ValueError:
-            document = None
-        if not isinstance(document, dict):
-            raise (_failure(completed, qstat) if completed.returncode else
-                   SchedulerError('SCHEDULER_UNAVAILABLE', 'qstat JSON is malformed'))
+        completed, document, jobs = _records(qstat, ids, run)
         if not document and completed.returncode:
             raise _failure(completed, qstat)
-    jobs = document.get('Jobs', {})  # PBS omits the mapping when no job matched.
-    if not isinstance(jobs, dict):
-        raise SchedulerError('SCHEDULER_UNAVAILABLE', 'qstat JSON lacks a job mapping')
     rows, foreign = [], 0
     for job_id in reversed(ids):
         record = jobs.get(job_id)
         if not isinstance(record, dict):
             continue  # Left history between the two calls; nothing is inferred.
-        owner = record.get('Job_Owner')
-        if not isinstance(owner, str) or owner.split('@', 1)[0] != user:
+        if not _owned(record, user):
             foreign += 1  # Never show another user's job, or one whose owner is unreported (#81 S15).
             continue
         rows.append(_row(job_id, record))
@@ -280,6 +310,9 @@ class SchedulerBackend(JobReads):
         self._closed = False
         self._lock = threading.Lock()
         self.store = None
+        self._reconciled_at = None  # Monotonic time of this session's last pass; the first is its handshake.
+        self._reconcile_now = False
+        self.reconciliation = {'at': None, 'problems': []}
         if not defer_check:
             self._check()
 
@@ -330,11 +363,27 @@ class SchedulerBackend(JobReads):
     def _unreadable(reason):
         return SchedulerError('QUEUE_UNAVAILABLE', f'Owner queue temporarily unreadable; retry: {reason}')
 
-    def _managed(self):
-        """CMW's own jobs with the queue revision: open jobs first, and the newest first within each group.
+    def _reconcile(self):
+        """Bring released jobs up to date with PBS, unless this session did so within one poll interval."""
+        now = time.monotonic()
+        handshake = self._reconciled_at is None
+        if not (handshake or self._reconcile_now
+                or now - self._reconciled_at >= poll_interval(self.config['scheduler'])):
+            return
+        self._reconciled_at, self._reconcile_now = now, False
+        from .pbs_jobs import reconcile
+        self.reconciliation = {'at': self.clock(), 'problems': reconcile(self, handshake=handshake)}
 
-        A held job has no scheduler facts, so its row carries none (S15).
-        """
+    def _row(self, job):
+        """A CMW row; one that was released also carries what PBS reported about it (S15)."""
+        from .pbs_jobs import elapsed, scheduler_facts
+        row, facts = super()._row(job), scheduler_facts(job)
+        row.pop('pbs', None)
+        row['elapsed'] = elapsed(job)
+        return row if facts is None else {**row, 'scheduler': facts}
+
+    def _managed(self):
+        """CMW's own jobs with the queue revision: open jobs first, and the newest first within each group."""
         if self.store is None:
             return [], None
         try:
@@ -367,14 +416,15 @@ class SchedulerBackend(JobReads):
         counts = {}
         for job in jobs:
             counts[job['status']] = counts.get(job['status'], 0) + 1
-        rows = [{**self._row(job), 'elapsed': None} for job in jobs[offset:offset + limit]]
+        rows = [self._row(job) for job in jobs[offset:offset + limit]]
         managed = page(rows, 0, limit, budget=MAX_MANAGED_BYTES)['jobs']
         observed.update(page(observed.pop('jobs'), offset, limit,
                              budget=MAX_PAGE_BYTES - sum(_encoded(row) for row in managed)))
         controller = {'schema': 1, 'kind': 'scheduler', 'online': False, 'dispatch': 'scheduler-owned'}
         return {'state': {'jobs': managed, 'controller': controller, 'scheduler_report': observed},
                 'queue_revision': revision or _digest(controller), 'job_count': len(jobs), 'status_counts': counts,
-                'offset': offset, 'has_more': offset + len(managed) < len(jobs)}
+                'offset': offset, 'has_more': offset + len(managed) < len(jobs),
+                **({'reconciliation': deepcopy(self.reconciliation)} if self.submitting else {})}
 
     def _capabilities(self):
         scheduler = self.config['scheduler']
@@ -382,10 +432,13 @@ class SchedulerBackend(JobReads):
                       'poll_interval_seconds': poll_interval(scheduler),
                       'idle_exit_seconds': idle_exit_seconds(self.config)}
         if self.submitting:
+            from .pbs_jobs import ACTIONS
             capability['max_walltime_seconds'] = scheduler['max_walltime_seconds']
+            capability['controls'] = sorted(ACTIONS)
         return {'queue': deepcopy(self.queue), 'readiness': deepcopy(self.readiness),
                 'operations': list(SUBMIT_OPERATIONS if self.submitting else OPERATIONS), 'scheduler': capability,
-                'mutations_supported': self.submitting, 'observer_session': self.session_id}
+                'mutations_supported': self.submitting, 'observer_session': self.session_id,
+                **({'reconciliation': deepcopy(self.reconciliation)} if self.submitting else {})}
 
     def _dispatch(self, operation, params, target, request_id):
         if operation in ('show', 'logs'):
@@ -394,6 +447,12 @@ class SchedulerBackend(JobReads):
                 _params(params)
                 return {'job': self._row(job)}
             return self._logs(params, job)
+        if operation in CONTROLS:
+            from . import pbs_jobs
+            if operation == 'control.preview':
+                return pbs_jobs.preview(self, params, target)
+            self._reconcile_now = True  # The next read asks PBS again, whatever this did.
+            return pbs_jobs.control(self, params, target, request_id)
         if target is not None:
             raise SchedulerError('INVALID_TARGET', 'This operation does not accept an attempt target')
         if operation == 'capabilities':
@@ -404,7 +463,12 @@ class SchedulerBackend(JobReads):
         if operation == 'lookup':
             return self._lookup(params)
         from .submission import dispatch
-        return dispatch(self, operation, params, request_id=request_id)
+        result = dispatch(self, operation, params, request_id=request_id)
+        if operation == 'request' and (result['request'] or {}).get('operation') == 'control':
+            # The receipt never changes; what became of its job does.
+            from .pbs_jobs import submission
+            result['current'] = submission(self._job(result['request']['result']['target']))
+        return result
 
     def call(self, operation, params=None, target=None, *, request_id=None):
         """Execute one operation this node offers; every other negotiated operation is refused."""
@@ -427,6 +491,8 @@ class SchedulerBackend(JobReads):
                 raise unsupported
             if mutation:
                 params = self._guarded(params, request_id)
+            if self.submitting and operation in RECONCILED and self.readiness.get('scheduler_ready') is True:
+                self._reconcile()
             result = self._dispatch(operation, params, target, request_id)
             self._check(operation, phase='after', mutation=mutation)
             self.sequence += 1
