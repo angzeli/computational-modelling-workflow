@@ -172,7 +172,8 @@ node (configuration schema 4):
 - `profiles` takes typed profiles only, and `Command` is refused. Phase 2
   provides `Probe`: the snapshot's packaged `scripts/pbs/probe.sh` (`RUNNER_ASSETS`
   is the snapshot's `cmw/_runner_assets` directory), one CPU, no arguments. It
-  prints the compute-node facts the live probe records and exits after about 30 s.
+  prints the compute-node facts the live probe records and exits after about two
+  minutes, so its walltime must be longer than that.
 - `scheduler` adds the pinned `qsub` and `qdel` clients and
   `max_walltime_seconds`, the longest walltime a job may request. The owner sets
   it from the cluster's queue limits: an integer from 60 to 2,678,400 (31 days).
@@ -198,7 +199,7 @@ submission](#reviewed-held-submission) every node uses, with these differences:
 ```json
 {"schema": 1, "request_id": "…", "node_id": "…", "queue_id": "…",
  "storage": "home", "profile": "probe", "engine": "Probe", "name": "probe",
- "resources": {"cpus": 1, "memory_gib": 1, "walltime_seconds": 120},
+ "resources": {"cpus": 1, "memory_gib": 1, "walltime_seconds": 240},
  "intent": "held", "dependencies_complete": true, "files": []}
 ```
 

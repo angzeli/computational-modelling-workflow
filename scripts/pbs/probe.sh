@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The PBS node probe (#81 Phase 2). It prints the compute-node facts that fact
 # F14 needs as KEY=VALUE lines on standard output, then stays alive for about
-# 30 s so the job can be seen running and cancelled. It only reads, takes no
+# two minutes: over SSH to a network filesystem a cancel needs about a minute to
+# reach PBS, and it must find the job still running. It only reads, takes no
 # arguments and writes nothing but its own output. Facts a host does not
 # provide are printed empty.
 set -u
@@ -25,5 +26,5 @@ fact working_directory "$PWD"
 fact directory_device_inode "$(quiet stat -c '%d %i' .)"
 fact filesystem_id_type "$(quiet stat -f -c '%i %T' .)"
 fact cgroup "$(quiet cat "/proc/$$/cgroup")"
-sleep 30
+sleep 120
 exit 0
