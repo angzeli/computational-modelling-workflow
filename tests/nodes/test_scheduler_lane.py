@@ -1006,7 +1006,7 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
             app.action_hold()
             await self.until(pilot, lambda: isinstance(app.screen, NodeControlConfirm))
             self.assertEqual(app.screen.preview['action'], 'release')
-            app.pop_screen()
+            await app.pop_screen()
 
             app.select(own[2])
             app.render_state()
@@ -1020,7 +1020,7 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
             app.action_cancel()
             await self.until(pilot, lambda: isinstance(app.screen, NodeControlConfirm))
             self.assertEqual(app.screen.preview['action'], 'cancel')
-            app.pop_screen()
+            await app.pop_screen()
         self.assertEqual(cluster.previews, [('release', cluster.jobs[0]['target']),
                                             ('cancel', cluster.jobs[2]['target'])])
         self.assertFalse({'progress', 'observe', 'history'} & set(cluster.calls), cluster.calls)
