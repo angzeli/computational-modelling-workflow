@@ -12,10 +12,11 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 
+from cmw.core.fs_identity import STATFS, pin
 from cmw.core.provenance import stable_hash
 from cmw.jobs.store import Store
 from cmw.progress.models import SourceDescriptor
-from .identity import load_node, check_node
+from .identity import load_node, check_node, check_pbs_submission
 from .protocol import NodeError, identifier
 from .storage import check_storage
 
@@ -52,12 +53,12 @@ def normalize_spec(value):
     for key in ('storage', 'profile'):
         _require(isinstance(value[key], str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,47}', value[key]),
                  f'{key} must name an enrolled destination profile')
-    _require(isinstance(value['engine'], str) and value['engine'] in {'Command', 'VASP', 'ORCA', 'Multiwfn'}, 'Submission engine must select a supported explicit route')
+    _require(isinstance(value['engine'], str) and value['engine'] in {'Command', 'VASP', 'ORCA', 'Multiwfn', 'Probe'}, 'Submission engine must select a supported explicit route')
     _require(isinstance(value['name'], str) and 0 < len(value['name'].strip()) <= 256 and '\0' not in value['name'],
              'Name must be bounded literal text')
     resources = value['resources']
     _require(isinstance(resources, dict) and {'cpus', 'memory_gib'} <= set(resources)
-             and not set(resources) - {'cpus', 'memory_gib', 'mpi_ranks', 'threads_per_rank'}, 'Explicit CPU and memory resources are required')
+             and not set(resources) - {'cpus', 'memory_gib', 'mpi_ranks', 'threads_per_rank', 'walltime_seconds'}, 'Explicit CPU and memory resources are required')
     for key, amount in resources.items():
         _require(type(amount) in (int, float) and math.isfinite(amount) and amount > 0,
                  f'{key} must be positive and finite')
@@ -93,6 +94,8 @@ def normalize_spec(value):
                  'Progress source must use a destination-local bundle or run reference')
         _relative(next(iter(source['path'].values())))
         _require(type(source.get('optional', False)) is bool, 'Source optional flag must be boolean')
+    if value['engine'] == 'Probe':
+        _require(not arguments and not sources, 'The Probe route takes no arguments or progress sources')
     if value['engine'] in {'ORCA', 'Multiwfn'}:
         from .molecular import normalize_scientific
         _require(not arguments and not sources and 'vasp' not in value, 'Molecular routes derive arguments and exact source declarations from their reviewed engine plan')
@@ -150,7 +153,7 @@ def _resolve_argument(argument, bundle, work, profile, manifest):
 
 
 def _argv(spec, profile, bundle, work, native, *, input_directory=None):
-    if spec['engine'] == 'Command':
+    if spec['engine'] in {'Command', 'Probe'}:
         return [profile['runner'], *[_resolve_argument(item, bundle, work, profile, spec['manifest'])
                                      for item in spec['arguments']]]
     options = spec['vasp']
@@ -177,14 +180,42 @@ def _argv(spec, profile, bundle, work, native, *, input_directory=None):
     return argv
 
 
+def _scheduled(config):
+    """Whether PBS, not a CMW controller, runs this node's jobs (#81)."""
+    return config.get('kind') == 'pbs'
+
+
+def _require_walltime(config, spec):
+    """S10: walltime is a typed resource of PBS nodes only, required there and without a default.
+
+    PBS takes a whole number of MiB, so an inexact memory request is refused
+    here rather than rounded: a held job is exactly what release will ask for.
+    """
+    resources = spec['resources']
+    if not _scheduled(config):
+        _require('walltime_seconds' not in resources, 'walltime_seconds applies only to a PBS node')
+        return
+    _require('native' not in spec, 'Native job manifests are not supported on a PBS node')
+    _require('walltime_seconds' in resources, 'A PBS node requires walltime_seconds; it has no default')
+    limit = config['scheduler']['max_walltime_seconds']
+    _require(resources['walltime_seconds'] <= limit,
+             f'walltime_seconds exceeds the enrolled maximum of {limit}')
+    _require(float(resources['memory_gib'] * 1024).is_integer(), 'memory_gib must be a whole number of MiB on a PBS node')
+
+
 def preview(config, queue, spec):
     spec = normalize_spec(spec)
     _require(spec['node_id'] == config['node_id'] and spec['queue_id'] == queue['queue_id'], 'Submission targets a different enrolled node or queue')
     _require(spec['storage'] in config['storages'] and spec['profile'] in config['profiles'], 'Required destination storage/runtime profile is not enrolled')
     aliases = [alias for alias, record in config['queues'].items() if record['queue_id'] == queue['queue_id']]
     _require(len(aliases) == 1, 'Destination queue identity is ambiguous')
-    readiness = check_node(config, operation='execution', queue_alias=aliases[0],
-                           profile_aliases=[spec['profile']], storage_aliases=[spec['storage']])
+    _require_walltime(config, spec)
+    if _scheduled(config):
+        # The backend has just verified this request's host, runtime and queue.
+        readiness = check_pbs_submission(config, spec['storage'], spec['profile'])
+    else:
+        readiness = check_node(config, operation='execution', queue_alias=aliases[0],
+                               profile_aliases=[spec['profile']], storage_aliases=[spec['storage']])
     _require(readiness['ready'], 'Destination preflight failed: ' + '; '.join(readiness['errors']), 'NOT_READY')
     profile = config['profiles'][spec['profile']]
     _require(profile['engine'] == spec['engine'], 'Submission engine differs from target runtime profile')
@@ -203,8 +234,11 @@ def preview(config, queue, spec):
             'argv': argv, 'cwd': str(work), 'input_bundle': str(bundle), 'native_output': str(native),
             'resources': spec['resources'], 'runtime_id': config['runtime']['fingerprint'],
             'qualification': profile['qualification'], 'preflight': checked,
-            'execution': 'Not authorized by submission; release and start/resume dispatch remain explicit',
-            'queue_order': 'A held queue head blocks later entries under the existing order contract'}
+            'execution': ('Not authorized by submission; release to PBS remains a separate explicit action'
+                          if _scheduled(config) else
+                          'Not authorized by submission; release and start/resume dispatch remain explicit'),
+            'queue_order': ('PBS orders released jobs; a held job blocks no other job' if _scheduled(config) else
+                            'A held queue head blocks later entries under the existing order contract')}
 
 
 def register_held(backend, spec, request_id, job_manifest=None):
@@ -296,12 +330,17 @@ def register_held(backend, spec, request_id, job_manifest=None):
                 'manifest_digest': receipt['manifest_digest'], 'published_root': str(bundle),
                 'runtime_id': backend.config['runtime']['fingerprint'], 'target_profile_digest': stable_hash(profile),
                 'queue_state': str(backend.store.root), 'working_directory': str(actual_work),
-                'working_identity': {'device': actual_work.stat().st_dev, 'inode': actual_work.stat().st_ino}}
+                'working_identity': ({'identity': STATFS, 'pin': pin(actual_work, STATFS)} if _scheduled(backend.config) else
+                                     {'device': actual_work.stat().st_dev, 'inode': actual_work.stat().st_ino})}
     if molecular:
         metadata['molecular_spec'] = spec
     # Recheck storage after directory preparation and immediately before the sole
     # queue transaction. The worker repeats this at final admission.
-    _require(check_storage(backend.config['storages'][spec['storage']])['ready'], 'Storage disappeared before registration')
+    storage = backend.config['storages'][spec['storage']]
+    _require((check_storage(storage, network=True) if _scheduled(backend.config) else check_storage(storage))['ready'],
+             'Storage disappeared before registration')
+    # A PBS job's logs and evidence live on the storage, because compute nodes cannot read the queue root (S08).
+    attempts = {'attempts_root': bundle.parent.parent / 'attempts'} if _scheduled(backend.config) else {}
 
     def pinned():
         current = load_node(backend.config_root)
@@ -311,7 +350,8 @@ def register_held(backend, spec, request_id, job_manifest=None):
     job = backend.store.add(argv=plan['argv'], cwd=actual_work, env=environment, name=spec['name'], engine=spec['engine'],
                             **spec['resources'], hold=True, note=spec['note'], progress_sources=sources,
                             remote_request={'request_id': request_id, 'digest': digest}, node_submission=metadata,
-                            molecular_submission=molecular_binding, manifest=manifest_record, admission=pinned)
+                            molecular_submission=molecular_binding, manifest=manifest_record, admission=pinned,
+                            **attempts)
     return {'status': 'REGISTERED', 'replayed': False, 'job': job, 'request_id': request_id}
 
 

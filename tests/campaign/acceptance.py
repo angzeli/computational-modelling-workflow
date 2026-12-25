@@ -71,7 +71,7 @@ def fetch_source(client, row, root, server):
     spec = {'schema': 1, 'storage': 'scratch', 'purpose': 'summaries',
         'capture': 'observation', 'large_files': False,
         'files': [{'location_id': location['location_id'], 'relative': 'OSZICAR', 'path': 'OSZICAR'}]}
-    with patch('cmw.nodes.fetch.sftp_command', lambda connection: sftp_command(server)):
+    with patch('cmw.nodes.transfer.sftp_command', lambda connection: sftp_command(server)):
         value = fetch(client, row['target'], spec, root/'replica', root=root/'requests')['result']
     source = Path(row['science'])/'OSZICAR'
     replica = root/'replica/OSZICAR'

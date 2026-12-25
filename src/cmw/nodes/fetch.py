@@ -20,7 +20,7 @@ from cmw.jobs.store import TERMINAL
 from .protocol import NodeError, identifier, target_identity
 from .storage import check_storage
 from .transfer import (_direct, _private, _directory_id, _identity, _read_json,
-                       _write_json, _layout, _lock, run_sftp, sftp_command, sftp_quote)
+                       _write_json, _layout, _lock, run_sftp, sftp_batch, sftp_quote)
 
 MAX_FILES = 128
 NORMAL_FILE_BYTES, NORMAL_TOTAL_BYTES = 64 * 1024**2, 256 * 1024**2
@@ -503,10 +503,12 @@ def download_fetch(connection, receipt, destination, *, _argv=None, _host_key=No
     try:
         commands = [f'get {sftp_quote(str(PurePosixPath(receipt["export_path"]) / "files" / f"{i:04d}.bin"))} {i:04d}.bin'
                     for i in range(len(manifest['files']))]
-        argv = sftp_command(connection) if _argv is None else _argv
-        key = connection['ssh_host_key'] if _argv is None else _host_key
-        run_sftp(argv, ('\n'.join(commands) + '\nbye\n').encode(), cwd=incoming / 'data', host_key=key,
-                 timeout=download_deadline(manifest) if timeout is None else timeout)
+        batch, cwd = ('\n'.join(commands) + '\nbye\n').encode(), incoming / 'data'
+        timeout = download_deadline(manifest) if timeout is None else timeout
+        if _argv is None:
+            sftp_batch(connection, batch, cwd=cwd, timeout=timeout)
+        else:
+            run_sftp(_argv, batch, cwd=cwd, host_key=_host_key, timeout=timeout)
         return _publish_download(receipt, manifest, destination, incoming, parent_identity, _before_publish=_before_publish)
     except BaseException:
         _discard_incoming(incoming, staging)

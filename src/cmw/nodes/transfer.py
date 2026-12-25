@@ -6,6 +6,7 @@ published bundle alone is never a runnable job, an execution receipt or a result
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 from functools import lru_cache
 import fcntl
 import hashlib
@@ -20,6 +21,7 @@ import time
 import unicodedata
 from uuid import uuid4
 
+from cmw.core.fs_identity import DEVICE, pin
 from cmw.core.preparation_publication import _rename_exclusive, _sync_directory
 from cmw.core.provenance import atomic_write_json, canonical_json_bytes, stable_hash
 from cmw.core.storage import BYTES_PER_GIB, check_storage_capacity
@@ -132,9 +134,13 @@ def _identity(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def _directory_id(path):
-    info = _direct(path, directory=True).stat()
-    return [info.st_dev, info.st_ino]
+def _directory_id(path, kind=DEVICE):
+    return pin(_direct(path, directory=True), kind)
+
+
+def _identity_kind(config):
+    """How this node pins paths it keeps across restarts: by device, or by statfs ID on a PBS node (S09)."""
+    return config.get('filesystem_identity', DEVICE)
 
 
 def _read_json(path):
@@ -289,9 +295,12 @@ def _layout(config, storage_alias, *, create=False):
         storage = config['storages'][storage_alias]
     except KeyError as exc:
         raise NodeError('UNKNOWN_STORAGE', 'Storage alias is not explicitly enrolled') from exc
-    ready = check_storage(storage)
+    kind = _identity_kind(config)
+    ready = check_storage(storage) if kind == DEVICE else check_storage(storage, network=True)
     if not ready['ready']:
         _error('STORAGE_UNAVAILABLE', ready['error'])
+    # Schema 2 names its identity kind, so a runtime that compares devices refuses the namespace.
+    form = {'schema': 1} if kind == DEVICE else {'schema': 2, 'filesystem_identity': kind}
     root = Path(storage['root']) / ('cmw-' + config['node_id'])
     if not root.exists():
         if not create:
@@ -300,20 +309,21 @@ def _layout(config, storage_alias, *, create=False):
         children = {}
         for name in ('incoming', 'prepared', 'records', 'locks'):
             (root / name).mkdir(mode=0o700)
-            children[name] = _directory_id(root / name)
-        owner = {'schema': 1, 'node_id': config['node_id'], 'storage_id': storage['storage_id'],
-                 'identity': _directory_id(root), 'children': children}
+            children[name] = _directory_id(root / name, kind)
+        owner = {**form, 'node_id': config['node_id'], 'storage_id': storage['storage_id'],
+                 'identity': _directory_id(root, kind), 'children': children}
         _write_json(root / 'owner.json', owner)
         _sync_directory(root.parent)
     _private(root, directory=True)
     owner = _read_json(root / 'owner.json')
-    if (set(owner) != {'schema', 'node_id', 'storage_id', 'identity', 'children'} or owner['schema'] != 1
+    if (set(owner) != {*form, 'node_id', 'storage_id', 'identity', 'children'}
+            or any(owner[key] != value for key, value in form.items())
             or owner['node_id'] != config['node_id'] or owner['storage_id'] != storage['storage_id']
-            or owner['identity'] != _directory_id(root)
+            or owner['identity'] != _directory_id(root, kind)
             or set(owner['children']) != {'incoming', 'prepared', 'records', 'locks'}):
         _error('STORAGE_CHANGED', 'Transfer namespace ownership changed')
     for name, identity in owner['children'].items():
-        if _directory_id(_private(root / name, directory=True)) != identity:
+        if _directory_id(_private(root / name, directory=True), kind) != identity:
             _error('STORAGE_CHANGED', 'Transfer publication parent was replaced')
     return root
 
@@ -371,7 +381,7 @@ def _load(root, request_id):
     return record
 
 
-def _incoming(record, *, create=False):
+def _incoming(record, kind=DEVICE, *, create=False):
     upload = Path(record['incoming_path'])
     parent = upload.parent
     owner = {'schema': 1, 'request_id': record['request_id'], 'owner_token': record['owner_token'],
@@ -384,7 +394,7 @@ def _incoming(record, *, create=False):
     _private(upload, directory=True)
     if _read_json(parent / 'owner.json') != owner:
         _error('UNSAFE_TRANSFER_PATH', 'Incoming directory ownership changed')
-    identity = _directory_id(parent)
+    identity = _directory_id(parent, kind)
     if record['incoming_identity'] is not None and identity != record['incoming_identity']:
         _error('UNSAFE_TRANSFER_PATH', 'Incoming directory was replaced')
     return upload, identity
@@ -408,7 +418,7 @@ def begin_transfer(config, storage_alias, request_id, manifest):
     if (manifest['node_id'] != config['node_id'] or manifest['queue_id'] not in
             {queue['queue_id'] for queue in config['queues'].values()}):
         _error('WRONG_NODE', 'Manifest belongs to a different node or enrolled queue')
-    digest = manifest_digest(manifest)
+    digest, kind = manifest_digest(manifest), _identity_kind(config)
     root = _layout(config, storage_alias, create=True)
     with _lock(root, request_id):
         path = _record_path(root, request_id)
@@ -417,7 +427,7 @@ def begin_transfer(config, storage_alias, request_id, manifest):
             if record['manifest_digest'] != digest:
                 _error('REQUEST_CONFLICT', 'Request ID already names a different manifest; never retry with changed inputs')
             if record['status'] == 'PUBLISHED':
-                _verify_published(record)
+                _verify_published(record, kind)
                 return _receipt(record)
         else:
             _space(root, manifest)
@@ -428,7 +438,7 @@ def begin_transfer(config, storage_alias, request_id, manifest):
                       'published_root': str(root / 'prepared' / request_id), 'namespace_root': str(root),
                       'owner_token': uuid4().hex, 'incoming_identity': None, 'candidates': [], 'incoming_cleaned': False}
             _write_json(path, record)
-        _, record['incoming_identity'] = _incoming(record, create=True)
+        _, record['incoming_identity'] = _incoming(record, kind, create=True)
         if record['status'] == 'INITIALIZING':
             record['status'] = 'INCOMING'
             _write_json(path, record)
@@ -444,11 +454,11 @@ def _verify_version(path, epoch, digest, size):
         _error('SOURCE_CHANGED', 'Published source changed while validating its version')
 
 
-def _verify_published(record):
+def _verify_published(record, kind=DEVICE):
     root = _private(Path(record['published_root']), directory=True)
     # Same-volume promotion preserves the candidate directory identity. Equal
     # bytes in an independently copied tree do not prove our publication won.
-    if not record['candidates'] or _directory_id(root) != record['candidates'][-1]['identity']:
+    if not record['candidates'] or _directory_id(root, kind) != record['candidates'][-1]['identity']:
         _error('PUBLICATION_CONFLICT', 'Published directory is not the recorded promotion candidate')
     expected = {file['path'] for file in record['manifest']['files']}
     expected_directories = {str(parent) for name in expected for parent in PurePosixPath(name).parents
@@ -477,17 +487,34 @@ def _verify_published(record):
 
 def lookup_transfer(config, storage_alias, request_id):
     identifier(request_id, 'request ID')
-    root = _layout(config, storage_alias)
+    root, kind = _layout(config, storage_alias), _identity_kind(config)
     if root is None or not _record_path(root, request_id).exists():
         return {'status': 'NOT_FOUND', 'request_id': request_id}
     record = _load(root, request_id)
     if record['status'] == 'PUBLISHED':
-        _verify_published(record)
+        _verify_published(record, kind)
     return _receipt(record)
 
 
+def _promote(candidate, target, kind):
+    """Rename without replacing. Called under the request's lock on the node's only host.
+
+    A network filesystem may not implement the kernel's no-replace flag, and
+    reports EINVAL (renameat2(2)). The lock then makes the explicit check
+    sufficient: the target is this request's own path in CMW's private namespace.
+    """
+    try:
+        _rename_exclusive(candidate, target)
+    except OSError as exc:
+        if kind == DEVICE or exc.errno != errno.EINVAL:
+            raise
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, 'Destination appeared during publication', str(target)) from exc
+        os.rename(candidate, target)
+
+
 def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
-    root = _layout(config, storage_alias)
+    root, kind = _layout(config, storage_alias), _identity_kind(config)
     if root is None:
         _error('TRANSFER_NOT_FOUND', 'Begin this request before publication')
     with _lock(root, request_id):
@@ -495,18 +522,18 @@ def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
         if digest != record['manifest_digest']:
             _error('REQUEST_CONFLICT', 'Publication digest differs from the original manifest')
         if record['status'] == 'PUBLISHED':
-            _verify_published(record)
+            _verify_published(record, kind)
             return _receipt(record)
         target = Path(record['published_root'])
         if target.exists():
             if record['status'] != 'PUBLISHING':
                 _error('PUBLICATION_CONFLICT', 'Unrelated destination already exists')
-            _verify_published(record)
+            _verify_published(record, kind)
             _layout(config, storage_alias)
             record['status'] = 'PUBLISHED'
             _write_json(_record_path(root, request_id), record)
             return _receipt(record)
-        upload, _ = _incoming(record)
+        upload, _ = _incoming(record, kind)
         files = record['manifest']['files']
         if {path.name for path in upload.iterdir()} != {f'{index:04d}.bin' for index in range(len(files))}:
             _error('INCOMPLETE_TRANSFER', 'Uploaded files are incomplete or contain unexpected entries')
@@ -515,7 +542,7 @@ def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
             _error('TRANSFER_RECOVERY_REQUIRED', 'Eight interrupted publication candidates retained; inspect owned staging before recovery')
         candidate = upload.parent / ('candidate-' + uuid4().hex)
         candidate.mkdir(mode=0o700)
-        record['candidates'].append({'path': str(candidate), 'identity': _directory_id(candidate)})
+        record['candidates'].append({'path': str(candidate), 'identity': _directory_id(candidate, kind)})
         record['status'] = 'PUBLISHING'
         _write_json(_record_path(root, request_id), record)
         for index, file in enumerate(files):
@@ -528,11 +555,11 @@ def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
         if _fault:
             _fault('before_publish')
         _layout(config, storage_alias)  # Recheck volume and publication parents immediately before rename.
-        _rename_exclusive(candidate, target)
+        _promote(candidate, target, kind)
         _sync_directory(target.parent)
         if _fault:
             _fault('after_publish')
-        _verify_published(record)
+        _verify_published(record, kind)
         _layout(config, storage_alias)
         record['status'] = 'PUBLISHED'
         _write_json(_record_path(root, request_id), record)
@@ -544,20 +571,20 @@ def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
 
 def cleanup_transfer(config, storage_alias, request_id):
     """Remove only verified request-owned staging after publication; retain ledger."""
-    root = _layout(config, storage_alias)
+    root, kind = _layout(config, storage_alias), _identity_kind(config)
     if root is None:
         _error('TRANSFER_NOT_FOUND', 'No transfer namespace exists')
     with _lock(root, request_id):
         record = _load(root, request_id)
         if record['status'] != 'PUBLISHED':
             _error('TRANSFER_NOT_PUBLISHED', 'Unpublished transfer evidence is retained for inspection')
-        _verify_published(record)
+        _verify_published(record, kind)
         parent = Path(record['incoming_path']).parent
         if not parent.exists():
             record['incoming_cleaned'] = True
             _write_json(_record_path(root, request_id), record)
             return {'status': 'CLEANED', 'request_id': request_id}
-        upload, _ = _incoming(record)
+        upload, _ = _incoming(record, kind)
         candidates = record['candidates']
         expected_names = {'owner.json', 'upload'} | {Path(item['path']).name for item in candidates}
         if {path.name for path in parent.iterdir()} - expected_names:
@@ -569,7 +596,7 @@ def cleanup_transfer(config, storage_alias, request_id):
                 _error('INVALID_TRANSFER_RECORD', 'Unsafe candidate cleanup path')
             if os.path.lexists(path):
                 _private(path, directory=True)
-                if _directory_id(path) != candidate['identity']:
+                if _directory_id(path, kind) != candidate['identity']:
                     _error('UNSAFE_TRANSFER_PATH', 'Candidate ownership changed; cleanup refused')
                 trees.append(path)
         flat = {f'{index:04d}.bin' for index in range(len(record['manifest']['files']))}
@@ -641,18 +668,41 @@ def sftp_quote(value, *, glob=False):
     return '"' + ''.join('\\' + char if char in escaped else char for char in value) + '"'
 
 
-def sftp_command(connection):
-    alias, key = connection.get('ssh_alias'), connection.get('ssh_host_key')
+SFTP = '/usr/bin/sftp'
+
+
+def _sftp_client(alias):
     if not isinstance(alias, str) or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', alias) is None:
         _error('INVALID_CONNECTION', 'SFTP requires an explicitly enrolled SSH alias')
+    if not os.access(SFTP, os.X_OK):
+        _error('SFTP_UNAVAILABLE', 'Installed OpenSSH sftp is required; no scp fallback is used')
+    return SFTP
+
+
+def sftp_command(connection):
+    alias, key = connection.get('ssh_alias'), connection.get('ssh_host_key')
     if not isinstance(key, str) or re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', key) is None:
         _error('INVALID_CONNECTION', 'SFTP requires the enrolled SSH host-key fingerprint')
-    if not os.access('/usr/bin/sftp', os.X_OK):
-        _error('SFTP_UNAVAILABLE', 'Installed OpenSSH sftp is required; no scp fallback is used')
-    return ['/usr/bin/sftp', '-v', '-b', '-', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+    return [_sftp_client(alias), '-v', '-b', '-', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes', '-o', 'RequestTTY=no',
             '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ConnectTimeout=5',
             '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=1', '--', alias]
+
+
+def session_sftp_command(connection):
+    """SFTP through the user's own OpenSSH master, with the control channel's options (S02).
+
+    Through a master ssh does no key exchange, so there is no host key to check
+    here (S04); the endpoint's identity is checked on every reply, and it
+    verifies the uploaded bytes before publication.
+    """
+    from .transport import control_socket
+    alias = connection.get('ssh_alias')
+    return [_sftp_client(alias), '-b', '-', '-o', 'BatchMode=yes', '-o', 'ControlMaster=no',
+            '-o', f'ControlPath={control_socket(connection.get("control_path"))}',
+            '-o', 'ProxyCommand=/usr/bin/false', '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes',
+            '-o', 'RequestTTY=no', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=5',
+            '-o', 'ServerAliveCountMax=1', '--', alias]
 
 
 # A whole-transfer wall-clock bound. A dead link is caught within seconds by the
@@ -729,14 +779,28 @@ def run_sftp(argv, batch, *, cwd, host_key, timeout=120):
                 process.wait(timeout=2)
 
 
+def sftp_batch(connection, batch, *, cwd, timeout):
+    """Run one SFTP batch over the connection's enrolled authority: a pinned host key, or the user's session."""
+    if connection.get('auth') != 'session':
+        return run_sftp(sftp_command(connection), batch, cwd=cwd, host_key=connection['ssh_host_key'], timeout=timeout)
+    from .transport import require_session
+    argv = session_sftp_command(connection)
+    require_session(connection)
+    try:
+        return run_sftp(argv, batch, cwd=cwd, host_key=None, timeout=timeout)
+    except NodeError:
+        require_session(connection)  # The master may have gone since the check (S03).
+        raise
+
+
 def upload_sftp(connection, spool, receipt, *, _argv=None, _host_key=None, timeout=120):
     """Upload only generated flat names through a separate installed SFTP channel."""
     spool, record = _spool(spool)
     _upload_receipt(record, receipt)
     commands = [f'put {index:04d}.bin {sftp_quote(str(Path(receipt["incoming_path"]) / f"{index:04d}.bin"))}'
                 for index in range(len(record['manifest']['files']))]
-    argv = sftp_command(connection) if _argv is None else _argv
-    host_key = connection['ssh_host_key'] if _argv is None else _host_key
-    result = run_sftp(argv, ('\n'.join(commands) + '\nbye\n').encode(), cwd=spool, host_key=host_key, timeout=timeout)
+    batch = ('\n'.join(commands) + '\nbye\n').encode()
+    result = (sftp_batch(connection, batch, cwd=spool, timeout=timeout) if _argv is None
+              else run_sftp(_argv, batch, cwd=spool, host_key=_host_key, timeout=timeout))
     _spool(spool)
     return {'status': 'UPLOADED', 'manifest_digest': record['manifest_digest'], **result}

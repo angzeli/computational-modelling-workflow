@@ -1,33 +1,44 @@
-"""Read-only scheduler-backed nodes (issue #81 S07): one backend, one adapter per scheduler.
+"""Scheduler-backed nodes (issue #81 S07): one backend, one adapter per scheduler.
 
 The scheduler, not CMW, owns admission, placement and dispatch on these nodes.
-`SchedulerBackend` answers only ``capabilities`` and ``status``. Its status
-carries a scheduler-neutral, schema-1 ``scheduler_report`` that the frontend
-lane and portal read without knowing which scheduler produced it. The enrolled
-``scheduler.kind`` selects the adapter that fills the report; PBS Pro is the only
-one. Every site fact comes from the enrollment or from what the scheduler
-reports. Nothing here submits, signals or adopts a job, or opens a queue database.
+An observing node (configuration schema 3) answers only ``capabilities`` and
+``status``. Its status carries a scheduler-neutral, schema-1 ``scheduler_report``
+that the frontend lane and portal read without knowing which scheduler produced
+it. The enrolled ``scheduler.kind`` selects the adapter that fills the report;
+PBS Pro is the only one. Every site fact comes from the enrollment or from what
+the scheduler reports.
+
+A submitting node (schema 4) also stages and registers CMW's own jobs on Hold in
+its PBS-owned queue, and reads them back as managed rows. A held job is inert
+(S10): nothing here submits, signals or adopts a scheduler job.
 """
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import re
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
 from uuid import uuid4
 
+from cmw.jobs.store import JobsError, Store, TERMINAL
 from .contracts import SCHEDULER_POLL_BOUNDS, scheduler_poll_interval
-from .protocol import NodeError, OPERATIONS as PROTOCOL_OPERATIONS
+from .job_reads import JobReads, _digest, _params, queue_revision
+from .protocol import NodeError, is_mutation
 from .scheduler_report import PHASES, QUALIFICATION
 
 OPERATIONS = ('capabilities', 'status')
+# What a submitting node adds. Release and cancel are not among them yet, and
+# controller, dispatch, order and suspension never will be (S07).
+SUBMISSION = ('request', 'submit.check', 'submit.preview', 'submit',
+              'transfer.begin', 'transfer.publish', 'transfer.lookup')
+SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *SUBMISSION)
 DEFAULT_POLL_INTERVAL = SCHEDULER_POLL_BOUNDS[0]
 # The endpoint outlives the frontend's three-interval staleness threshold by one
 # interval, then exits: a lane that silent is already shown as stale.
@@ -37,11 +48,14 @@ MAX_JOBS = 1000
 MAX_OUTPUT = 16 * 1024 * 1024
 QUERY_TIMEOUT = 30
 # Rows per status page stay well inside protocol.MAX_FRAME (2 MiB) with the envelope.
+# CMW's own rows may take half of the budget, and the report takes what they leave.
 MAX_PAGE_BYTES = 1536 * 1024
+MAX_MANAGED_BYTES = MAX_PAGE_BYTES // 2
 # A job ID is an opaque token. It is checked only so that it can never be read
 # as an option or carry whitespace or control bytes between the two calls.
 JOB_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@\[\]+-]{0,254}')
 HELPER = Path(__file__).with_name('pbs_client.sh')
+HELPER_REFUSED = b'cmw-pbs-client refused: '
 # PBS Pro job_state letters, grouped for counts. Rows keep the verbatim letter.
 PBS_PHASES = {'Q': 'queued', 'H': 'queued', 'W': 'queued', 'T': 'queued', 'M': 'queued',
               'R': 'running', 'E': 'running', 'B': 'running', 'S': 'running', 'U': 'running',
@@ -62,11 +76,6 @@ def idle_exit_seconds(config):
 class SchedulerError(NodeError):
     def __init__(self, code, message):
         super().__init__(code, message)
-
-
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True,
-                                     allow_nan=False, separators=(',', ':')).encode()).hexdigest()
 
 
 def _text(value, limit):
@@ -115,8 +124,10 @@ def _query(client, arguments, run):
         raise SchedulerError('SCHEDULER_UNAVAILABLE', f'{name} could not run: {exc}') from exc
     if len(completed.stdout) > MAX_OUTPUT:
         raise SchedulerError('SCHEDULER_UNAVAILABLE', f'{name} output exceeds its bound')
-    if completed.returncode == 125:
-        raise SchedulerError('SCHEDULER_UNAVAILABLE', f'The PBS client helper refused {name}')
+    if completed.returncode == 125 and completed.stderr.startswith(HELPER_REFUSED):
+        # Nothing was launched; a client's own exit 125 carries no marker.
+        reason = _text(completed.stderr[len(HELPER_REFUSED):512].decode('utf-8', errors='replace').strip(), 256)
+        raise SchedulerError('SCHEDULER_UNAVAILABLE', f'The PBS client helper refused {name}: {reason}')
     return completed
 
 
@@ -221,13 +232,18 @@ def _pbs(scheduler, user, run):
 ADAPTERS = {'pbs': _pbs}
 
 
-def page(rows, offset, limit):
+def _encoded(row):
+    return len(json.dumps(row, ensure_ascii=True, allow_nan=False, separators=(',', ':'))) + 1
+
+
+def page(rows, offset, limit, *, budget=None):
     """One page of rows that fits the frame budget; a short page reports where to resume."""
+    budget = MAX_PAGE_BYTES if budget is None else budget
     selected = rows[offset:offset + limit]
     size = 2  # The enclosing JSON array.
     for index, row in enumerate(selected):
-        size += len(json.dumps(row, ensure_ascii=True, allow_nan=False, separators=(',', ':'))) + 1
-        if size > MAX_PAGE_BYTES:
+        size += _encoded(row)
+        if size > budget:
             selected = selected[:index]
             break
     end = offset + len(selected)
@@ -236,8 +252,8 @@ def page(rows, offset, limit):
             'size_limited': len(selected) < len(rows[offset:offset + limit])}
 
 
-class SchedulerBackend:
-    """One scheduler-backed queue per observer session: identity checks around read-only queries."""
+class SchedulerBackend(JobReads):
+    """One scheduler-backed queue per session: identity checks around each bounded request."""
 
     def __init__(self, config_root, queue_alias, *, clock=time.time, identity_loader=None,
                  identity_checker=None, boot_provider=None, run=run_helper, user=None, defer_check=False):
@@ -263,10 +279,15 @@ class SchedulerBackend:
         self._runtime_request = None
         self._closed = False
         self._lock = threading.Lock()
+        self.store = None
         if not defer_check:
             self._check()
 
-    def _check(self, operation=None, *, phase='initial'):
+    @property
+    def submitting(self):
+        return self.config['schema'] == 4
+
+    def _check(self, operation=None, *, phase='initial', mutation=False):
         config = self._load_identity(self.config_root)
         if config.get('kind') != 'pbs' or config.get('scheduler', {}).get('kind') not in ADAPTERS:
             raise SchedulerError('INVALID_QUEUE', 'Node configuration is not a scheduler-backed enrollment')
@@ -279,6 +300,12 @@ class SchedulerBackend:
             readiness = self._check_identity(config, operation=operation or 'capabilities',
                 queue_alias=self.queue_alias, runtime_verifier=self._runtime_verifier,
                 runtime_request=self._runtime_request, runtime_response=phase == 'after')
+        if readiness.get('queue_read_unavailable') and readiness.get('runtime_ready'):
+            # Another session's commit can hold the database briefly; the identity itself did not change.
+            if mutation and phase == 'after':
+                raise SchedulerError('OUTCOME_UNKNOWN', 'The queue became unreadable after this request ran; '
+                                     'look up its original request ID before any retry')
+            raise self._unreadable('; '.join(readiness['identity_errors']))
         if not readiness.get('identity_ready', False):
             raise SchedulerError('IDENTITY_CHANGED', '; '.join(readiness.get('identity_errors') or ['Node identity is unavailable']))
         if not readiness.get('runtime_ready', False):
@@ -296,53 +323,112 @@ class SchedulerBackend:
             raise SchedulerError('IDENTITY_CHANGED', 'Endpoint identity changed during this observation session')
         self._pinned, self.clock_id = pinned, clock_id
         self.config, self.readiness, self.queue = config, readiness, queue
+        self.store = Store(queue['state'], scheduler=config['kind']) if self.submitting else None
         return readiness
 
+    @staticmethod
+    def _unreadable(reason):
+        return SchedulerError('QUEUE_UNAVAILABLE', f'Owner queue temporarily unreadable; retry: {reason}')
+
+    def _managed(self):
+        """CMW's own jobs with the queue revision: open jobs first, and the newest first within each group.
+
+        A held job has no scheduler facts, so its row carries none (S15).
+        """
+        if self.store is None:
+            return [], None
+        try:
+            with self.store.read_transaction() as con:
+                control, jobs = Store.control(con), Store.rows(con)
+        except (OSError, sqlite3.Error, JobsError) as exc:
+            from cmw.jobs.lifecycle import queue_read_unavailable
+            if queue_read_unavailable(exc):
+                raise self._unreadable(exc) from exc
+            if isinstance(exc, sqlite3.Error):
+                raise JobsError(f'Queue database unavailable: {exc}') from exc
+            raise
+        jobs.sort(key=lambda job: (job['status'] in TERMINAL, -job['id']))
+        return jobs, queue_revision(control)
+
     def _status(self, params):
-        if type(params) is not dict or set(params) - {'offset', 'limit'}:
-            raise SchedulerError('INVALID_PARAMS', 'Operation parameters differ from the negotiated schema')
+        _params(params, ('offset', 'limit'))
         offset, limit = params.get('offset', 0), params.get('limit', MAX_JOBS)
-        if type(offset) is not int or not 0 <= offset <= MAX_JOBS:
-            raise SchedulerError('INVALID_PARAMS', f'offset must be an integer between 0 and {MAX_JOBS}')
+        # The report is bounded; CMW's own job history is not.
+        last = 10**9 if self.submitting else MAX_JOBS
+        if type(offset) is not int or not 0 <= offset <= last:
+            raise SchedulerError('INVALID_PARAMS', f'offset must be an integer between 0 and {last}')
         if type(limit) is not int or not 1 <= limit <= MAX_JOBS:
             raise SchedulerError('INVALID_PARAMS', f'limit must be an integer between 1 and {MAX_JOBS}')
         if self.readiness.get('scheduler_ready') is not True:
             raise SchedulerError('NODE_NOT_READY', '; '.join(self.readiness.get('errors') or ['Scheduler clients are not ready']))
         scheduler = self.config['scheduler']
         observed = ADAPTERS[scheduler['kind']](scheduler, self._user, self._run)
-        observed.update(page(observed.pop('jobs'), offset, limit))
+        jobs, revision = self._managed()
+        counts = {}
+        for job in jobs:
+            counts[job['status']] = counts.get(job['status'], 0) + 1
+        rows = [{**self._row(job), 'elapsed': None} for job in jobs[offset:offset + limit]]
+        managed = page(rows, 0, limit, budget=MAX_MANAGED_BYTES)['jobs']
+        observed.update(page(observed.pop('jobs'), offset, limit,
+                             budget=MAX_PAGE_BYTES - sum(_encoded(row) for row in managed)))
         controller = {'schema': 1, 'kind': 'scheduler', 'online': False, 'dispatch': 'scheduler-owned'}
-        return {'state': {'jobs': [], 'controller': controller, 'scheduler_report': observed},
-                'queue_revision': _digest(controller), 'job_count': 0, 'status_counts': {},
-                'offset': 0, 'has_more': False}
+        return {'state': {'jobs': managed, 'controller': controller, 'scheduler_report': observed},
+                'queue_revision': revision or _digest(controller), 'job_count': len(jobs), 'status_counts': counts,
+                'offset': offset, 'has_more': offset + len(managed) < len(jobs)}
+
+    def _capabilities(self):
+        scheduler = self.config['scheduler']
+        capability = {'schema': 1, 'kind': scheduler['kind'], 'read_only': not self.submitting,
+                      'poll_interval_seconds': poll_interval(scheduler),
+                      'idle_exit_seconds': idle_exit_seconds(self.config)}
+        if self.submitting:
+            capability['max_walltime_seconds'] = scheduler['max_walltime_seconds']
+        return {'queue': deepcopy(self.queue), 'readiness': deepcopy(self.readiness),
+                'operations': list(SUBMIT_OPERATIONS if self.submitting else OPERATIONS), 'scheduler': capability,
+                'mutations_supported': self.submitting, 'observer_session': self.session_id}
+
+    def _dispatch(self, operation, params, target, request_id):
+        if operation in ('show', 'logs'):
+            job = self._job(target)
+            if operation == 'show':
+                _params(params)
+                return {'job': self._row(job)}
+            return self._logs(params, job)
+        if target is not None:
+            raise SchedulerError('INVALID_TARGET', 'This operation does not accept an attempt target')
+        if operation == 'capabilities':
+            _params(params)
+            return self._capabilities()
+        if operation == 'status':
+            return self._status(params)
+        if operation == 'lookup':
+            return self._lookup(params)
+        from .submission import dispatch
+        return dispatch(self, operation, params, request_id=request_id)
 
     def call(self, operation, params=None, target=None, *, request_id=None):
-        """Execute a read-only operation; every other negotiated operation is refused."""
+        """Execute one operation this node offers; every other negotiated operation is refused."""
         if not self._lock.acquire(blocking=False):
             raise SchedulerError('BUSY', 'This bounded observation session already has an in-flight request')
         try:
             if self._closed:
                 raise SchedulerError('CLOSED', 'Observation session has closed')
-            if type(operation) is not str or operation not in PROTOCOL_OPERATIONS or operation not in OPERATIONS:
-                raise SchedulerError('UNSUPPORTED_OPERATION', 'Scheduler-backed nodes support only read-only capabilities and status')
-            if target is not None:
-                raise SchedulerError('INVALID_TARGET', 'This operation does not accept an attempt target')
+            unsupported = SchedulerError('UNSUPPORTED_OPERATION', 'A scheduler-backed node does not support this '
+                                         'operation; its capabilities list the ones it offers')
+            if type(operation) is not str or operation not in SUBMIT_OPERATIONS:
+                raise unsupported
             params = {} if params is None else params
+            if type(params) is not dict:
+                raise SchedulerError('INVALID_PARAMS', 'Operation parameters must be an object')
+            mutation = is_mutation(operation, params)
             self._runtime_request = {} if operation == 'status' else None
             self._check(operation, phase='before')
-            if operation == 'capabilities':
-                if params:
-                    raise SchedulerError('INVALID_PARAMS', 'Operation parameters differ from the negotiated schema')
-                scheduler = self.config['scheduler']
-                capability = {'schema': 1, 'kind': scheduler['kind'], 'read_only': True,
-                              'poll_interval_seconds': poll_interval(scheduler),
-                              'idle_exit_seconds': idle_exit_seconds(self.config)}
-                result = {'queue': deepcopy(self.queue), 'readiness': deepcopy(self.readiness),
-                          'operations': list(OPERATIONS), 'scheduler': capability,
-                          'mutations_supported': False, 'observer_session': self.session_id}
-            else:
-                result = self._status(params)
-            self._check(operation, phase='after')
+            if not self.submitting and operation not in OPERATIONS:
+                raise unsupported
+            if mutation:
+                params = self._guarded(params, request_id)
+            result = self._dispatch(operation, params, target, request_id)
+            self._check(operation, phase='after', mutation=mutation)
             self.sequence += 1
             envelope = {'schema': 1, 'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
                         'queue_alias': self.queue_alias, 'session_id': self.session_id, 'sequence': self.sequence,

@@ -879,8 +879,8 @@ def _check_pbs(config, *, host_provider, runtime_provider, operation, queue_alia
     """Readiness of a PBS-backed node: identity, runtime and its pinned PBS clients.
 
     A submitting node (schema 4) also needs its queue Store for every
-    operation. An unscoped check adds its storage and profile pins; scoped
-    submission readiness arrives with submission itself.
+    operation. An unscoped check adds its storage and profile pins; a
+    submission checks only the ones it names (``check_pbs_submission``).
     """
     if operation is not None:
         from .protocol import OPERATIONS
@@ -899,7 +899,7 @@ def _check_pbs(config, *, host_provider, runtime_provider, operation, queue_alia
     if config['schema'] == 4:
         _check_pbs_queue(result, config, store_factory)
         if operation is None:
-            _check_pbs_dependencies(result, config, storage_provider)
+            _check_pbs_dependencies(result, config['storages'], config['profiles'], storage_provider)
     for tool in _pbs_tools(config):
         expected = config['scheduler'][tool]
         try:
@@ -913,12 +913,15 @@ def _check_pbs(config, *, host_provider, runtime_provider, operation, queue_alia
     result['identity_ready'] = not result['identity_errors']
     result['runtime_ready'] = not result['runtime_errors']
     result['errors'] += result['identity_errors'] + result['runtime_errors']
+    if result.pop('_unreadable', 0) == len(result['errors']) > 0:
+        result['queue_read_unavailable'] = True
     result['ready'] = (result['identity_ready'] and result['runtime_ready'] and result['scheduler_ready']
                        and result.get('storage_ready', True) and result.get('profiles_ready', True))
     return result
 
 
 def _check_pbs_queue(result, config, store_factory):
+    from cmw.jobs.lifecycle import queue_read_unavailable
     from cmw.jobs.store import Store
     store_type = Store if store_factory is None else store_factory
     for alias, expected in config['queues'].items():
@@ -928,19 +931,29 @@ def _check_pbs_queue(result, config, store_factory):
                 raise ValueError('Queue identity changed or enrollment is unavailable')
             result['queues'][alias] = observed
         except (OSError, ValueError) as exc:
+            result['_unreadable'] = result.get('_unreadable', 0) + int(queue_read_unavailable(exc))
             result['identity_errors'].append(f'{alias}: {exc}')
 
 
-def _check_pbs_dependencies(result, config, storage_provider):
+def check_pbs_submission(config, storage_alias, profile_alias, *, storage_provider=None):
+    """The storage and profile pins one submission names; its request already checked the node."""
+    result = {'errors': []}
+    _check_pbs_dependencies(result, {storage_alias: config['storages'][storage_alias]},
+                            {profile_alias: config['profiles'][profile_alias]}, storage_provider)
+    result['ready'] = result['storage_ready'] and result['profiles_ready']
+    return result
+
+
+def _check_pbs_dependencies(result, storages, profiles, storage_provider):
     result.update(storage_ready=True, profiles_ready=True, storages={}, profiles={})
-    for alias, expected in config['storages'].items():
+    for alias, expected in storages.items():
         observed = (check_storage(expected, network=True) if storage_provider is None
                     else storage_provider(expected))
         result['storages'][alias] = observed
         if observed.get('ready') is not True:
             result['storage_ready'] = False
             result['errors'].append(f'{alias}: {observed.get("error", "Storage unavailable")}')
-    for alias, profile in config['profiles'].items():
+    for alias, profile in profiles.items():
         try:
             _require_pins_current(profile, STATFS)
             result['profiles'][alias] = {'ready': True, 'error': None}

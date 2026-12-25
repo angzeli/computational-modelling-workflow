@@ -7,11 +7,8 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from copy import deepcopy
-import hashlib
 import json
-import os
 from pathlib import Path
-import stat
 import threading
 import time
 from uuid import uuid4
@@ -23,7 +20,9 @@ from cmw.jobs.source_selection import inspect_selection, validate_selection, act
 from cmw.progress.models import SourceDescriptor
 from cmw.progress.service import ObservationService
 from .codec import encode_typed, decode_typed
-from .protocol import NodeError, target_identity, is_mutation, identifier
+from .job_reads import (BackendError, JobReads, _digest, _integer, _params,
+                        job_revision, queue_revision)  # noqa: F401 - job_revision stays importable here
+from .protocol import is_mutation, identifier
 
 
 OPERATIONS = frozenset({'capabilities', 'status', 'lookup', 'show', 'observe',
@@ -35,71 +34,9 @@ OPERATIONS = frozenset({'capabilities', 'status', 'lookup', 'show', 'observe',
     'catalogue.query', 'catalogue.show', 'catalogue.relations', 'catalogue.edit', 'catalogue.relation.add', 'catalogue.relation.retract',
     'fetch.prepare', 'fetch.complete', 'review.preview', 'review.start', 'review.poll', 'review.cancel', 'doctor.inspect'})
 MAX_ROWS = 1000
-MAX_LOG_BYTES = 65536
 
 
-class BackendError(NodeError):
-    def __init__(self, code, message):
-        super().__init__(code, message)
-
-
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True,
-                                    allow_nan=False, separators=(',', ':')).encode()).hexdigest()
-
-
-def job_revision(job):
-    """Revision of control-relevant persisted fields; observation clocks do not churn it."""
-    keys = ('id', 'attempt_id', 'status', 'order', 'claim', 'claimed_at', 'worker',
-            'group', 'started_at', 'finished_at', 'cancel_requested', 'termination_requested',
-            'scheduling', 'sharing_anchor', 'note_revision', 'node_control_revision')
-    record = {key: job.get(key) for key in keys}
-    suspension = job.get('suspension') or {}
-    record['suspension'] = {key: suspension.get(key) for key in
-        ('backend', 'protocol', 'phase', 'desired', 'revision', 'request', 'inhibited')}
-    return _digest(record)
-
-
-def queue_revision(control):
-    return _digest({key: control.get(key) for key in ('schema', 'dispatch', 'stop', 'owner', 'scheduler', 'node_control_revision')})
-
-
-def validate_target(target):
-    return deepcopy(target_identity(target))
-
-
-def _params(params, allowed=(), required=()):
-    if type(params) is not dict or set(params) - set(allowed) or set(required) - set(params):
-        raise BackendError('INVALID_PARAMS', 'Operation parameters differ from the negotiated schema')
-
-
-def _integer(value, name, minimum, maximum):
-    if type(value) is not int or not minimum <= value <= maximum:
-        raise BackendError('INVALID_PARAMS', f'{name} must be an integer between {minimum} and {maximum}')
-    return value
-
-
-def _log_tail(path, limit):
-    """A bounded regular-file read; never wait on a FIFO named like an operational log."""
-    try:
-        flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return {'status': 'NOT_CREATED', 'text': '', 'bytes': 0, 'changing': False}
-    with os.fdopen(fd, 'rb') as handle:
-        before = os.fstat(handle.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise BackendError('LOG_UNAVAILABLE', 'Declared operational log is not a regular file')
-        handle.seek(max(0, before.st_size - limit))
-        raw = handle.read(limit)
-        after = os.fstat(handle.fileno())
-    from cmw.jobs.cli import safe_text
-    return {'status': 'OBSERVATIONAL', 'text': safe_text(raw.decode('utf-8', errors='replace')),
-            'bytes': len(raw), 'changing': (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns),
-            'qualification': 'Bounded node-local log capture; not a stable archive or execution proof'}
-
-
-class LocalBackend:
+class LocalBackend(JobReads):
     """One enrolled queue and bounded node-local observer resources per session."""
 
     def __init__(self, config_root, queue_alias, *, clock=time.time,
@@ -218,23 +155,6 @@ class LocalBackend:
         self.clock_id = clock_id
         self.config, self.readiness, self.store, self.queue = config, readiness, store, actual
         return readiness
-
-    def target(self, job):
-        return {'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
-                'job_id': job['id'], 'attempt_id': job['attempt_id']}
-
-    def _job(self, target):
-        target = validate_target(target)
-        if (target['node_id'], target['queue_id']) != self._pinned[:2]:
-            raise BackendError('WRONG_TARGET', 'Selected target belongs to another node or queue')
-        from cmw.jobs.lifecycle import read_job
-        job, _ = read_job(self.store, target['job_id'])
-        if job['attempt_id'] != target['attempt_id']:
-            raise BackendError('ATTEMPT_CHANGED', 'Selected immutable attempt differs; select the current target again')
-        return job
-
-    def _row(self, job):
-        return {**deepcopy(job), 'target': self.target(job), 'revision': job_revision(job)}
 
     def _key(self, job):
         return self.config['node_id'], self.queue['queue_id'], job['id'], job['attempt_id']
@@ -398,15 +318,7 @@ class LocalBackend:
             _params(params)
             return self._locations(job)
         if operation == 'logs':
-            _params(params, ('stream', 'bytes'))
-            stream = params.get('stream', 'stdout')
-            if stream not in ('stdout', 'stderr'):
-                raise BackendError('INVALID_PARAMS', 'Log stream must be stdout or stderr')
-            limit = _integer(params.get('bytes', 16384), 'bytes', 1, MAX_LOG_BYTES)
-            path = job.get('logs', {}).get(stream)
-            if not path:
-                raise BackendError('LOG_UNAVAILABLE', 'No declared log for this attempt')
-            return {'target': self.target(job), 'stream': stream, 'node_path': path, **_log_tail(path, limit)}
+            return self._logs(params, job)
         if operation.startswith('sources.'):
             return self._sources(operation, params, job)
         context = self._context(job)
@@ -447,13 +359,7 @@ class LocalBackend:
             self._runtime_request = {} if operation == 'status' else None
             self._check(operation, phase="before", request_id=durable_id)
             if mutation:
-                identifier(request_id, 'request ID')
-                expected = {'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
-                            'host_id': self.config['host_id'], 'runtime_id': self.config['runtime']['fingerprint'],
-                            'clock_id': self.clock_id}
-                if params.get('_endpoint') != expected:
-                    raise BackendError('ENDPOINT_CHANGED', 'Mutation lacks the exact verified endpoint/boot guard')
-                params = {key: value for key, value in params.items() if key != '_endpoint'}
+                params = self._guarded(params, request_id)
             retry_refusal = None
             if operation == 'doctor.inspect':
                 _params(params, ('job_id', 'capability'))
@@ -527,17 +433,7 @@ class LocalBackend:
                 elif operation == 'status':
                     result = self._status(params)
                 else:
-                    _params(params, ('id',), ('id',))
-                    if type(params['id']) not in (str, int) or len(str(params['id'])) > 128:
-                        raise BackendError('INVALID_PARAMS', 'Lookup requires a bounded local job identifier')
-                    try:
-                        job, _ = _read_job(self.store, params['id'])
-                    except (OSError, JobsError) as exc:
-                        from cmw.jobs.lifecycle import queue_read_unavailable
-                        if queue_read_unavailable(exc):
-                            raise self._unavailable_queue('lookup', 'before', exc) from exc
-                        raise
-                    result = {'target': self.target(job), 'job': self._row(job)}
+                    result = self._lookup(params)
             else:
                 job = self._job(target)
                 result = self._selected(operation, params, job)

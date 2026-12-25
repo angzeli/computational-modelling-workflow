@@ -136,7 +136,7 @@ Each phase is one PR, separately authorized, and updates
 | --- | --- | --- |
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
-| 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). Then held submission, shared payload-anchor primitives, and S10–S14: release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification against a fake PBS. Then one authorized one-core, one-minute probe job in a sandbox namespace, which also confirms fact F14. | One authorized job. |
+| 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09; the endpoint does not offer release or cancel yet. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). Then S10–S14: release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification against a fake PBS. Then one authorized one-core, one-minute probe job in a sandbox namespace, which also confirms fact F14. | One authorized job. |
 | 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, walltime-aware stop, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
@@ -250,8 +250,11 @@ executables, and a real local control socket.
   the D11 ratio. Refusals retry after the longer of 30 s and the interval.
 - **Endpoint lifetime (#81 comment of 2026-11-20).** A `pbs` endpoint exits when
   no complete request arrives for four intervals, one interval past the lane's
-  staleness threshold. It writes nothing and holds no lock, so a reconnect that
-  lands beside a stale endpoint works, and the stale endpoint leaves by itself.
+  staleness threshold. An observing node's endpoint writes nothing. From Phase 2c
+  a submitting node's endpoint writes its queue and storage, but only inside a
+  request, and it keeps no lock or transaction between requests. A reconnect that
+  lands beside a stale endpoint therefore works, and the stale endpoint leaves by
+  itself.
   Each PBS client call stays bounded by its own 30 s timeout.
 - **Adapter boundary (S07).** `state.scheduler_report` replaces Phase 1a's
   `state.pbs`: row `id` replaces `pbs_id`, report `version` replaces

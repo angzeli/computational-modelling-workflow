@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from cmw.cli import main
 from cmw.jobs import runtime
@@ -312,6 +313,14 @@ finally:
         self.assertIsNone(self.store.queue_identity())
 
 
+def held_pbs_job(store, root):
+    """One held job as a PBS node's endpoint registers it; nothing else may add to that queue."""
+    identity, request = store.queue_identity(), {'request_id': uuid4().hex, 'digest': 'd' * 64}
+    return store.add(argv=['/unexecuted/fixture'], cwd=root, name='Fixture', remote_request=request,
+                     node_submission={'schema': 1, 'node_id': identity['node_id'], 'queue_id': identity['queue_id'], **request},
+                     walltime_seconds=60, attempts_root=Path(root) / 'attempts')
+
+
 class SchedulerOwnedQueueTests(unittest.TestCase):
     """A PBS node's queue (#81 S08): PBS runs its jobs, so only its endpoint opens it."""
 
@@ -354,7 +363,7 @@ class SchedulerOwnedQueueTests(unittest.TestCase):
         self.assertEqual(self.files(), before)
 
     def test_the_owner_cannot_dispatch_or_change_jobs_directly(self):
-        job = self.owner.add(argv=['/unexecuted/fixture'], cwd=self.root, name='Fixture', hold=True)
+        job = held_pbs_job(self.owner, self.root)
         for name, action in {'dispatch': lambda: self.owner.dispatch(True), 'tick': lambda: runtime.tick(self.owner),
                              'release': lambda: self.owner.change(job['id'], 'release'),
                              'start': lambda: runtime.start(self.owner)}.items():
