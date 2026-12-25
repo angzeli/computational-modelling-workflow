@@ -105,20 +105,21 @@ longer end to end, so the frontend connection's `timeout` must cover it. Readine
 host, a changed runtime, or a PBS client that now resolves to another executable.
 It never reports CMW execution as available on the node.
 
-The endpoint serves the enrolled kind. A `pbs` endpoint answers only
+The endpoint serves the enrolled kind. An observing `pbs` endpoint answers only
 `capabilities` and `status`. Every other operation is `UNSUPPORTED_OPERATION`, and
 `mutations_supported` is false. Its `scheduler` capability states the kind, the
 enrolled poll interval and the idle exit below. `status` runs `qselect -x -u USER`,
 then `qstat -x -f -F json` for those IDs. Each call goes through the shell helper
 `pbs_client.sh`, which launches only an enrolled `qselect` or `qstat` with no
 inherited stdin, stops it one byte past a 16 MiB stdout bound and cuts stderr at
-4 KiB. Python checks that each job ID is a plain token between the calls, parses
+4 KiB. A helper refusal, which launches nothing, is reported apart from a client's
+own exit status. Python checks that each job ID is a plain token between the calls, parses
 the JSON and stops the helper's process group after 30 s. Job IDs are opaque:
 neither a sequence number nor a server suffix is parsed, so IDs from several
 servers stay distinct, and rows keep the order `qselect` listed them in, latest
 first.
 
-The reply has no managed jobs. `state.scheduler_report` is a scheduler-neutral,
+An observing node's reply has no managed jobs. `state.scheduler_report` is a scheduler-neutral,
 schema-1 report of the endpoint user's current and history-retained jobs: ID,
 name, the scheduler's state code with its phase (`queued`, `running`, `finished`
 or `other`), substate, queue, server, requested and used resources, elapsed
@@ -134,16 +135,16 @@ frontend refuses a malformed report.
 
 A `pbs` endpoint exits by itself when no complete request arrives for four poll
 intervals (120 s at 30 s), so nothing CMW-owned stays on a login node after its
-client is gone, even when a dropped network leaves the SSH channel open. It holds
-no state: a reconnect starts a new observer session beside any endpoint that has
+client is gone, even when a dropped network leaves the SSH channel open. It keeps
+no state between requests: a reconnect starts a new observer session beside any endpoint that has
 not yet exited, and loses nothing. An endpoint whose configuration cannot be read
 is bounded in the same way. Other node kinds keep waiting until the frontend
 closes the stream.
 
 ### Enrolling a PBS node that can submit
 
-Issue #81 Phase 2 adds submission in steps; so far only enrollment exists, and
-the endpoint still answers only `capabilities` and `status`. Adding `state`,
+Issue #81 Phase 2 adds submission in steps. So far a job can be submitted to Hold;
+the endpoint does not offer release or cancel yet, so nothing reaches PBS. Adding `state`,
 `storages` and `profiles` to the spec, all three together, enrolls a submitting
 node (configuration schema 4):
 
@@ -181,7 +182,48 @@ letters, digits and `. _ + -` between slashes, in at most 512 characters. A
 network filesystem's device number can change when its host reboots, so this
 node pins its queue database and root, its storage root and every profile file
 by `statfs` filesystem ID and inode instead. Readiness checks the queue on every
-request, and the storage and profiles when the whole node is checked.
+request, the storage and profile a submission names, and all of them when the
+whole node is checked.
+
+### Submitting to a PBS node
+
+A submitting node's endpoint also answers `lookup`, `show`, `logs`, `request`,
+`submit.check`, `submit.preview`, `submit` and the `transfer` operations. All
+others stay `UNSUPPORTED_OPERATION`. Submission is the
+[reviewed held submission](#reviewed-held-submission) every node uses, with these
+differences:
+
+```json
+{"schema": 1, "request_id": "…", "node_id": "…", "queue_id": "…",
+ "storage": "home", "profile": "probe", "engine": "Probe", "name": "probe",
+ "resources": {"cpus": 1, "memory_gib": 1, "walltime_seconds": 120},
+ "intent": "held", "dependencies_complete": true, "files": []}
+```
+
+- `resources.walltime_seconds` is required, has no default, and may not exceed the
+  enrolled `max_walltime_seconds`. Every other node kind refuses it.
+- `memory_gib` must be a whole number of MiB, because PBS requests are exact.
+- The engine must be the profile's typed engine. `Probe` takes no arguments;
+  selected files are staged and verified, but the probe does not read them.
+- Native job manifests are refused.
+
+The job is registered on Hold in the PBS-owned queue and PBS is not contacted.
+The job's `attempt_directory` and `logs` name paths on the enrolled storage,
+because compute nodes cannot read the queue's state root; nothing is created there
+until release. The endpoint writes only while it answers a request. If another
+session is committing to the queue, a read is refused with `QUEUE_UNAVAILABLE`
+and can be retried; after a mutation the same condition is `OUTCOME_UNKNOWN`, to
+be resolved with `request`.
+
+`status` lists the node's own jobs beside the scheduler report, open jobs first
+and the newest first in each group. `offset` and `limit` page both lists;
+`has_more` refers to the node's own jobs. The staging namespace on the storage is
+pinned by `statfs` like the rest of the node. If that filesystem does not support
+the kernel's no-replace rename, publication checks for the target and renames
+under the request's lock instead.
+
+The one frontend that submits registers its connection with `"read_only": false`.
+Any other frontend keeps `true`.
 
 ### Session connections
 
@@ -227,6 +269,9 @@ the enrolled `ControlPath` and `ProxyCommand=/usr/bin/false`, so a master that
 disappears after the check makes the attempt fail locally, without a prompt and
 without a direct connection to the login node. That failure is `AUTH_REQUIRED`
 when a repeated check also fails, and an ordinary transport failure otherwise.
+Uploads use a separate SFTP channel through the same master with the same options
+and the same checks. It has no host key to verify, so the endpoint's identity
+check and its digest check of the uploaded bytes stand in for one.
 
 ```console
 cmw nodes connect cluster --config FRONTEND_CONFIG --spec CONNECTION.json
@@ -241,11 +286,11 @@ refusal prints `{"code", "message"}` and, for `AUTH_REQUIRED`, `command`. In
 `watch`, the node is one more lane: its rows are scheduler-reported and
 read-only, with no Files, Progress, Logs or controls, and the lane summary shows
 the queued, running and finished counts instead of machine usage. Nothing here
-submits, signals or adopts a PBS job. The
+signals or adopts a PBS job. The
 [scheduler-nodes design](architecture/scheduler-nodes.md) records the decisions
 and the probed cluster facts they rest on.
 
-From #81 Phase 2, a node that can submit also reports CMW's own jobs as managed
+A node that can submit also reports CMW's own jobs as managed
 rows. Such a row may carry `scheduler`, the scheduler's facts about that
 submission under a report row's field names: `id` (null until the job ID is
 confirmed), `state`, `exit_status`, `comment` and `used`, the
@@ -255,7 +300,8 @@ The report lists CMW's jobs again, so `status` and `watch` show each job once,
 as its CMW row, and label the scheduler's counts `all` because they include
 CMW's jobs. A released job is stored as `Starting`, because the scheduler
 launches it, and is shown as `Queue`, or `Queue?` until its job ID is
-confirmed. On a CMW row, H releases a held job and X cancels. P, O and U change
+confirmed. On a CMW row, H asks for release of a held job and X for cancel; the
+endpoint refuses both until it offers them. P, O and U change
 nothing, because the scheduler dispatches and orders the jobs. The portal makes
 no automatic progress or worker reads for these rows, and scheduler-reported use
 replaces host usage. Other jobs stay read-only.
@@ -342,7 +388,7 @@ cmw jobs --nodes-config /private/frontend/config --node mini --queue research re
 
 The SSH route uses installed OpenSSH SFTP in a separate process, with strict
 host checking and the enrolled fingerprint verified before batch commands are
-sent. It uploads flat, private spool files to an endpoint-generated incoming
+sent. A [session connection](#session-connections) uses the user's master instead. It uploads flat, private spool files to an endpoint-generated incoming
 path. Publication verifies content and volume identity and promotes without
 clobbering on the same filesystem. Interrupted publication is recoverable with
 the same manifest and request identity. Current bounds are 128 files, 64 MiB per

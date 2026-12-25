@@ -22,6 +22,7 @@ from cmw.nodes.runtime_switch import LOCK_NAME, switch_runtime
 from cmw.jobs.runner_assets import runner_path
 from cmw.nodes.storage import check_storage, identify_storage
 from tests.nodes.test_identity import HOST, RUNTIME
+from tests.nodes.test_queue_identity import held_pbs_job
 from tests.nodes.test_scheduler import HOST as LINUX_HOST, install_tools
 from tests.nodes.test_storage import gpfs_volume, volume
 
@@ -285,7 +286,7 @@ class PBSRuntimeSwitchTests(unittest.TestCase):
 
     def test_a_held_job_blocks_a_submitting_node(self):
         node, _ = self.enroll('submitting', submitting=True)
-        Store(self.state, scheduler='pbs').add(argv=['/unexecuted/fixture'], cwd=self.root, name='Held', hold=True)
+        held_pbs_job(Store(self.state, scheduler='pbs'), self.root)
         spec = {'expected_runtime': RUNTIME['fingerprint'], 'profiles': deepcopy(self.profiles)}
         preview = self.switch(node, spec)
         self.assertEqual(preview['status'], 'BLOCKED')

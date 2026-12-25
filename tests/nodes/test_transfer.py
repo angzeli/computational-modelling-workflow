@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import os
 import shutil
@@ -18,7 +19,7 @@ from cmw.nodes.protocol import NodeError
 from cmw.nodes.storage import identify_storage, check_storage
 from cmw.nodes.transfer import (MAX_FILE_BYTES, begin_transfer, cleanup_transfer, lookup_transfer,
     manifest_digest, normalize_manifest, prepare_local_bundle, publish_transfer,
-    run_sftp, sftp_command, sftp_quote, upload_local_bundle, upload_sftp)
+    run_sftp, session_sftp_command, sftp_command, sftp_quote, upload_local_bundle, upload_sftp)
 from tests.nodes.sftp_case import local_sftp_command
 from tests.nodes.test_storage import volume
 from tests.periodic.vasp.handoff_case import wait_for_fixture_sources
@@ -227,6 +228,13 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(result['status'], 'PUBLISHED')
         self.assertEqual(publish_transfer(self.config, 'scratch', self.request_id, bundle['manifest_digest']), result)
 
+    def test_local_storage_never_falls_back_from_the_exclusive_rename(self):
+        bundle, _ = self.uploaded()
+        with patch('cmw.nodes.transfer._rename_exclusive', side_effect=OSError(errno.EINVAL, 'Invalid argument')), \
+                self.assertRaises(OSError):
+            publish_transfer(self.config, 'scratch', self.request_id, bundle['manifest_digest'])
+        self.assertFalse((self.storage / f'cmw-{self.node_id}' / 'prepared' / self.request_id).exists())
+
     def test_no_clobber_even_when_destination_appears_at_publication(self):
         bundle, receipt = self.uploaded()
         destination = Path(receipt['published_root'])
@@ -302,6 +310,30 @@ class TransferTests(unittest.TestCase):
         with self.assertRaises(NodeError):
             sftp_quote('bad\ncommand')
         self.assertEqual(sftp_quote('path with spaces'), '"path with spaces"')
+
+    def test_session_sftp_uses_only_the_users_master_and_claims_no_host_key(self):
+        connection = {'ssh_alias': 'login1.cluster.example', 'auth': 'session', 'control_path': '/tmp/cmw-session/m.sock'}
+        command = session_sftp_command(connection)
+        options = [command[index + 1] for index, value in enumerate(command) if value == '-o']
+        for option in ('BatchMode=yes', 'ControlMaster=no', 'ControlPath=/tmp/cmw-session/m.sock',
+                       'ProxyCommand=/usr/bin/false', 'ForwardAgent=no'):
+            self.assertIn(option, options)
+        self.assertEqual((command[1:3], command[-2:]), (['-b', '-'], ['--', 'login1.cluster.example']))
+        for changes in ({'control_path': None}, {'control_path': '/tmp/%h.sock'}, {'ssh_alias': '-oProxyCommand=x'}):
+            with self.subTest(changes=changes), self.assertRaises(NodeError):
+                session_sftp_command({**connection, **changes})
+        with self.assertRaisesRegex(NodeError, 'host-key fingerprint'):
+            sftp_command(connection)
+
+    def test_sftp_that_exits_before_reading_its_batch_is_an_interrupted_transfer(self):
+        # Without a host key to wait for, the batch is written at once, so the client may leave first.
+        batch = b'x' * 128 * 1024  # More than a pipe holds, so the last write always finds it gone.
+        for status in (255, 0):
+            with self.subTest(status=status), self.assertRaises(NodeError) as caught:
+                run_sftp(['/bin/bash', '-c', f'sleep .2; echo gone >&2; exit {status}'], batch,
+                         cwd=self.root, host_key=None, timeout=10)
+            self.assertEqual(caught.exception.code, 'TRANSFER_INTERRUPTED')
+            self.assertIn('gone', str(caught.exception))
 
     def test_sftp_timeout_is_unpublished_and_bounded(self):
         with self.assertRaisesRegex(NodeError, 'timed out'):

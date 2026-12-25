@@ -25,6 +25,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from cmw.cli import main
+from cmw.jobs.runner_assets import runner_path
 from cmw.nodes import scheduler
 from cmw.nodes.connections import ConnectedBackend, pinned_cadence, validate_connection
 from cmw.nodes.contracts import (NodeEvent, NodeState, Reachability, Staleness, classify_staleness,
@@ -34,10 +35,14 @@ from cmw.nodes.identity import check_node, enroll
 from cmw.nodes.protocol import NodeError, validate_envelope
 from cmw.nodes.scheduler import SchedulerBackend, page, pbs_status
 from cmw.nodes.scheduler_report import managed_text, report_text, validate_report
+from cmw.nodes.storage import check_storage, identify_storage
 from cmw.nodes.transport import (SESSION_CHECK, ProcessTransport, SessionRequired, SessionTransport,
                                  control_socket, open_session_command, session_command)
+from cmw.nodes.transfer import sftp_batch
 from cmw.nodes.transport_events import FailureKind, classify_failure
+from tests.nodes.sftp_case import local_sftp_command
 from tests.nodes.test_identity import RUNTIME
+from tests.nodes.test_storage import gpfs_volume
 
 try:
     from cmw.nodes.portal import NodesApp, command_lines, row_key, scheduler_key
@@ -265,10 +270,10 @@ class SessionConnectionTests(unittest.TestCase):
 
 
 class EnrolledNode:
-    """A `pbs` enrollment with invented, executable fake clients."""
+    """A `pbs` enrollment with invented, executable fake clients; `submitting` adds a queue and storage."""
 
-    def __init__(self, root, site, *, interval=None):
-        self.root, self.site = root, site
+    def __init__(self, root, site, *, interval=None, submitting=False):
+        self.root, self.site, self.storage = root, site, None
         clients = root / 'opt-sched' / 'bin'
         clients.mkdir(parents=True)
         listing, document = root / 'qselect.txt', root / 'qstat.json'
@@ -285,8 +290,21 @@ class EnrolledNode:
             tools['poll_interval_seconds'] = interval
         self.config_root = root / 'node'
         providers = {'host_provider': lambda: dict(HOST), 'runtime_provider': lambda: dict(RUNTIME)}
-        self.config = enroll(self.config_root, {'kind': 'pbs', 'queue': 'main', 'scheduler': tools}, **providers)
-        self.readiness = check_node(self.config, **providers)
+        spec = {'kind': 'pbs', 'queue': 'main', 'scheduler': tools}
+        if submitting:
+            for name in ('qsub', 'qdel'):  # Held submission must never launch either one.
+                (clients / name).write_text(f'#!/bin/bash\ntouch {json.dumps(str(root / "submitted"))}\nexit 1\n')
+                (clients / name).chmod(0o755)
+                tools[name] = str(clients / name)
+            tools['max_walltime_seconds'] = 3600
+            self.storage = root / 'calculations'
+            self.storage.mkdir()
+            spec.update(state=str(root / 'queue'), storages={'home': str(self.storage)}, profiles={
+                'probe': {'engine': 'Probe', 'runner': str(runner_path('pbs/probe.sh')), 'max_cpus': 1}})
+        self.config = enroll(self.config_root, spec, **providers,
+                             storage_provider=lambda path: identify_storage(path, probe=gpfs_volume, network=True))
+        self.readiness = check_node(self.config, **providers,
+            storage_provider=lambda record: check_storage(record, probe=gpfs_volume, network=True))
 
     def backend(self, **options):
         return SchedulerBackend(self.config_root, 'main', identity_loader=lambda _: deepcopy(self.config),
@@ -361,9 +379,12 @@ class FakeSession:
         config.write_text(json.dumps(node.config))
         readiness.write_text(json.dumps(node.readiness))
         script = root / 'endpoint.py'
+        volume = gpfs_volume(node.storage) if node.storage else None
         script.write_text(f'''import json, sys
+from cmw.nodes import storage
 from cmw.nodes.endpoint import serve
 from cmw.nodes.scheduler import SchedulerBackend
+storage.network_volume = lambda root: {volume!r}
 config, readiness = (json.loads(open(path).read()) for path in sys.argv[1:3])
 arguments = sys.argv[4:]
 root, queue = arguments[arguments.index('--config') + 1], arguments[arguments.index('--queue') + 1]
@@ -603,6 +624,100 @@ class SessionTransportTests(unittest.TestCase):
         stale.stdin.close()
         stale.stdout.close()
         self.assertEqual(sorted(path.name for path in self.node.config_root.iterdir()), before)
+
+
+class SessionSubmissionTests(unittest.TestCase):
+    """`cmw jobs --node ALIAS submit` over the user's master: control channel and SFTP, no host key (S04)."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.node = EnrolledNode(self.root / 'site', one_server_site(), submitting=True)
+        self.session = FakeSession(self.root, self.node)
+        self.addCleanup(self.session.close)
+        self.session.entry['read_only'] = False
+        self.uploads, self.refusing = self.root / 'sftp.log', self.root / 'sftp-fails'
+        self.sftp = self.root / 'sftp'
+        alive = json.dumps(str(self.session.alive))
+        self.sftp.write_text(f'''#!/bin/bash
+printf '%s\\n' "$*" >> {json.dumps(str(self.uploads))}
+for option in BatchMode=yes ControlMaster=no ControlPath={self.session.control_path} ProxyCommand=/usr/bin/false; do
+  [[ " $* " == *" -o $option "* ]] || exit 97
+done
+if [[ -e {json.dumps(str(self.refusing))} ]]; then
+  [[ -s {json.dumps(str(self.refusing))} ]] && rm -f {alive}
+  echo 'Connection closed' >&2; exit 255
+fi
+exec {shlex.join(local_sftp_command(self))}
+''')
+        self.sftp.chmod(0o755)
+        source = self.root / 'facts.txt'
+        source.write_text('support file\n')
+        self.request_id = uuid4().hex
+        self.spec = self.root / 'submission.json'
+        self.spec.write_text(json.dumps({
+            'schema': 1, 'request_id': self.request_id, 'node_id': self.node.config['node_id'],
+            'queue_id': self.node.config['queues']['main']['queue_id'], 'storage': 'home', 'profile': 'probe',
+            'engine': 'Probe', 'name': 'probe', 'resources': {'cpus': 1, 'memory_gib': 1, 'walltime_seconds': 60},
+            'intent': 'held', 'dependencies_complete': True,
+            'files': [{'source': str(source), 'path': 'support/facts.txt', 'role': 'support'}]}))
+        self.frontend = self.root / 'frontend'
+        connection = self.root / 'connection.json'
+        connection.write_text(json.dumps(self.session.entry))
+        self.session.alive.touch()
+        code, output = self.call('nodes', 'connect', 'cluster', '--config', str(self.frontend), '--spec', str(connection))
+        self.assertEqual(code, 0, output)
+
+    def call(self, *arguments):
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(io.StringIO()), \
+                patch('cmw.nodes.transport.SSH', str(self.session.ssh)), \
+                patch('cmw.nodes.transfer.SFTP', str(self.sftp)):
+            code = main(list(arguments))
+        return code, output.getvalue()
+
+    def jobs(self, *arguments):
+        return self.call('jobs', '--nodes-config', str(self.frontend), '--node', 'cluster', *arguments)
+
+    def test_cli_submits_to_hold_and_lists_the_job(self):
+        code, output = self.jobs('submit', '--spec', str(self.spec), '--preview')
+        self.assertEqual((code, json.loads(output)['result']['dispatch_intent']), (0, 'scheduler-owned'), output)
+        self.assertEqual((list(self.node.storage.iterdir()), self.uploads.exists()), ([], False))
+        code, output = self.jobs('submit', '--spec', str(self.spec))
+        self.assertEqual(code, 0, output)
+        job = json.loads(output)['result']['job']
+        self.assertEqual(job['status'], 'Hold')
+        self.assertEqual((Path(job['node_submission']['published_root']) / 'support/facts.txt').read_text(), 'support file\n')
+        self.assertEqual(len(self.uploads.read_text().splitlines()), 1)
+        code, output = self.jobs('submit', '--spec', str(self.spec))  # The same request again, not a second job.
+        self.assertTrue(json.loads(output)['result']['replayed'], output)
+        code, output = self.jobs('status')
+        self.assertEqual(code, 0, output)
+        self.assertIn('CMW JOBS — submitted by CMW, run by PBS · CMW Hold 1', output)
+        code, output = self.jobs('logs', job['display_id'], '--json')
+        self.assertEqual(json.loads(output)['result']['status'], 'NOT_CREATED', output)
+        code, output = self.jobs('release', job['display_id'], '--preview')
+        self.assertEqual((code, json.loads(output)['code']), (2, 'UNSUPPORTED_OPERATION'))
+        self.assertFalse((self.node.root / 'submitted').exists())
+
+    def test_upload_failure_is_auth_required_only_when_the_master_is_gone(self):
+        for master_dies, expected in ((False, 'TRANSFER_INTERRUPTED'), (True, 'AUTH_REQUIRED')):
+            with self.subTest(master_dies=master_dies):
+                self.refusing.write_text('master exits' if master_dies else '')
+                code, output = self.jobs('submit', '--spec', str(self.spec))
+                refusal = json.loads(output)
+                self.assertEqual((code, refusal['code'], 'command' in refusal), (2, expected, master_dies), output)
+        self.refusing.unlink()
+        self.session.alive.touch()
+        code, output = self.jobs('submit', '--spec', str(self.spec))  # The same request resumes and finishes.
+        self.assertEqual((code, json.loads(output)['result']['status']), (0, 'REGISTERED'), output)
+
+    def test_upload_is_not_attempted_without_a_live_master(self):
+        connection = {**self.session.entry, 'control_path': str(self.root / 'missing.sock')}
+        with patch('cmw.nodes.transfer.SFTP', str(self.sftp)), self.assertRaises(SessionRequired):
+            sftp_batch(connection, b'bye\n', cwd=self.root, timeout=5)
+        self.assertFalse(self.uploads.exists())
 
 
 def managed_row(backend, job_id, status, scheduler=None):

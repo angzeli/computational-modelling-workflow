@@ -268,6 +268,32 @@ class SessionRequired(TransportFailure):
         self.command = command
 
 
+def session_alive(alias, control_path, *, ssh=None):
+    """True only if the user's master answers on a private socket; never creates one."""
+    directory = os.path.dirname(control_path)
+    try:
+        folder, master = os.lstat(directory), os.lstat(control_path)
+    except OSError:
+        return False
+    uid = os.geteuid()
+    if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != uid or folder.st_mode & 0o077
+            or not stat.S_ISSOCK(master.st_mode) or master.st_uid != uid):
+        return False
+    from .scheduler import run_helper  # The shell helper launches the check; Python bounds its lifetime.
+    try:
+        completed = run_helper(['/bin/bash', str(SESSION_CHECK), ssh or SSH, control_path, alias], CHECK_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return completed.returncode == 0
+
+
+def require_session(connection):
+    """Refuse a session connection whose master is not alive, before any other channel is attempted (S03)."""
+    alias, control_path = connection.get('ssh_alias'), control_socket(connection.get('control_path'))
+    if not session_alive(alias, control_path):
+        raise SessionRequired(open_session_command(alias, control_path))
+
+
 class SessionTransport(ProcessTransport):
     """Connection auth mode `session` (S02/S03): every channel runs through the user's master.
 
@@ -288,23 +314,7 @@ class SessionTransport(ProcessTransport):
         self.open_command = open_session_command(self.alias, self.control_path)
 
     def master_alive(self):
-        """True only if the user's master answers on a private socket; never creates one."""
-        directory = os.path.dirname(self.control_path)
-        try:
-            folder, master = os.lstat(directory), os.lstat(self.control_path)
-        except OSError:
-            return False
-        uid = os.geteuid()
-        if (not stat.S_ISDIR(folder.st_mode) or folder.st_uid != uid or folder.st_mode & 0o077
-                or not stat.S_ISSOCK(master.st_mode) or master.st_uid != uid):
-            return False
-        from .scheduler import run_helper  # The shell helper launches the check; Python bounds its lifetime.
-        try:
-            completed = run_helper(['/bin/bash', str(SESSION_CHECK), self.ssh, self.control_path, self.alias],
-                                   CHECK_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return completed.returncode == 0
+        return session_alive(self.alias, self.control_path, ssh=self.ssh)
 
     def _start(self):
         if self.process is None and not self.master_alive():

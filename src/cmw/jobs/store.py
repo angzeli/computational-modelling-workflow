@@ -691,12 +691,21 @@ class Store:
             on_failure="pause", layout=None, role="primary", allow_auxiliary=False,
             independent=False, resource_contract=None, write_scope=None, note='', suspension_backend=None,
             progress_sources=(), remote_request=None, node_submission=None, molecular_submission=None,
-            manifest=None, admission=None):
+            manifest=None, admission=None, walltime_seconds=None, attempts_root=None):
         """Register one job; `admission` is called inside the write transaction before insertion.
 
         A node registration passes a re-read of its runtime pin: the runtime switch
         replaces that pin under the same queue write gate, so the check cannot go stale.
+
+        A scheduler-owned queue (#81) takes only its own node's submissions, each with a
+        `walltime_seconds` and an `attempts_root` on the shared storage. No other queue takes either.
         """
+        scheduled = self.scheduler is not None
+        if scheduled and (node_submission is None or walltime_seconds is None or attempts_root is None
+                          or manifest is not None or molecular_submission is not None or suspension_backend is not None):
+            raise JobsError('A PBS node queue takes only typed submissions through its endpoint, each with a walltime')
+        if not scheduled and (walltime_seconds is not None or attempts_root is not None):
+            raise JobsError('A walltime and an attempt directory apply only to a PBS node queue')
         if remote_request is not None or node_submission is not None:
             node_submission = self._prepare_node_request(remote_request, node_submission)
             previous = self.request_lookup(remote_request['request_id'])
@@ -745,6 +754,8 @@ class Store:
         resources = {"cpus": _positive(cpus, "CPUs", True), "memory_gib": _positive(memory_gib, "Memory"),
                      "mpi_ranks": _positive(mpi_ranks, "MPI ranks", True),
                      "threads_per_rank": _positive(threads_per_rank, "Threads/rank", True)}
+        if scheduled:
+            resources["walltime_seconds"] = _positive(walltime_seconds, "Walltime", True)
         scheduling = _scheduling(dict(role=role, allow_auxiliary=allow_auxiliary,
             independent=independent, resource_contract=resource_contract,
             write_scope=str(directory) if write_scope is None else write_scope), resources, directory)
@@ -808,7 +819,13 @@ class Store:
             if suspension_backend:
                 from .suspension import initial_state
                 job['suspension'] = initial_state(suspension_backend)
-            job["logs"] = {stream: str(self.root / "attempts" / job["attempt_id"] / f"{stream}.log") for stream in ("stdout", "stderr")}
+            logs = self.root / "attempts" / job["attempt_id"]
+            if scheduled:
+                # Compute nodes never open the queue root (S08): each attempt has its own directory
+                # on the storage, and each release its own `pbs-<n>` inside it. Release creates both.
+                job["attempt_directory"] = str(Path(attempts_root) / job["attempt_id"])
+                logs = Path(job["attempt_directory"]) / "pbs-1"
+            job["logs"] = {stream: str(logs / f"{stream}.log") for stream in ("stdout", "stderr")}
             self.save(con, job)
             self.event(con, number, f"Enqueued at order {job['order']}")
             if remote_request is not None:
