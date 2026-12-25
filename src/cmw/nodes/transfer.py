@@ -736,8 +736,12 @@ def run_sftp(argv, batch, *, cwd, host_key, timeout=120):
                     _error('TRANSFER_INTERRUPTED', 'SFTP timed out; incoming bytes remain unpublished; retry the same manifest')
                 for item, _ in selector.select(min(remaining, 1)):
                     if item.data == 'in':
-                        sent += os.write(item.fd, batch[sent:])
-                        if sent == len(batch):
+                        try:
+                            sent += os.write(item.fd, batch[sent:])
+                            closed = False
+                        except BrokenPipeError:
+                            closed = True  # SFTP left early; its exit status and diagnostic say why.
+                        if closed or sent == len(batch):
                             selector.unregister(process.stdin)
                             process.stdin.close()
                     else:
@@ -763,7 +767,7 @@ def run_sftp(argv, batch, *, cwd, host_key, timeout=120):
             code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
             if not verified:
                 _error('SSH_IDENTITY_UNVERIFIED', 'SFTP channel did not establish its enrolled SSH host key')
-            if code:
+            if code or sent != len(batch):
                 _error('TRANSFER_INTERRUPTED', 'SFTP failed; incoming bytes remain unpublished: ' + diagnostic.decode(errors='replace')[-2048:])
             return {'exit_code': 0, 'diagnostics': diagnostic.decode(errors='replace')[-2048:]}
     finally:

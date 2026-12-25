@@ -325,6 +325,16 @@ class TransferTests(unittest.TestCase):
         with self.assertRaisesRegex(NodeError, 'host-key fingerprint'):
             sftp_command(connection)
 
+    def test_sftp_that_exits_before_reading_its_batch_is_an_interrupted_transfer(self):
+        # Without a host key to wait for, the batch is written at once, so the client may leave first.
+        batch = b'x' * 128 * 1024  # More than a pipe holds, so the last write always finds it gone.
+        for status in (255, 0):
+            with self.subTest(status=status), self.assertRaises(NodeError) as caught:
+                run_sftp(['/bin/bash', '-c', f'sleep .2; echo gone >&2; exit {status}'], batch,
+                         cwd=self.root, host_key=None, timeout=10)
+            self.assertEqual(caught.exception.code, 'TRANSFER_INTERRUPTED')
+            self.assertIn('gone', str(caught.exception))
+
     def test_sftp_timeout_is_unpublished_and_bounded(self):
         with self.assertRaisesRegex(NodeError, 'timed out'):
             run_sftp([sys.executable, '-c', 'import time; time.sleep(2)'], b'bye\n',

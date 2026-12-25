@@ -637,7 +637,7 @@ class SessionSubmissionTests(unittest.TestCase):
         self.session = FakeSession(self.root, self.node)
         self.addCleanup(self.session.close)
         self.session.entry['read_only'] = False
-        self.uploads, self.fail = self.root / 'sftp.log', self.root / 'sftp-fails'
+        self.uploads, self.refusing = self.root / 'sftp.log', self.root / 'sftp-fails'
         self.sftp = self.root / 'sftp'
         alive = json.dumps(str(self.session.alive))
         self.sftp.write_text(f'''#!/bin/bash
@@ -645,8 +645,8 @@ printf '%s\\n' "$*" >> {json.dumps(str(self.uploads))}
 for option in BatchMode=yes ControlMaster=no ControlPath={self.session.control_path} ProxyCommand=/usr/bin/false; do
   [[ " $* " == *" -o $option "* ]] || exit 97
 done
-if [[ -e {json.dumps(str(self.fail))} ]]; then
-  [[ -s {json.dumps(str(self.fail))} ]] && rm -f {alive}
+if [[ -e {json.dumps(str(self.refusing))} ]]; then
+  [[ -s {json.dumps(str(self.refusing))} ]] && rm -f {alive}
   echo 'Connection closed' >&2; exit 255
 fi
 exec {shlex.join(local_sftp_command(self))}
@@ -704,11 +704,11 @@ exec {shlex.join(local_sftp_command(self))}
     def test_upload_failure_is_auth_required_only_when_the_master_is_gone(self):
         for master_dies, expected in ((False, 'TRANSFER_INTERRUPTED'), (True, 'AUTH_REQUIRED')):
             with self.subTest(master_dies=master_dies):
-                self.fail.write_text('master exits' if master_dies else '')
+                self.refusing.write_text('master exits' if master_dies else '')
                 code, output = self.jobs('submit', '--spec', str(self.spec))
                 refusal = json.loads(output)
                 self.assertEqual((code, refusal['code'], 'command' in refusal), (2, expected, master_dies), output)
-        self.fail.unlink()
+        self.refusing.unlink()
         self.session.alive.touch()
         code, output = self.jobs('submit', '--spec', str(self.spec))  # The same request resumes and finishes.
         self.assertEqual((code, json.loads(output)['result']['status']), (0, 'REGISTERED'), output)
