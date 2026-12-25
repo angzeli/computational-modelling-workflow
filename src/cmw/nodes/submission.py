@@ -185,6 +185,14 @@ def _scheduled(config):
     return config.get('kind') == 'pbs'
 
 
+def _working_identity(config, work):
+    """How this node pins a working directory: by device, or by statfs ID on a PBS node (S09)."""
+    if _scheduled(config):
+        return {'identity': STATFS, 'pin': pin(work, STATFS)}
+    info = work.stat()
+    return {'device': info.st_dev, 'inode': info.st_ino}
+
+
 def _require_walltime(config, spec):
     """S10: walltime is a typed resource of PBS nodes only, required there and without a default.
 
@@ -330,8 +338,7 @@ def register_held(backend, spec, request_id, job_manifest=None):
                 'manifest_digest': receipt['manifest_digest'], 'published_root': str(bundle),
                 'runtime_id': backend.config['runtime']['fingerprint'], 'target_profile_digest': stable_hash(profile),
                 'queue_state': str(backend.store.root), 'working_directory': str(actual_work),
-                'working_identity': ({'identity': STATFS, 'pin': pin(actual_work, STATFS)} if _scheduled(backend.config) else
-                                     {'device': actual_work.stat().st_dev, 'inode': actual_work.stat().st_ino})}
+                'working_identity': _working_identity(backend.config, actual_work)}
     if molecular:
         metadata['molecular_spec'] = spec
     # Recheck storage after directory preparation and immediately before the sole
@@ -369,15 +376,19 @@ def launch_blocker(job, *, final=False):
         config = load_node(binding['config_root'])
         aliases = [alias for alias, record in config['queues'].items() if record['queue_id'] == binding['queue_id']]
         _require(len(aliases) == 1, 'Original destination queue identity is ambiguous')
-        readiness = check_node(config, operation='execution', queue_alias=aliases[0],
-            profile_aliases=[binding['profile']], storage_aliases=[binding['storage_alias']])
+        if _scheduled(config):
+            readiness = check_pbs_submission(config, binding['storage_alias'], binding['profile'])
+            _require_walltime(config, {'resources': job['resources']})  # The enrolled maximum may be lower now.
+        else:
+            readiness = check_node(config, operation='execution', queue_alias=aliases[0],
+                profile_aliases=[binding['profile']], storage_aliases=[binding['storage_alias']])
         _require(readiness['ready'], 'Node readiness failed: ' + '; '.join(readiness['errors']))
         _require(config['node_id'] == binding['node_id'] and config['runtime']['fingerprint'] == binding['runtime_id'], 'Node/runtime identity changed')
         queues = [item for item in config['queues'].values() if item['queue_id'] == binding['queue_id']]
         _require(len(queues) == 1 and queues[0]['state'] == binding['queue_state'], 'Original destination queue enrollment changed')
         work = Path(binding['working_directory'])
         _require(job['cwd'] == str(work) and work.resolve(strict=True) == work and work.is_dir()
-                 and {'device': work.stat().st_dev, 'inode': work.stat().st_ino} == binding['working_identity'],
+                 and _working_identity(config, work) == binding['working_identity'],
                  'Destination working directory identity changed')
         storage = config['storages'][binding['storage_alias']]
         _require(storage['storage_id'] == binding['storage_id'], 'Storage enrollment changed')

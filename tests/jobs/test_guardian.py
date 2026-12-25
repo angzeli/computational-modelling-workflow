@@ -1,0 +1,172 @@
+"""The job-side guardian of a PBS payload (#81 S12), with real processes in this test's own session."""
+import io
+import json
+import os
+from contextlib import redirect_stderr
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cmw.jobs import anchor, guardian
+from tests.fixture_processes import register_process
+from tests.waiting import wait_for
+
+ATTEMPT = 'ab' * 16
+JOB_ID = '41.server1'
+
+
+class GuardianTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='cmw-guardian-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.directory = self.root / 'pbs-1'
+        self.directory.mkdir(mode=0o700)
+        self.starts = self.root / 'starts'
+
+    def spec(self, body, **changes):
+        """A launch specification whose payload records each start before running ``body``."""
+        script = f'echo started >> {json.dumps(str(self.starts))}\n' + body
+        value = {'schema': 1, 'attempt_id': ATTEMPT, 'submission': 1, 'directory': str(self.directory),
+                 'argv': ['/bin/bash', '-c', script], 'cwd': str(self.root), 'env': {'FIXTURE': 'value'},
+                 'stdout': str(self.directory / 'stdout.log'), 'stderr': str(self.directory / 'stderr.log'), **changes}
+        path = self.directory / guardian.SPEC
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+        return path
+
+    def start(self, spec, job_id=JOB_ID):
+        """The guardian as a job script execs it: leading its own session, with PBS's job ID."""
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, sys.path)), 'PBS_JOBID': job_id}
+        process = subprocess.Popen([sys.executable, '-B', '-P', '-m', 'cmw.jobs.guardian', str(spec)], env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+        register_process(process, role='guardian')
+        self.addCleanup(self.stop, process)
+        return process
+
+    def stop(self, process):
+        for pid in anchor.members(process.pid, session=True):  # This fixture's own session only.
+            os.kill(pid, signal.SIGKILL)
+        process.communicate(timeout=10)
+
+    def finish(self, process):
+        _, errors = process.communicate(timeout=30)
+        return process.returncode, errors.decode()
+
+    def read(self, name):
+        return json.loads((self.directory / name).read_text())
+
+    def runs(self):
+        return len(self.starts.read_text().splitlines()) if self.starts.exists() else 0
+
+    def test_exit_code_receipt_and_evidence_of_one_run(self):
+        for code in (0, 7):
+            with self.subTest(code=code):
+                body = f'ps -o pgid= -p $$ | tr -d " "; echo "$FIXTURE $CMW_JOBS_ATTEMPT_ID $PBS_JOBID $PWD"; echo oops >&2; exit {code}'
+                spec = self.spec(body)
+                process = self.start(spec)
+                self.assertEqual(self.finish(process), (code, ''))
+                self.assertEqual(self.read(guardian.RECEIPT)['exit_code'], code)
+                evidence = self.read(guardian.EVIDENCE)
+                self.assertEqual((evidence['attempt_id'], evidence['submission'], evidence['pbs_jobid']), (ATTEMPT, 1, JOB_ID))
+                # The payload has its own group inside the PBS job's session, so PBS still finds it.
+                self.assertEqual((evidence['guardian']['pid'], evidence['session']), (process.pid, process.pid))
+                self.assertNotEqual(evidence['anchor']['pid'], process.pid)
+                group, facts = (self.directory / 'stdout.log').read_text().splitlines()
+                self.assertEqual(int(group), evidence['anchor']['pid'])
+                self.assertEqual(facts, f'value {ATTEMPT} {JOB_ID} {self.root}')
+                self.assertEqual((self.directory / 'stderr.log').read_text(), 'oops\n')
+                self.assertEqual(sorted(path.name for path in self.directory.iterdir()),
+                                 ['guardian.json', 'payload-exit.json', 'spec.json', 'stderr.log', 'stdout.log'])
+                self.assertEqual(anchor.members(process.pid, session=True), [])
+                for name in (guardian.EVIDENCE, guardian.RECEIPT, 'stdout.log', 'stderr.log'):
+                    (self.directory / name).unlink()
+
+    def test_termination_reaches_the_payload_group_once(self):
+        # Only the guardian is signalled, so each TERM the payload counts was forwarded.
+        body = f'''trap 'echo term >> {json.dumps(str(self.root / "terms"))}' TERM
+touch {json.dumps(str(self.root / "ready"))}
+for i in $(seq 200); do sleep .05; [[ -e {json.dumps(str(self.root / "stop"))} ]] && exit 9; done'''
+        process = self.start(self.spec(body))
+        wait_for((self.root / 'ready').exists, timeout=20, what='payload start')
+        process.send_signal(signal.SIGTERM)
+        wait_for((self.root / 'terms').exists, timeout=10, what='forwarded TERM')
+        process.send_signal(signal.SIGTERM)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process.wait(timeout=4 * guardian.INTERVAL)
+        (self.root / 'stop').touch()
+        self.assertEqual(self.finish(process)[0], 9)
+        self.assertEqual((self.root / 'terms').read_text(), 'term\n')
+        self.assertEqual(self.read(guardian.RECEIPT)['exit_code'], 9)
+
+    def test_release_waits_for_the_payloads_descendants(self):
+        body = f'(until [[ -e {json.dumps(str(self.root / "stop"))} ]]; do sleep .05; done) & exit 0'
+        process = self.start(self.spec(body))
+        wait_for((self.directory / guardian.RECEIPT).exists, timeout=20, what='payload receipt')
+        with self.assertRaises(subprocess.TimeoutExpired):
+            process.wait(timeout=4 * guardian.INTERVAL)
+        (self.root / 'stop').touch()
+        self.assertEqual(self.finish(process)[0], 0)
+
+    def refused(self, spec, message, *, job_id=JOB_ID, **patches):
+        """Run in this process, so that one step can be made to happen at an exact moment."""
+        errors, handlers = io.StringIO(), {item: signal.getsignal(item) for item in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            with patch.dict(os.environ, {'PBS_JOBID': job_id}), patch.multiple('cmw.jobs.guardian', INTERVAL=guardian.INTERVAL, **patches), \
+                    redirect_stderr(errors):
+                self.assertEqual(guardian.main([str(spec)]), guardian.REFUSED)
+        finally:
+            for item, handler in handlers.items():
+                signal.signal(item, handler)
+        self.assertIn(message, errors.getvalue())
+
+    def test_termination_before_go_starts_nothing(self):
+        def write_then_terminate(*arguments, **options):
+            write(*arguments, **options)
+            os.kill(os.getpid(), signal.SIGTERM)
+        write = guardian.atomic_write_bytes
+        self.refused(self.spec('exit 0'), 'before its payload started', atomic_write_bytes=write_then_terminate)
+        self.assertEqual((self.runs(), (self.directory / guardian.RECEIPT).exists()), (0, False))
+        self.assertTrue((self.directory / guardian.EVIDENCE).exists())
+
+    def test_one_submission_never_starts_its_payload_twice(self):
+        spec = self.spec('exit 0')
+        self.assertEqual(self.finish(self.start(spec))[0], 0)
+        first = (self.directory / guardian.EVIDENCE).read_bytes()
+        for job_id in (JOB_ID, '42.server1'):  # The same job rerun, and another job with this script.
+            with self.subTest(job_id=job_id):
+                self.refused(spec, 'already started', job_id=job_id)
+        (self.directory / guardian.RECEIPT).unlink()
+        # Two starts can pass the first look together; the exclusive creation still admits only one.
+        blind = type('Blind', (), {'__getattr__': lambda self, name: getattr(os, name)})()
+        blind.path = type('Path', (), {'lexists': staticmethod(lambda path: False)})
+        self.refused(spec, 'won the start', os=blind)
+        self.assertEqual((self.runs(), (self.directory / guardian.EVIDENCE).read_bytes()), (1, first))
+
+    def test_unusable_specifications_start_nothing(self):
+        good = json.loads(self.spec('exit 0').read_text())
+        path = self.directory / guardian.SPEC
+        cases = {'schema': 2, 'submission': 0, 'attempt_id': 'x', 'argv': [], 'cwd': 'relative', 'env': {'A': 1},
+                 'directory': str(self.root)}
+        for key, value in cases.items():
+            with self.subTest(key=key):
+                path.write_text(json.dumps({**good, key: value}))
+                self.refused(path, 'launch specification')
+        path.write_text(json.dumps(good))
+        self.refused(path, 'PBS_JOBID', job_id='')
+        self.refused(path, 'PBS_JOBID', job_id='1 2')
+        path.chmod(0o666)
+        self.refused(path, 'only its owner can write')
+        path.rename(self.root / 'moved')
+        path.symlink_to(self.root / 'moved')
+        self.refused(path, 'unreadable')
+        self.assertEqual((self.runs(), sorted(item.name for item in self.directory.iterdir())), (0, ['spec.json']))
+
+
+if __name__ == '__main__':
+    unittest.main()

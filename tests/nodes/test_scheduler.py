@@ -64,6 +64,9 @@ def document(ids):
             'Jobs': {job_id: JOBS[job_id] for job_id in ids if job_id in JOBS}}
 
 
+LISTING = ['-x', '-f', '-F', 'json', '1.server1']  # The one shape of a `qstat` call.
+
+
 class FakePBS:
     def __init__(self, qselect=QSELECT, qstat=None, qselect_code=0, qstat_code=0, timeout=False,
                  qselect_error=b'qselect: refused'):
@@ -392,11 +395,11 @@ class PBSNodeTests(unittest.TestCase):
         flood = self.client('qstat', 'exec yes')
         started = time.monotonic()
         with patch.object(scheduler, 'MAX_OUTPUT', 4096), self.assertRaises(NodeError) as caught:
-            scheduler._query(flood, ['-x'], scheduler.run_helper)
+            scheduler._query(flood, LISTING, scheduler.run_helper)
         self.assertIn('exceeds its bound', str(caught.exception))
         self.assertLess(time.monotonic() - started, 10)
         noisy = self.client('qselect', 'head -c 20000 /dev/zero | tr "\\0" e >&2; exit 3')
-        completed = scheduler._query(noisy, [], scheduler.run_helper)
+        completed = scheduler._query(noisy, ['-x', '-u', USER], scheduler.run_helper)
         self.assertEqual((completed.returncode, len(completed.stderr)), (3, 4096))
         with self.assertRaises(NodeError) as caught:
             own = self.client('qselect', 'exit 3')
@@ -407,7 +410,7 @@ class PBSNodeTests(unittest.TestCase):
                 scheduler._query(client, [], scheduler.run_helper)
             self.assertIn('helper refused', str(caught.exception))
         # A client's own exit 125 is its answer, not a refusal to launch it.
-        own = scheduler._query(self.client('qstat', 'echo own >&2; exit 125'), [], scheduler.run_helper)
+        own = scheduler._query(self.client('qstat', 'echo own >&2; exit 125'), LISTING, scheduler.run_helper)
         self.assertEqual((own.returncode, own.stderr), (125, b'own\n'))
 
     def test_helper_timeout_stops_the_client_process_group(self):
@@ -591,8 +594,8 @@ class SubmittingPBSNodeTests(SubmittingNodeCase):
                          'directory_device_inode', 'filesystem_id_type', 'cgroup'} <= set(facts))
 
 
-class HeldSubmissionTests(SubmittingNodeCase):
-    """Held submission on a submitting node (#81 S10): staged and registered, and PBS is never told."""
+class HeldSubmissionCase(SubmittingNodeCase):
+    """An enrolled submitting node with a backend, and requests as the frontend sends them."""
 
     def setUp(self):
         super().setUp()
@@ -646,18 +649,25 @@ class HeldSubmissionTests(SubmittingNodeCase):
         self.assertEqual(caught.exception.code, code, caught.exception)
         return str(caught.exception)
 
-    def test_capabilities_offer_submission_but_no_release_or_controller(self):
+
+class HeldSubmissionTests(HeldSubmissionCase):
+    """Held submission on a submitting node (#81 S10): staged and registered, and PBS is never told."""
+
+    def test_capabilities_offer_submission_release_and_cancel_but_no_controller(self):
         capabilities = self.backend.call('capabilities')
         validate_envelope(capabilities, 'capabilities')
         compatible_capabilities(capabilities)
         result = capabilities['result']
         self.assertEqual(result['operations'], ['capabilities', 'status', 'lookup', 'show', 'logs', 'request',
-            'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish', 'transfer.lookup'])
+            'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish', 'transfer.lookup',
+            'control.preview', 'control'])
         self.assertTrue(result['mutations_supported'])
         self.assertEqual(result['scheduler'], {'schema': 1, 'kind': 'pbs', 'read_only': False,
-            'poll_interval_seconds': 30, 'idle_exit_seconds': 120, 'max_walltime_seconds': 3600})
+            'poll_interval_seconds': 30, 'idle_exit_seconds': 120, 'max_walltime_seconds': 3600,
+            'controls': ['cancel', 'release']})
+        self.assertEqual(result['reconciliation'], {'at': 100., 'problems': []})
         self.assertIsInstance(default_backend(self.config_root, 'main'), SchedulerBackend)
-        for operation in ('control.preview', 'control', 'observe', 'progress', 'locations', 'fetch.prepare',
+        for operation in ('observe', 'progress', 'locations', 'fetch.prepare',
                           'review.start', 'successor.plan', 'doctor.inspect'):
             with self.subTest(operation=operation):
                 self.refused(lambda: self.backend.call(operation), 'UNSUPPORTED_OPERATION')

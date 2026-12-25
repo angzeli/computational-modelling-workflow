@@ -1,6 +1,7 @@
 # Scheduler-backed nodes: PBS Pro design
 
-Status: **Phases 0 and 1 implemented and Phase 1 checked live in a sandbox; no
+Status: **Phases 0 and 1 implemented and Phase 1 checked live in a sandbox;
+Phase 2 implemented against a fake PBS, with its live probe still to run; no
 production deployment.** Phase 1a (enrollment and the read-only endpoint) and
 Phase 1b (session transport and the read-only lane,
 [§8](#8-phase-1b-session-transport-and-lane)) are implemented. The read-only fact
@@ -136,7 +137,7 @@ Each phase is one PR, separately authorized, and updates
 | --- | --- | --- |
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
-| 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09; the endpoint does not offer release or cancel yet. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). Then S10–S14: release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification against a fake PBS. Then one authorized one-core, one-minute probe job in a sandbox namespace, which also confirms fact F14. | One authorized job. |
+| 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented against an executing fake PBS: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). Then one authorized one-core, one-minute probe job in a sandbox namespace, which also confirms fact F14. | One authorized job. |
 | 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, walltime-aware stop, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
@@ -255,7 +256,8 @@ executables, and a real local control socket.
   request, and it keeps no lock or transaction between requests. A reconnect that
   lands beside a stale endpoint therefore works, and the stale endpoint leaves by
   itself.
-  Each PBS client call stays bounded by its own 30 s timeout.
+  Each PBS client call stays bounded by its own timeout: 30 s, or 60 s for `qsub`
+  and 10 s for a call that reconciliation makes (Phase 2e).
 - **Adapter boundary (S07).** `state.scheduler_report` replaces Phase 1a's
   `state.pbs`: row `id` replaces `pbs_id`, report `version` replaces
   `pbs_version`, and each row gains `phase` and `elapsed`. The enrolled
@@ -272,7 +274,8 @@ executables, and a real local control socket.
   sequence numbers and sparse records.
 
 PBS specifics that remain in the adapter, outside this phase: the client
-allowlist is the basenames `qselect` and `qstat`; ownership compares the user
+allowlist is the basenames `qselect` and `qstat`, joined in Phase 2e by `qsub` and
+`qdel`, each in fixed call shapes; ownership compares the user
 part of `Job_Owner` with the endpoint's Unix user, so a site that maps names
 would hide jobs rather than show another user's; the requested and used resource
 keys are a fixed allowlist of PBS Pro names, so other resources are omitted from
@@ -356,3 +359,47 @@ the Mac lanes, because the sandbox
 registry lists only the cluster and a sandbox may not target production queues
 (D32). Production enrollment of the cluster and its registry entry are a
 separate step.
+
+## 10. Phase 2e: release, reconciliation and cancel
+
+Phase 2e implements S10–S14. The supported behaviour is described in the
+[nodes contract](../cmw-dual-node.md#releasing-and-cancelling-pbs-jobs). It
+contacts no cluster: tests run the generated job script, the guardian and the
+payload as real processes under a fake PBS
+([`fake_pbs.py`](../../tests/nodes/fake_pbs.py)), so F04, F14 and PBS's own
+handling of the payload's process group remain for the live probe.
+
+- **Submission identity (S11).** Release `n` of an attempt has its own directory
+  `pbs-<n>` on the storage and the PBS job name `cmw-<8 hex digits>-<n>`, at most
+  15 characters. Numbers are never reused. A PBS job is this submission only if
+  its name and the path in its `Output_Path` both match.
+- **Release (S10, S11).** [`pbs_jobs.py`](../../src/cmw/nodes/pbs_jobs.py) writes
+  the specification and script, commits the intent with the releasing process's
+  D34 identity, and then calls `qsub` without holding the queue. Only a failed
+  `qsub` followed by a responsive server that lists no job of that name returns
+  the job to Hold. Every other outcome without a job ID stays unconfirmed.
+- **An unconfirmed submission** is left alone while its releasing process may
+  still be inside `qsub`. Afterwards one matching PBS job is bound. More than one,
+  or still none 120 s after the submission, makes the attempt `Unknown`; a job
+  that turns up later is recorded as evidence and never adopted.
+- **Reconciliation (S13)** runs before `capabilities`, `status`, `lookup` and
+  `show` answer, at a session's first such request and then at most once per
+  poll interval. It asks for the known job IDs, not for the user's whole list. A
+  job counts as gone only when a responsive server answers `Unknown Job Id` for
+  it. A read-only connection can therefore advance stored states: the endpoint is
+  recording what PBS reports, not changing a job.
+- **Guardian (S12).** [`guardian.py`](../../src/cmw/jobs/guardian.py) keeps the
+  payload in its own process group inside the PBS job's session, and forwards
+  TERM to that group once. It creates its evidence file exclusively before GO, so
+  a job that PBS runs twice starts its payload once.
+- **Contradictions become `Unknown` (§3):** a `run_count` above 1, evidence from
+  another `PBS_JOBID`, a payload receipt without guardian evidence, or files that
+  someone else could have written. Unreadable storage changes nothing. No
+  timestamp is compared across hosts.
+- **Cancel (S14)** commits `Cancelling` and then sends `qdel`. Each later
+  reconciliation repeats it while PBS still has a current record, which covers a
+  refused `qdel` and a cancel requested before the job ID was known. PBS's grace
+  between TERM and KILL is shown as unconfirmed until the probe records it (F05).
+- **Runtime switch.** A held job still blocks it, because the job is pinned to the
+  runtime it was registered under. An `Unknown` attempt blocks it only while PBS
+  still has a current record of the job, or cannot be asked.
