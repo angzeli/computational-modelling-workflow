@@ -206,9 +206,11 @@ def validate_envelope(value, operation=None):
                     any(type(count) is not int or count < 0 for count in counts.values()) or
                     type(result.get('job_count')) is not int or sum(counts.values()) != result['job_count']):
                 raise NodeError('INVALID_RESPONSE', 'Invalid unfiltered operational counts')
-        if 'scheduler_report' in state:
-            from .scheduler_report import validate_report
+        scheduled = 'scheduler_report' in state
+        if scheduled:
+            from .scheduler_report import validate_managed, validate_report
             validate_report(state['scheduler_report'])
+        claimed = set()
         for job in state['jobs']:
             if not isinstance(job, dict) or not isinstance(job.get('name'), str) or not isinstance(job.get('status'), str):
                 raise NodeError('INVALID_RESPONSE', 'Invalid managed job row')
@@ -217,6 +219,15 @@ def validate_envelope(value, operation=None):
                 raise NodeError('INVALID_RESPONSE', 'Status row belongs to another node or queue')
             if job.get('id') != target['job_id'] or job.get('attempt_id') != target['attempt_id']:
                 raise NodeError('INVALID_RESPONSE', 'Status row identity contradicts its target')
+            if 'scheduler' in job:
+                # Scheduler facts belong only to a scheduler-backed node's CMW rows (#81 S15).
+                if not scheduled:
+                    raise NodeError('INVALID_RESPONSE', 'Scheduler facts on a node without a scheduler report')
+                bound = validate_managed(job['scheduler'])
+                if bound is not None:
+                    if bound in claimed:
+                        raise NodeError('INVALID_RESPONSE', 'Two managed rows claim one scheduler job')
+                    claimed.add(bound)
     if operation and operation.startswith('study.'):
         from .study import validate_result
         validate_result(value, operation)
