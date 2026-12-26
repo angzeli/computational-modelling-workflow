@@ -943,10 +943,11 @@ complete session drainage can resolve the hold while the anchor stays alive.
 The worker then rechecks the ordinary receipt, drainage and intent gates before
 RELEASE. It never substitutes a successful KILL outcome for that receipt.
 
-After the payload exits, its anchor ignores TERM and INT before launching the
-receipt writer. The writer inherits that protection through durable atomic
-publication, and the anchor keeps it while awaiting RELEASE. During execution
-the anchor's original traps continue to allow the payload to receive signals.
+Once it has started the payload, the anchor ignores TERM and INT, so neither can
+interrupt its wait and replace the payload's exit status. The receipt writer
+inherits that protection through durable atomic publication, and the anchor
+keeps it while awaiting RELEASE. The payload is forked under the anchor's
+original traps and therefore still receives TERM.
 
 After RELEASE, completion is a separate in-memory phase of the original worker.
 It retains the receipt and drainage evidence and retries receipt verification,

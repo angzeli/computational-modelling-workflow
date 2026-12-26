@@ -1203,9 +1203,11 @@ complete session drainage can resolve the hold while the anchor stays alive.
 The worker then rechecks the ordinary receipt, drainage and intent gates before
 RELEASE. It never substitutes a successful KILL outcome for that receipt.
 
-After payload exit, the shell ignores group TERM and INT while its receipt
-writer publishes the genuine exit status durably. It retains that protection
-until the worker verifies drainage and sends RELEASE.
+Once the payload has started, the shell ignores group TERM and INT, so neither
+can replace the payload's exit status. The payload itself still receives TERM.
+The receipt writer inherits the shell's protection while it publishes the
+genuine exit status durably, and the shell retains it until the worker verifies
+drainage and sends RELEASE.
 
 Every ownership hold has a re-evaluation driver. A read that returns, changes
 phase (`DomainPending`), or discovers superseding intent resolves or transfers

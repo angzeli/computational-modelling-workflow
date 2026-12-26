@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import psutil
+
 from cmw.jobs import anchor, guardian
 from tests.fixture_processes import register_process
 from tests.waiting import wait_for
@@ -166,6 +168,52 @@ for i in $(seq 200); do sleep .05; [[ -e {json.dumps(str(self.root / "stop"))} ]
         path.symlink_to(self.root / 'moved')
         self.refused(path, 'unreadable')
         self.assertEqual((self.runs(), sorted(item.name for item in self.directory.iterdir())), (0, ['spec.json']))
+
+
+class AnchorTests(unittest.TestCase):
+    """`payload.sh` itself, as both the local worker and the guardian launch it."""
+
+    def test_a_signal_racing_the_payloads_exit_keeps_its_real_code(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            for code in (0, 7):
+                with self.subTest(signal=signum.name, code=code):
+                    self.assertEqual(self.receipt_of_race(signum, code), code)
+
+    def receipt_of_race(self, signum, code):
+        """The receipt's exit code when the anchor sees ``signum`` and its payload's exit together."""
+        with tempfile.TemporaryDirectory(prefix='cmw-anchor-') as temporary:
+            root = Path(temporary).resolve()
+            stdout, receipt = root / 'stdout.log', root / 'payload-exit.json'
+            body = f"trap 'exit {code}' TERM; echo $$; while :; do sleep .05; done"
+            leader = anchor.launch(receipt, str(stdout), str(root / 'stderr.log'), ['/bin/bash', '-c', body],
+                                   import_path=os.pathsep.join(filter(None, sys.path)), cwd=root, env=dict(os.environ))
+            register_process(leader, role='anchor')
+            try:
+                anchor.go(leader)
+                payload = int(wait_for(lambda: stdout.exists() and stdout.read_text().strip(),
+                                       timeout=20, what='payload start'))
+                leader.send_signal(signal.SIGSTOP)
+                wait_for(lambda: psutil.Process(leader.pid).status() == psutil.STATUS_STOPPED,
+                         timeout=10, what='stopped anchor')
+                os.kill(payload, signal.SIGTERM)
+                wait_for(lambda: self.exited(payload), timeout=10, what='payload exit')
+                leader.send_signal(signum)
+                leader.send_signal(signal.SIGCONT)
+                value, _ = wait_for(lambda: anchor.read_receipt(receipt), timeout=20, what='payload receipt')
+                anchor.release(leader)
+                self.assertEqual(leader.wait(timeout=10), 0)
+                return value['exit_code']
+            finally:
+                if leader.poll() is None:
+                    os.killpg(leader.pid, signal.SIGKILL)  # The unreaped anchor pins its own group.
+                leader.communicate(timeout=10)
+
+    def exited(self, pid):
+        # macOS completes the stopped anchor's blocked waitpid, so the zombie may already be gone.
+        try:
+            return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
 
 
 if __name__ == '__main__':
