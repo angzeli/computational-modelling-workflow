@@ -17,13 +17,11 @@ IFS= read -r instruction || exit 125
 (umask 077; : >>"$stdout_path" && : >>"$stderr_path") || exit 125
 "$@" </dev/null >>"$stdout_path" 2>>"$stderr_path" &
 payload_pid=$!
+# A trapped signal interrupts wait and can lose the payload's exit code for good.
+# Ignore both only after the fork, so that the payload still receives TERM.
+trap '' TERM INT
 wait "$payload_pid"
 code=$?
-# TERM may interrupt wait while the payload is still alive.
-while kill -0 "$payload_pid" 2>/dev/null; do
-    wait "$payload_pid"
-    code=$?
-done
 # The payload has exited. Ignore TERM/INT through receipt publication and
 # RELEASE so the receipt child inherits protection and its wait is uninterrupted.
 trap '' TERM INT
