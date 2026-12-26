@@ -184,7 +184,7 @@ This table records only what bears on the decisions.
 | F02 | `-F json` is accepted. Job records include `job_state`, `substate`, `comment`, `Exit_status` (finished), `Job_Name`, `Output_Path`, `Error_Path`, `Submit_arguments`, `Resource_List`, `resources_used`, `run_count`, `Rerunable`, `queue`, `exec_host`, `stime` and `obittime`. `Variable_List` is absent from JSON and text output. `qstat -f -F json -u` prints the text table instead; `qselect -x -u` lists the user's current and history-retained IDs, which `qstat -x -f -F json <ids>` accepts. A non-login shell's PATH lacks the PBS clients. | Changes S11 (identity via `Output_Path`), S05 (two calls) and S07 (absolute paths). |
 | F03 | Job history is enabled, with a `job_history_duration` of 48 h. `qstat -x -u` lists finished jobs. | S13, §3. |
 | F04 | `man qsub` gives the `-N` format only as "Job Name", with no length. 2026-12-26: PBS kept the probe jobs' 14-character names unchanged. | S11: confirmed for CMW's names. |
-| F05 | The default queue is a routing queue; maximum walltime depends on the destination queue. The server supplies default CPUs, memory and walltime for missing values. Per-user limits on queued jobs and running CPUs exist. Users may query other users' jobs. `kill_delay` was not visible. 2026-12-26: still not visible on the destination queue. A cancelled probe job ended about 10 s after the cancel was recorded, by KILL (§11). | S10, S15; open question 3. S14: the server's setting is still unconfirmed. |
+| F05 | The default queue is a routing queue; maximum walltime depends on the destination queue. The server supplies default CPUs, memory and walltime for missing values. Per-user limits on queued jobs and running CPUs exist. Users may query other users' jobs. `kill_delay` was not visible. 2026-12-26: still not visible on the destination queue. Two cancelled probe jobs ended about 10 s and 14 s after the cancel was recorded, by KILL (§11). | S10, S15; open question 3. S14: the server's setting is still unconfirmed. |
 | F06 | Linux, with a valid 32-hex `/etc/machine-id`. Only one login node was reached. 2026-12-10: the round-robin login name resolves to four login nodes, and each has a distinct machine-id. | S04: confirmed. A master opened to the round-robin name may land on any of them, so the master and the enrolled `ssh_alias` name the pinned login node (§9). |
 | F07 | Shell CPU, memory and process limits are unlimited. The session runs in a systemd user slice with CPU and memory cgroups; their limits were not read. The site policy on long-running login processes was not read in full. | S05. |
 | F08 | The home and scratch filesystems are on the same GPFS mount. `findmnt` reports no UUID; `statfs` reports type `gpfs` and a nonzero filesystem ID. | S09 (identifier), S08. |
@@ -436,14 +436,33 @@ and raw evidence are in the owner's local notes.
    recorded. Each was found by S11's lookup, and nothing was submitted twice.
    `man qsub` says that `qsub` leaves a background process by default, which fits
    a reply whose output never closes. The helper now passes `-f`, which prevents
-   that process. The fake PBS reproduces the hang without `-f`; `-f` itself has
-   not run on the cluster.
+   that process. The fake PBS reproduces the hang without `-f`, and `-f` was
+   confirmed on the cluster the same day (extra job below).
 2. **The cancelled payload left no receipt.** The job ended about 10 s after the
    cancel was recorded, by KILL. Under the fake PBS the same payload stops on
-   TERM, and its receipt says 143. Why it did not finish stopping in that time is
+   TERM, and its receipt says 143. The extra job below did the same, and why is
    open. `Cancelled` does not depend on the receipt (S14). A later cancel mode
    that needs time to stop (Phase 4) does depend on the answer.
 
-**Not covered.** `qsub -f`, a job that reaches its walltime, the portal lane of a
-submitting node, and a runtime switch. Production enrollment of the cluster is a
+**Extra job after the fix.** Later the same day the owner authorized one more
+probe job, at commit `e4bdb66`, whose main run passed. It ran in another new
+sandbox namespace with the same enrollment settings, and a read-only watcher on
+the login node followed it.
+
+| Check | Result |
+| --- | --- |
+| `release` with `qsub -f` | The job ID was recorded 0.12 s after the intent, and the whole command took 8 s. The two releases without `-f` took about 70 s. |
+| `cancel` while it ran | `Cancelled`, exit status 137, no receipt. `qdel` took about 10 s to return, and the job ended about 14 s after the cancel was recorded (estimated from file times). |
+| Left behind | No CMW or PBS client process on the login node, and no CMW job queued or running. |
+
+Job A's receipt was written within 2.2 s of its payload's end, so 14 s would have
+been enough if TERM had reached the payload when the cancel was recorded. Either
+TERM came shortly before KILL or it did not reach the payload. The probe does not
+log signals, so these runs cannot tell which.
+
+On all three compute nodes the guardian took about 10 s to start the payload.
+That time counts against the job's walltime.
+
+**Not covered.** A job that reaches its walltime, the portal lane of a submitting
+node, and a runtime switch. Production enrollment of the cluster is a
 separate step that needs the owner's authorization.
