@@ -145,8 +145,9 @@ closes the stream.
 ### Enrolling a PBS node that can submit
 
 Issue #81 Phase 2 adds submission: a job is submitted to Hold, and released to PBS
-or cancelled from there. It has been tested against a fake PBS only; the live
-probe has not run, so no production enrollment may submit yet. Adding `state`,
+or cancelled from there. It was checked live in a sandbox with
+[two probe jobs](architecture/scheduler-nodes.md#11-phase-2-live-probe). A
+production enrollment needs the owner's separate authorization. Adding `state`,
 `storages` and `profiles` to the spec, all three together, enrolls a submitting
 node (configuration schema 4):
 
@@ -268,9 +269,11 @@ completed changes nothing and is explained under `reconciliation` in the
 **Cancel is permanent.** A held job is cancelled in the queue alone. A released job
 becomes `Cancelling` and is deleted with `qdel`, which each later pass repeats
 until PBS has ended it. PBS sends TERM and later KILL; the time between them is
-the server's setting. `Unknown` jobs cannot be cancelled or released, and block
-nothing else. Hold, move, suspend and the queue controls are refused, because PBS
-orders and runs the jobs. Jobs that CMW did not submit are never touched.
+the server's setting. A payload killed before it stopped by itself has PBS's exit
+status, such as 137, and no receipt. `Unknown` jobs cannot be cancelled or
+released, and block nothing else. Hold, move, suspend and the queue controls are
+refused, because PBS orders and runs the jobs. Jobs that CMW did not submit are
+never touched.
 
 ### Session connections
 

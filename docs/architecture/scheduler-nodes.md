@@ -1,16 +1,16 @@
 # Scheduler-backed nodes: PBS Pro design
 
-Status: **Phases 0 and 1 implemented and Phase 1 checked live in a sandbox;
-Phase 2 implemented against a fake PBS, with its live probe still to run; no
-production deployment.** Phase 1a (enrollment and the read-only endpoint) and
+Status: **Phases 0 to 2 implemented, and Phases 1 and 2 checked live in a
+sandbox; no production deployment.** Phase 1a (enrollment and the read-only endpoint) and
 Phase 1b (session transport and the read-only lane,
 [§8](#8-phase-1b-session-transport-and-lane)) are implemented. The read-only fact
 probe ran on 2026-11-20 against one login node and is summarized in
 [§6](#6-probe-results). The Phase 1 live check ran on 2026-12-10
 ([§9](#9-phase-1-live-check)) and completed F06 and F09. One defect it found,
 [#191](https://github.com/angzeli/computational-modelling-workflow/issues/191),
-was fixed and passed a live re-check the same day. F11 (reconnect) and F14 are
-still open. This
+was fixed and passed a live re-check the same day. The Phase 2 live probe ran on
+2026-12-26 ([§11](#11-phase-2-live-probe)) and completed F04 and F14. F11
+(reconnect) is still open. This
 document began as the Phase 0 deliverable of
 [issue #81](https://github.com/angzeli/computational-modelling-workflow/issues/81).
 It extends the [multi-host nodes delta specification](multi-host-nodes.md)
@@ -137,7 +137,7 @@ Each phase is one PR, separately authorized, and updates
 | --- | --- | --- |
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
-| 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented against an executing fake PBS: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). Then two authorized one-core, two-minute probe jobs in a sandbox namespace, one run to Done and one cancelled while it runs, which also confirm fact F14. | Two authorized jobs. |
+| 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). The live probe ran on 2026-12-26 with two authorized one-core, two-minute jobs in a sandbox namespace, one run to Done and one cancelled while it ran ([§11](#11-phase-2-live-probe)). | Two authorized jobs. |
 | 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, walltime-aware stop, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
@@ -183,8 +183,8 @@ This table records only what bears on the decisions.
 | F01 | PBS Pro 2026.1, with two servers. Job IDs carry the server name as a suffix. | S07, S11: job IDs are opaque strings including the suffix. |
 | F02 | `-F json` is accepted. Job records include `job_state`, `substate`, `comment`, `Exit_status` (finished), `Job_Name`, `Output_Path`, `Error_Path`, `Submit_arguments`, `Resource_List`, `resources_used`, `run_count`, `Rerunable`, `queue`, `exec_host`, `stime` and `obittime`. `Variable_List` is absent from JSON and text output. `qstat -f -F json -u` prints the text table instead; `qselect -x -u` lists the user's current and history-retained IDs, which `qstat -x -f -F json <ids>` accepts. A non-login shell's PATH lacks the PBS clients. | Changes S11 (identity via `Output_Path`), S05 (two calls) and S07 (absolute paths). |
 | F03 | Job history is enabled, with a `job_history_duration` of 48 h. `qstat -x -u` lists finished jobs. | S13, §3. |
-| F04 | `man qsub` gives the `-N` format only as "Job Name", with no length. | S11: confirm the limit with the Phase 2 probe job. |
-| F05 | The default queue is a routing queue; maximum walltime depends on the destination queue. The server supplies default CPUs, memory and walltime for missing values. Per-user limits on queued jobs and running CPUs exist. Users may query other users' jobs. `kill_delay` was not visible. | S10, S15; open question 3. S14: the grace period is still unconfirmed. |
+| F04 | `man qsub` gives the `-N` format only as "Job Name", with no length. 2026-12-26: PBS kept the probe jobs' 14-character names unchanged. | S11: confirmed for CMW's names. |
+| F05 | The default queue is a routing queue; maximum walltime depends on the destination queue. The server supplies default CPUs, memory and walltime for missing values. Per-user limits on queued jobs and running CPUs exist. Users may query other users' jobs. `kill_delay` was not visible. 2026-12-26: still not visible on the destination queue. A cancelled probe job ended about 10 s after the cancel was recorded, by KILL (§11). | S10, S15; open question 3. S14: the server's setting is still unconfirmed. |
 | F06 | Linux, with a valid 32-hex `/etc/machine-id`. Only one login node was reached. 2026-12-10: the round-robin login name resolves to four login nodes, and each has a distinct machine-id. | S04: confirmed. A master opened to the round-robin name may land on any of them, so the master and the enrolled `ssh_alias` name the pinned login node (§9). |
 | F07 | Shell CPU, memory and process limits are unlimited. The session runs in a systemd user slice with CPU and memory cgroups; their limits were not read. The site policy on long-running login processes was not read in full. | S05. |
 | F08 | The home and scratch filesystems are on the same GPFS mount. `findmnt` reports no UUID; `statfs` reports type `gpfs` and a nonzero filesystem ID. | S09 (identifier), S08. |
@@ -193,7 +193,7 @@ This table records only what bears on the decisions.
 | F11 | Partial. The user-opened master worked, and several commands ran through it with `ControlMaster=no` and `BatchMode=yes`. Through the master, `ssh -v` shows `mux_client_request_session` and no server host key. SFTP, idle lifetime and reconnect were not tested. 2026-12-10: SFTP through the master works, and the master stayed up through more than an hour of use. Closing the master and reopening it with the command CMW shows worked (§9). Reconnect after a network change was not tested. | S02, S03, S04. |
 | F12 | Remote and local UTC epochs agreed to within the 1 s resolution of the command round trip. | D25. |
 | F13 | Several VASP modules are available. No group name contains `vasp`, so how the licence is enforced is unknown. VASP was not run. | S16; open question 4. |
-| F14 | Deferred to the Phase 2 probe job. | S12. |
+| F14 | 2026-12-26, from two probe jobs on two compute nodes. The home path is the same there, with the `statfs` filesystem ID the login nodes report. `/etc/machine-id` and the kernel boot ID are readable and differ per node. `PBS_JOBID` is the ID `qsub` assigned. The payload has its own process group inside the PBS job's session, and its CPU, memory and cpuset cgroups are the job's. | S12, S09: confirmed. |
 | F15 | Finished jobs that ran have `Exit_status` 0, `substate` 92 and a comment ending "and finished". A job ended before starting had no `Exit_status`, `substate` 91, and a comment beginning "Not Running: … and terminated". `resources_used` keys are `cpupercent`, `cput`, `mem`, `ncpus`, `ngpus`, `vmem` and `walltime`. | §3, S15. |
 | F16 | `qstat -u` took 0.09 s, `qstat -B -f -F json` 0.30 s, `qstat -f -F json` for three jobs 0.49 s, and both `qselect -u` calls together 0.10 s. | S05: a 30 s poll is ample. |
 
@@ -366,8 +366,8 @@ Phase 2e implements S10–S14. The supported behaviour is described in the
 [nodes contract](../cmw-dual-node.md#releasing-and-cancelling-pbs-jobs). It
 contacts no cluster: tests run the generated job script, the guardian and the
 payload as real processes under a fake PBS
-([`fake_pbs.py`](../../tests/nodes/fake_pbs.py)), so F04, F14 and PBS's own
-handling of the payload's process group remain for the live probe.
+([`fake_pbs.py`](../../tests/nodes/fake_pbs.py)). F04, F14 and PBS's own
+handling of the payload's process group were left to the live probe (§11).
 
 - **Submission identity (S11).** Release `n` of an attempt has its own directory
   `pbs-<n>` on the storage and the PBS job name `cmw-<8 hex digits>-<n>`, at most
@@ -375,7 +375,9 @@ handling of the payload's process group remain for the live probe.
   its name and the path in its `Output_Path` both match.
 - **Release (S10, S11).** [`pbs_jobs.py`](../../src/cmw/nodes/pbs_jobs.py) writes
   the specification and script, commits the intent with the releasing process's
-  D34 identity, and then calls `qsub` without holding the queue. Only a failed
+  D34 identity, and then calls `qsub -f` without holding the queue. Without `-f`,
+  `qsub` leaves a background process that can keep the helper's output open, and
+  the reply is then lost to the timeout (§11). Only a failed
   `qsub` followed by a responsive server that lists no job of that name returns
   the job to Hold. Every other outcome without a job ID stays unconfirmed.
 - **An unconfirmed submission** is left alone while its releasing process may
@@ -399,7 +401,49 @@ handling of the payload's process group remain for the live probe.
 - **Cancel (S14)** commits `Cancelling` and then sends `qdel`. Each later
   reconciliation repeats it while PBS still has a current record, which covers a
   refused `qdel` and a cancel requested before the job ID was known. PBS's grace
-  between TERM and KILL is shown as unconfirmed until the probe records it (F05).
+  between TERM and KILL is shown as unconfirmed, because the server does not show
+  its setting (F05).
 - **Runtime switch.** A held job still blocks it, because the job is pinned to the
   runtime it was registered under. An `Unknown` attempt blocks it only while PBS
   still has a current record of the job, or cannot be asked.
+
+## 11. Phase 2 live probe
+
+The probe ran on 2026-12-26 at commit `d4dfb56`, whose main run passed, in a
+window the owner authorized and through a master the owner opened to the pinned
+login node. Both sides used a new sandbox namespace (D32). The cluster snapshot
+was installed with `pip install --no-compile` and enrolled with
+`runtime_observation_seconds: 30` and `max_walltime_seconds: 600`; the connection
+had a `timeout` of 90 s. The two submitted jobs were the authorized ones: the
+packaged probe on one core with 1 GiB and a walltime of four minutes. Site details
+and raw evidence are in the owner's local notes.
+
+| Check | Result |
+| --- | --- |
+| Home filesystem on two login nodes | The `statfs` filesystem ID and the inode were the same. The device number, which other node kinds pin, differed between them. |
+| No-replace rename on the storage | The kernel flag is refused with `EINVAL` for a new name, so publication uses its documented fallback. |
+| Schema 4 enrollment, `nodes connect`, `nodes check`, `status` | Passed, 13 s together. |
+| `submit` of both jobs, `release --preview` | Registered on Hold in 12 s each. PBS was not contacted. |
+| `release` of job A | PBS accepted it at once and started it 20 s later, but `qsub` did not return within 60 s (finding 1). The next read bound the job by name and output path. |
+| Job A | `Done`, exit code 0, from the payload's receipt and a finished PBS record. |
+| `release` of job B, then `cancel` while it ran | Bound in the same way. `cancel` took 17 s, and the job ended `Cancelled` with exit status 137 (finding 2). |
+| Left behind | No CMW or `qsub` process on the login node, and no CMW job queued or running. |
+
+**Findings.**
+
+1. **`qsub` did not return.** Both submissions were recorded as unconfirmed after
+   60 s, although PBS had created the first job in the second its release was
+   recorded. Each was found by S11's lookup, and nothing was submitted twice.
+   `man qsub` says that `qsub` leaves a background process by default, which fits
+   a reply whose output never closes. The helper now passes `-f`, which prevents
+   that process. The fake PBS reproduces the hang without `-f`; `-f` itself has
+   not run on the cluster.
+2. **The cancelled payload left no receipt.** The job ended about 10 s after the
+   cancel was recorded, by KILL. Under the fake PBS the same payload stops on
+   TERM, and its receipt says 143. Why it did not finish stopping in that time is
+   open. `Cancelled` does not depend on the receipt (S14). A later cancel mode
+   that needs time to stop (Phase 4) does depend on the answer.
+
+**Not covered.** `qsub -f`, a job that reaches its walltime, the portal lane of a
+submitting node, and a runtime switch. Production enrollment of the cluster is a
+separate step that needs the owner's authorization.

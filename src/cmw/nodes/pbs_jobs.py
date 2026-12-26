@@ -60,7 +60,7 @@ class Clients:
         return self.scheduler[name]['path']
 
     def submit(self, script):
-        return _query(self._path('qsub'), [str(script)], self.run, SUBMIT_TIMEOUT)
+        return _query(self._path('qsub'), ['-f', str(script)], self.run, SUBMIT_TIMEOUT)
 
     def delete(self, job_id):
         """Ask PBS to end one job; returns why it did not accept, or None."""
