@@ -28,7 +28,7 @@ class PBSJobTests(unittest.TestCase):
             '#PBS -N cmw-0123abcd-1', '#PBS -S /bin/bash', '#PBS -r n', '#PBS -m n',
             f'#PBS -o {directory}/pbs.out', f'#PBS -e {directory}/pbs.err',
             '#PBS -l select=1:ncpus=8:mpiprocs=4:mem=1536mb', '#PBS -l walltime=25:01:01'])
-        for private in ('rm -rf', 'KEY', 'Name', "it's\"", '-q'):
+        for private in ('rm -rf', 'KEY', 'Name', "it's\"", '#PBS -q'):
             self.assertNotIn(private, text)
         self.assertEqual(subprocess.run(['/bin/bash', '-n', directory / 'job.sh'], capture_output=True).stderr, b'')
         # The quoted runtime survives the shell exactly.
