@@ -25,8 +25,9 @@ case ${client##*/} in
     qstat)  # Full records of the named jobs, history included.
         [[ $# -ge 5 && $1 == -x && $2 == -f && $3 == -F && $4 == json ]] || refuse 'unexpected qstat arguments'
         for id in "${@:5}"; do is_id "$id" || refuse 'malformed job ID'; done ;;
-    qsub)  # One generated script; everything else is in its directives.
-        [[ $# -eq 1 && $1 == /*/pbs-*/job.sh && -f $1 && ! -L $1 && -O $1 ]] || refuse 'unexpected qsub arguments' ;;
+    qsub)  # One generated script; everything else is in its directives. Without -f, qsub leaves a
+        # background process that can keep the pipes below open long after the reply.
+        [[ $# -eq 2 && $1 == -f && $2 == /*/pbs-*/job.sh && -f $2 && ! -L $2 && -O $2 ]] || refuse 'unexpected qsub arguments' ;;
     qdel)
         { [[ $# -eq 1 ]] && is_id "$1"; } || refuse 'unexpected qdel arguments' ;;
     *) refuse 'the client is not an allowed PBS client' ;;

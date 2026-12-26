@@ -52,7 +52,11 @@ def directives(script):
     return values
 
 
-def qsub(state, faults, script):
+def qsub(state, faults, *arguments):
+    script = arguments[-1]
+    if '-f' not in arguments[:-1]:  # As PBS by default: a background process that keeps the client's output open.
+        register(state, subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],
+                                         stdin=subprocess.DEVNULL, start_new_session=True).pid)
     if faults.get('qsub') == 'refuse':  # Nothing is created.
         return fail('qsub', 'Job violates queue and/or server resource limits', 188)
     if faults.get('qsub') == 'slow':
