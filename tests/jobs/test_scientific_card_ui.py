@@ -207,6 +207,19 @@ async def scientific_card_views(root, renders=None):
                         await pilot.pause()
                         assert str(app.query_one('#progress').render()) == card
                         assert app.query_one('#progress').region == region
+                    if scenario == 'guard-warning' and size == (80, 24):
+                        message = app.query_one('#message', Static)
+                        previous_message = message.render()
+                        message.update('\n'.join(['A passing message that overflows the screen'] * 3))
+                        for _ in range(2):
+                            await pilot.pause()
+                        message.update(previous_message)
+                        for _ in range(3):
+                            app.refresh_state()
+                            app.render_progress()
+                            await pilot.pause()
+                        assert app.query_one('#progress').region == region, (scenario, size, 'layout kept after the overflow ended')
+                        assert not app.screen.show_vertical_scrollbar
                     if scenario == 'matched' and size == (140, 40):
                         capture = app.capture_copy_snapshot()
                         await pilot.press('y')

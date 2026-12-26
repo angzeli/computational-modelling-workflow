@@ -501,7 +501,8 @@ class JobsApp(LocalCatalogue, NavigationApp):
     # Consecutive bounded polls per catch-up worker run, before yielding for 50 ms.
     PROGRESS_CATCHUP_SECONDS = .1
     CSS = """
-    Screen { background: #111820; color: #d7e0e8; }
+    /* A scrollbar with a width narrows and wraps the rows, which can then keep it on screen. */
+    Screen { background: #111820; color: #d7e0e8; scrollbar-size-vertical: 0; }
     #heading { height: 1; padding: 0 1; color: #b7d8dd; text-style: bold; }
     #sharing { height: auto; max-height: 4; padding: 0 1; color: #b7d8dd; }
     #machine { height: auto; max-height: 2; padding: 0 1; color: #b7d8dd; }
