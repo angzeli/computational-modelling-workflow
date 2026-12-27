@@ -134,6 +134,18 @@ class PortalNavigationTests(unittest.IsolatedAsyncioTestCase):
                             what='Frontend condition did not become true: ' + description,
                             detail=None if diagnostics is None else lambda: 'state=' + repr(diagnostics()))
 
+    async def no_restore_due(self, app, pilot):
+        """Wait until the portal has no view restore running or still owed; scroll right after, without awaiting.
+
+        A reply drawn during a restore leaves its own restore to the next redraw.
+        Real scrolling is input and cancels a restore, but a fixture's `scroll_to`
+        is not: a restore saved before it would undo it.
+        """
+        await self.until(pilot, lambda: not app.navigation_pending()
+                         and not app.screen_stack[0]._layout_required
+                         and app.restored_layout == (app.columns, tuple(app.row_keys), app.card_height, app.viewport),
+                         'no view restore running or owed')
+
     async def position(self, app, backends, pilot, number=25, *, where='middle'):
         await self.until(pilot, lambda: len(app.rows) == 72 and not app.navigation_pending(),
                          'both nodes populated and startup restoration completed')
@@ -158,8 +170,7 @@ class PortalNavigationTests(unittest.IsolatedAsyncioTestCase):
         await self.until(pilot, lambda: app.selected_key == row_key(target)
                          and app.selected_snapshot('MINI', backends['MINI'].jobs[number - 1]) is not None,
                          'keyboard selection and scientific observation', setup_state)
-        await pilot.pause()
-        await self.until(pilot, lambda: not app.navigation_pending(), 'initial structural layout settled')
+        await self.no_restore_due(app, pilot)
         table = app.query_one('#table', DataTable)
         index = app.row_keys.index(row_key(target))
         height = table.scrollable_content_region.height - table.header_height
@@ -386,7 +397,7 @@ class PortalNavigationTests(unittest.IsolatedAsyncioTestCase):
                     await self.until(pilot, lambda: app.selected_key == row_key(target)
                                      and app.selected_snapshot(*app.selected()) is not None
                                      and not app.navigation_pending(), 'selected fixture observation')
-                    await pilot.pause()
+                    await self.no_restore_due(app, pilot)
                     table = app.query_one('#table', DataTable)
                     offset = 0 if where == 'top' else table.scrollable_content_region.height + 15
                     table.scroll_to(y=table.cursor_row - offset, animate=False, immediate=True)
