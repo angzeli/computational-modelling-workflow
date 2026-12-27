@@ -2,7 +2,9 @@
 
 The [CI tier contract](../../docs/development/ci-tiers.md) defines scheduling and
 coverage. [paths.json](paths.json) is the single path-policy source; [plan.py](plan.py)
-selects jobs. This guide contains implementation detail, not additional merge gates.
+selects jobs. [qualification.py](qualification.py) reports whether a commit passed a
+full run, and lets the nightly skip one that did; it needs an authenticated `gh`.
+This guide contains implementation detail, not additional merge gates.
 
 ## Suite and matrix runners
 
