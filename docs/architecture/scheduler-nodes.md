@@ -457,8 +457,18 @@ the login node followed it.
 
 Job A's receipt was written within 2.2 s of its payload's end, so 14 s would have
 been enough if TERM had reached the payload when the cancel was recorded. Either
-TERM came shortly before KILL or it did not reach the payload. The probe does not
-log signals, so these runs cannot tell which.
+TERM came shortly before KILL or it did not reach the payload. The probe did not
+log signals then, so these runs cannot tell which.
+
+**Likely cause, not confirmed on the cluster.** In the public OpenPBS source
+(`req_signaljob` and `terminate_job` in `src/resmom/requests.c`), a delete first
+runs the site's `execjob_preterm` hooks and only then sends TERM. The time of KILL
+is counted from a clock read before those hooks. A hook that takes as long as the
+kill delay therefore leaves almost no time between TERM and KILL. That fits `qdel`
+returning after 10 s and both jobs ending soon after. Locally, KILL sent together
+with TERM gives the same result, exit status 137 without a receipt, while a gap of
+0.1 s already leaves one. Whether this site has such a hook is unknown. The probe
+now prints `term_received_at`, so the next authorized cancel can settle it.
 
 On all three compute nodes the guardian took about 10 s to start the payload.
 That time counts against the job's walltime.
