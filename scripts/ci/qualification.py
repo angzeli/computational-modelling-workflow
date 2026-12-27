@@ -58,20 +58,21 @@ def commit_verdict(verdicts):
     return 'NOT_RUN'
 
 
-def api(path):
-    result = subprocess.run(['gh', 'api', 'repos/{owner}/{repo}/actions/' + path],
-                            check=True, capture_output=True, text=True, timeout=20)
-    return json.loads(result.stdout)
+def api(path, key):
+    """Return the entries under key from every page; skipped nightlies add up."""
+    result = subprocess.run(['gh', 'api', '--paginate', '--slurp', 'repos/{owner}/{repo}/actions/' + path],
+                            check=True, capture_output=True, text=True, timeout=60)
+    return [entry for page in json.loads(result.stdout) for entry in page[key]]
 
 
 def main_runs(sha):
     """Push and nightly runs of this commit on main, oldest first."""
-    runs = api(f'workflows/{WORKFLOW}/runs?head_sha={sha}&branch=main&per_page=100')['workflow_runs']
+    runs = api(f'workflows/{WORKFLOW}/runs?head_sha={sha}&branch=main&per_page=100', 'workflow_runs')
     return [run for run in reversed(runs) if run['event'] in {'push', 'schedule'}]
 
 
 def run_jobs(run):
-    return api(f'runs/{run["id"]}/jobs?per_page=100')['jobs']
+    return api(f'runs/{run["id"]}/jobs?per_page=100', 'jobs')
 
 
 def nightly(sha):

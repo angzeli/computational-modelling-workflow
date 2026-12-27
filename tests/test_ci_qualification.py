@@ -77,11 +77,11 @@ class LookupTests(unittest.TestCase):
         listed = [{'id': n, 'event': event, 'conclusion': conclusion, 'created_at': 'T', 'html_url': f'run/{n}'}
                   for n, (event, conclusion, _) in enumerate(runs)]
 
-        def api(path):
+        def api(path, key):
             if path.startswith('workflows/'):
                 self.assertIn(f'head_sha={SHA}&branch=main', path)
-                return {'workflow_runs': listed}
-            return {'jobs': runs[int(path.split('/')[1])][2]}
+                return listed
+            return runs[int(path.split('/')[1])][2]
         text = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(text), \
                 contextlib.redirect_stderr(text), mock.patch.object(ci, 'api', side_effect=api), \
@@ -100,6 +100,23 @@ class LookupTests(unittest.TestCase):
             with self.subTest(runs=[run[:2] for run in runs]):
                 code, _, output = self.invoke(runs, '--nightly', SHA)
                 self.assertEqual((code, output), (0, f'qualified={expected}\n'))
+
+    def test_qualifying_run_on_a_later_page_is_found(self):
+        def entry(number, event):
+            return {'id': number, 'event': event, 'conclusion': 'success', 'created_at': 'T', 'html_url': f'run/{number}'}
+        pages = [{'workflow_runs': [entry(n, 'schedule') for n in range(100)]},
+                 {'workflow_runs': [entry(100, 'push')]}]
+
+        def run(command, **_):
+            self.assertEqual(command[:4], ['gh', 'api', '--paginate', '--slurp'])
+            if '/workflows/' in command[4]:
+                return mock.Mock(stdout=json.dumps(pages))
+            found = jobs() if '/runs/100/' in command[4] else SKIPPED_RUN
+            return mock.Mock(stdout=json.dumps([{'jobs': found}]))
+        with mock.patch.object(ci.subprocess, 'run', side_effect=run):
+            runs = ci.main_runs(SHA)
+            self.assertEqual(len(runs), 101)
+            self.assertEqual([r['id'] for r in runs if ci.run_verdict(ci.run_jobs(r))[0] == 'QUALIFIED'], [100])
 
     def test_nightly_runs_in_full_when_the_lookup_fails(self):
         for error in (OSError(), subprocess.TimeoutExpired('gh', 20), subprocess.CalledProcessError(1, 'gh'),
