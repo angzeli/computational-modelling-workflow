@@ -14,6 +14,7 @@ from unittest.mock import patch
 import psutil
 
 from cmw.jobs import anchor, guardian
+from cmw.jobs.runner_assets import runner_path
 from tests.fixture_processes import register_process
 from tests.waiting import wait_for
 
@@ -105,6 +106,16 @@ for i in $(seq 200); do sleep .05; [[ -e {json.dumps(str(self.root / "stop"))} ]
         self.assertEqual(self.finish(process)[0], 9)
         self.assertEqual((self.root / 'terms').read_text(), 'term\n')
         self.assertEqual(self.read(guardian.RECEIPT)['exit_code'], 9)
+
+    def test_the_probe_records_the_stop_that_ends_it(self):
+        process = self.start(self.spec('', argv=['/bin/bash', str(runner_path('pbs/probe.sh'))]))
+        output = self.directory / 'stdout.log'
+        wait_for(lambda: output.exists() and 'cgroup=' in output.read_text(), timeout=20, what='probe facts')
+        for pid in anchor.members(process.pid, session=True):  # As PBS: TERM to every process of the job's session.
+            os.kill(pid, signal.SIGTERM)
+        self.assertEqual(self.finish(process)[0], 128 + signal.SIGTERM)
+        self.assertEqual(self.read(guardian.RECEIPT)['exit_code'], 128 + signal.SIGTERM)
+        self.assertRegex(output.read_text().splitlines()[-1], r'^term_received_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
 
     def test_release_waits_for_the_payloads_descendants(self):
         body = f'(until [[ -e {json.dumps(str(self.root / "stop"))} ]]; do sleep .05; done) & exit 0'

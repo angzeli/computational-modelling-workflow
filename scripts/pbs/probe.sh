@@ -13,6 +13,15 @@ fi
 # One line per fact: a value that spans lines is joined with semicolons.
 fact() { printf '%s=%s\n' "$1" "${2//$'\n'/;}"; }
 quiet() { { "$@"; } 2>/dev/null; }
+# How long PBS leaves between TERM and KILL is open (F05), so a stop is recorded
+# with its time before the probe ends by that same signal.
+stopped() {
+  trap '' TERM
+  fact term_received_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  trap - TERM
+  kill -TERM "$$"
+}
+trap stopped TERM
 # Fields after the command name in /proc/PID/stat: state, ppid, pgrp, session.
 read -r -a process <<<"$(quiet cat "/proc/$$/stat" | sed 's/.*) //')"
 fact machine_id "$(quiet cat /etc/machine-id)"
