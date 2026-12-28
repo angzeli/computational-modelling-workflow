@@ -17,7 +17,7 @@ import sys
 from cmw.core.fsio import atomic_write_bytes, sync_directory
 from cmw.jobs import guardian
 
-SCRIPT_VERSION = 1
+SCRIPT_VERSION = 2
 SCRIPT, OUTPUT, ERRORS = 'job.sh', 'pbs.out', 'pbs.err'
 # PBS job names are kept to 15 characters: `cmw-`, eight digits, `-` and two more.
 MAX_SUBMISSIONS = 99
@@ -38,13 +38,29 @@ def _count(value, name):
     return value
 
 
+def _share(total, nodes, name):
+    if _count(total, name) % nodes:
+        raise ValueError(f'{name} must divide evenly over {nodes} nodes')
+    return total // nodes
+
+
 def select_text(resources):
-    """One chunk with everything explicit, because the server fills missing values with its own (F05)."""
-    memory = resources['memory_gib'] * 1024
-    if not float(memory).is_integer() or memory < 1:
-        raise ValueError('Memory must be a whole number of MiB')
-    return (f"select=1:ncpus={_count(resources['cpus'], 'CPUs')}"
-            f":mpiprocs={_count(resources.get('mpi_ranks') or 1, 'MPI ranks')}:mem={int(memory)}mb")
+    """One chunk per node with everything explicit, because the server fills missing values with its own (F05).
+
+    The resources are the whole job's; each node gets an equal share of them.
+    """
+    nodes = _count(resources.get('nodes', 1), 'Nodes')
+    memory = resources['memory_gib'] * 1024 / nodes
+    if not memory.is_integer() or memory < 1:
+        raise ValueError('Memory must be a whole number of MiB' + (f' on each of {nodes} nodes' if nodes > 1 else ''))
+    return (f"select={nodes}:ncpus={_share(resources['cpus'], nodes, 'CPUs')}"
+            f":mpiprocs={_share(resources.get('mpi_ranks') or 1, nodes, 'MPI ranks')}"
+            f":ompthreads={_count(resources.get('threads_per_rank') or 1, 'Threads per rank')}:mem={int(memory)}mb")
+
+
+def place_text(resources):
+    """Chunks may share a host unless PBS is told otherwise; one chunk needs no placement."""
+    return 'place=scatter' if resources.get('nodes', 1) > 1 else None
 
 
 def walltime_text(seconds):
@@ -68,6 +84,8 @@ def script_text(name, directory, resources, *, python, import_path):
         raise ValueError('The attempt directory cannot be written into a PBS directive')
     if any('\n' in value or '\0' in value for value in (python, import_path)):
         raise ValueError('The runtime path cannot be written into a job script')
+    place = place_text(resources)
+    place = f'#PBS -l {place}\n' if place else ''
     # The directives name no queue: routing stays with the server and its defaults.
     return f"""#!/bin/bash
 # CMW PBS job script, version {SCRIPT_VERSION} (#81 S10). Written by CMW; do not edit or submit by hand.
@@ -78,7 +96,7 @@ def script_text(name, directory, resources, *, python, import_path):
 #PBS -o {directory}/{OUTPUT}
 #PBS -e {directory}/{ERRORS}
 #PBS -l {select_text(resources)}
-#PBS -l walltime={walltime_text(resources['walltime_seconds'])}
+{place}#PBS -l walltime={walltime_text(resources['walltime_seconds'])}
 cd {directory} || exit {guardian.REFUSED}
 exec /usr/bin/env -u PYTHONHOME PYTHONPATH={shlex.quote(import_path)} \\
     {shlex.quote(python)} -B -P -m cmw.jobs.guardian {directory}/{guardian.SPEC}

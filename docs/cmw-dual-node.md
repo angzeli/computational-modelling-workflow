@@ -206,6 +206,10 @@ submission](#reviewed-held-submission) every node uses, with these differences:
 
 - `resources.walltime_seconds` is required, has no default, and may not exceed the
   enrolled `max_walltime_seconds`. Every other node kind refuses it.
+- `resources.nodes` is optional and also refused by every other node kind. Without
+  it the job has one node. `cpus`, `mpi_ranks` and `memory_gib` stay the whole
+  job's totals and must divide evenly over the nodes. The profile sets the
+  largest number; the probe runs on one node.
 - `memory_gib` must be a whole number of MiB, because PBS requests are exact.
 - The engine must be the profile's typed engine. `Probe` takes no arguments;
   selected files are staged and verified, but the probe does not read them.
@@ -239,8 +243,8 @@ cmw jobs --node ALIAS request REQUEST_ID
 ```
 
 **Release submits the job to PBS at once.** The preview shows the exact request:
-one chunk with `ncpus`, `mpiprocs` and `mem`, the walltime, no queue, not
-rerunnable. The endpoint writes a generated job script and a launch
+one chunk per node with `ncpus`, `mpiprocs`, `ompthreads` and `mem`, the
+walltime, no queue, not rerunnable. The endpoint writes a generated job script and a launch
 specification to `pbs-1/` in the job's attempt directory (`pbs-2/` for a second
 release after a refusal), records the intent, and runs `qsub` once. The script
 contains only validated numbers and paths that CMW made. `logs` reads the

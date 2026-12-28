@@ -58,7 +58,7 @@ def normalize_spec(value):
              'Name must be bounded literal text')
     resources = value['resources']
     _require(isinstance(resources, dict) and {'cpus', 'memory_gib'} <= set(resources)
-             and not set(resources) - {'cpus', 'memory_gib', 'mpi_ranks', 'threads_per_rank', 'walltime_seconds'}, 'Explicit CPU and memory resources are required')
+             and not set(resources) - {'cpus', 'memory_gib', 'mpi_ranks', 'threads_per_rank', 'walltime_seconds', 'nodes'}, 'Explicit CPU and memory resources are required')
     for key, amount in resources.items():
         _require(type(amount) in (int, float) and math.isfinite(amount) and amount > 0,
                  f'{key} must be positive and finite')
@@ -196,19 +196,25 @@ def _working_identity(config, work):
 def _require_walltime(config, spec):
     """S10: walltime is a typed resource of PBS nodes only, required there and without a default.
 
-    PBS takes a whole number of MiB, so an inexact memory request is refused
-    here rather than rounded: a held job is exactly what release will ask for.
+    `nodes` is theirs too, and optional: without it the job has one. PBS takes
+    equal chunks of whole MiB, so a request that does not divide is refused here
+    rather than rounded: a held job is exactly what release will ask for.
     """
     resources = spec['resources']
     if not _scheduled(config):
-        _require('walltime_seconds' not in resources, 'walltime_seconds applies only to a PBS node')
+        for name in ('walltime_seconds', 'nodes'):
+            _require(name not in resources, f'{name} applies only to a PBS node')
         return
     _require('native' not in spec, 'Native job manifests are not supported on a PBS node')
     _require('walltime_seconds' in resources, 'A PBS node requires walltime_seconds; it has no default')
     limit = config['scheduler']['max_walltime_seconds']
     _require(resources['walltime_seconds'] <= limit,
              f'walltime_seconds exceeds the enrolled maximum of {limit}')
-    _require(float(resources['memory_gib'] * 1024).is_integer(), 'memory_gib must be a whole number of MiB on a PBS node')
+    from .pbs_job import select_text
+    try:
+        select_text(resources)
+    except ValueError as exc:
+        _require(False, str(exc))
 
 
 def preview(config, queue, spec):
@@ -229,6 +235,8 @@ def preview(config, queue, spec):
     _require(profile['engine'] == spec['engine'], 'Submission engine differs from target runtime profile')
     _require(spec['resources']['cpus'] <= profile['max_cpus'] and spec['resources']['mpi_ranks'] <= profile['max_ranks'],
              'Requested resources exceed the pinned profile limits')
+    limit = profile.get('max_nodes', 1)  # No profile enrolls more than one yet (#81 Phase 3).
+    _require(spec['resources'].get('nodes', 1) <= limit, f'Requested nodes exceed the pinned profile limit of {limit}')
     bundle, work, native = _paths(config, spec)
     molecular = spec['engine'] in {'ORCA', 'Multiwfn'}
     if molecular:

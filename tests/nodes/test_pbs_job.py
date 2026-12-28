@@ -27,7 +27,7 @@ class PBSJobTests(unittest.TestCase):
         self.assertEqual([line for line in text.splitlines() if line.startswith('#PBS')], [
             '#PBS -N cmw-0123abcd-1', '#PBS -S /bin/bash', '#PBS -r n', '#PBS -m n',
             f'#PBS -o {directory}/pbs.out', f'#PBS -e {directory}/pbs.err',
-            '#PBS -l select=1:ncpus=8:mpiprocs=4:mem=1536mb', '#PBS -l walltime=25:01:01'])
+            '#PBS -l select=1:ncpus=8:mpiprocs=4:ompthreads=2:mem=1536mb', '#PBS -l walltime=25:01:01'])
         for private in ('rm -rf', 'KEY', 'Name', "it's\"", '#PBS -q'):
             self.assertNotIn(private, text)
         self.assertEqual(subprocess.run(['/bin/bash', '-n', directory / 'job.sh'], capture_output=True).stderr, b'')
@@ -39,6 +39,19 @@ class PBSJobTests(unittest.TestCase):
         spec = guardian.read_spec(directory / 'spec.json')
         self.assertEqual((spec['argv'], spec['env'], spec['submission']), (self.job['argv'], self.job['env'], 1))
         self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in (directory, *directory.iterdir())}, {0o700, 0o600})
+
+    def test_several_nodes_share_the_totals_equally_on_separate_hosts(self):
+        text = lambda **changes: pbs_job.script_text('cmw-0123abcd-1', '/a/pbs-1', {**RESOURCES, **changes},
+                                                     python='/py', import_path='/src')
+        self.assertEqual(text(nodes=1), text())
+        self.assertEqual([line for line in text(nodes=2).splitlines() if line.startswith('#PBS -l')], [
+            '#PBS -l select=2:ncpus=4:mpiprocs=2:ompthreads=2:mem=768mb', '#PBS -l place=scatter',
+            '#PBS -l walltime=25:01:01'])
+        for name, changes in {'cpus': {'cpus': 9, 'nodes': 2}, 'ranks': {'mpi_ranks': 3, 'nodes': 2},
+                              'memory': {'memory_gib': 1, 'nodes': 3, 'cpus': 9, 'mpi_ranks': 3},
+                              'zero': {'nodes': 0}, 'fraction': {'nodes': 1.5}, 'bool': {'nodes': True}}.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                text(**changes)
 
     def test_submission_numbers_are_never_reused(self):
         first = pbs_job.prepare(self.job, 1)[1]

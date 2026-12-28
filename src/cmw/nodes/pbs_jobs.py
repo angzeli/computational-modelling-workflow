@@ -154,7 +154,8 @@ def _release_terms(job):
     if blocker:
         return [str(blocker)], []
     resources = job['resources']
-    return [], ['Release submits this job to PBS now: ' + pbs_job.select_text(resources)
+    place = pbs_job.place_text(resources)
+    return [], ['Release submits this job to PBS now: ' + pbs_job.select_text(resources) + (f', {place}' if place else '')
                 + f", walltime {pbs_job.walltime_text(resources['walltime_seconds'])}, no queue named, not rerunnable.",
                 'PBS decides when it runs. A lost reply is looked up, never submitted again.']
 

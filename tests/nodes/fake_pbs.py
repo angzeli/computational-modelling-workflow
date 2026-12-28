@@ -52,6 +52,12 @@ def directives(script):
     return values
 
 
+def chunks(resources):
+    """The node count and per-chunk values of a `select` with equal chunks."""
+    count, *items = resources['select'].split(':')
+    return int(count), dict(item.split('=', 1) for item in items)
+
+
 def qsub(state, faults, *arguments):
     script = arguments[-1]
     if '-f' not in arguments[:-1]:  # As PBS by default: a background process that keeps the client's output open.
@@ -72,7 +78,7 @@ def qsub(state, faults, *arguments):
     record = {'Job_Name': wanted['N'], 'Job_Owner': load(state / 'user.json') + '@login1', 'job_state': 'Q',
               'substate': 10, 'queue': 'workq', 'server': SERVER, 'Output_Path': 'login1:' + wanted['o'],
               'Error_Path': 'login1:' + wanted['e'], 'Rerunable': 'False' if wanted['r'] == 'n' else 'True',
-              'Resource_List': {**wanted['l'], 'nodect': 1}, 'qtime': 'Mon Dec 14 09:00:00 2026'}
+              'Resource_List': {**wanted['l'], 'nodect': chunks(wanted['l'])[0]}, 'qtime': 'Mon Dec 14 09:00:00 2026'}
     store(state / 'jobs' / f'{job_id}.json', {'script_text': Path(script).read_text(), 'record': record})
     subprocess.Popen([sys.executable, __file__, 'mom', str(state), job_id], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
@@ -154,6 +160,10 @@ def mom(state, faults, job_id):
     register(state, os.getpid())
     environment = {'PATH': '/usr/bin:/bin', 'HOME': str(state), 'PBS_JOBID': job_id,
                    **{key: os.environ[key] for key in ('LD_LIBRARY_PATH',) if key in os.environ}}
+    count, chunk = chunks(load(path)['record']['Resource_List'])
+    nodefile = state / 'spool' / f'{job_id}.nodes'
+    nodefile.write_text(''.join(f'node{number}\n' * int(chunk['mpiprocs']) for number in range(1, count + 1)))
+    environment.update(PBS_NODEFILE=str(nodefile), OMP_NUM_THREADS=chunk.get('ompthreads', chunk['ncpus']))
     while (state / 'hold').exists() and not deleted.exists():
         time.sleep(.02)
     if deleted.exists():
