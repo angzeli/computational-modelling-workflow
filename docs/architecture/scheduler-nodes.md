@@ -138,8 +138,8 @@ Each phase is one PR, separately authorized, and updates
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
 | 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). The live probe ran on 2026-12-26 with two authorized one-core, two-minute jobs in a sandbox namespace, one run to Done and one cancelled while it ran ([§11](#11-phase-2-live-probe)). | Two authorized jobs. |
-| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: jobs over several nodes (S10), which no enrolled profile offers yet. | One authorized small fixture calculation. |
-| 4 | Later: on-cluster successor chains, STOPCAR cancel modes, walltime-aware stop, an ORCA profile, a second scheduler to test the adapter boundary. | — |
+| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), and the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR. No enrolled profile offers the last two yet. | One authorized small fixture calculation. |
+| 4 | Later: on-cluster successor chains, STOPCAR cancel modes, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
 ## 5. Fact probe checklist
 
@@ -393,7 +393,9 @@ handling of the payload's process group were left to the live probe (§11).
 - **Guardian (S12).** [`guardian.py`](../../src/cmw/jobs/guardian.py) keeps the
   payload in its own process group inside the PBS job's session, and forwards
   TERM to that group once. It creates its evidence file exclusively before GO, so
-  a job that PBS runs twice starts its payload once.
+  a job that PBS runs twice starts its payload once. It passes the payload the
+  time at which its session's first process began, `CMW_PBS_JOB_STARTED_AT`, from
+  which a payload can count its walltime.
 - **Contradictions become `Unknown` (§3):** a `run_count` above 1, evidence from
   another `PBS_JOBID`, a payload receipt without guardian evidence, or files that
   someone else could have written. Unreadable storage changes nothing. No
@@ -476,3 +478,48 @@ That time counts against the job's walltime.
 **Not covered.** A job that reaches its walltime, the portal lane of a submitting
 node, and a runtime switch. Production enrollment of the cluster is a
 separate step that needs the owner's authorization.
+
+## 12. Cluster VASP runner
+
+[`run-vasp.sh`](../../scripts/pbs/run-vasp.sh) is the packaged payload of the S16
+profile. The guardian starts it on the job's first compute node. Until that
+profile exists nothing can: node submission accepts only the Mac runner's command.
+Its Python steps are in
+[`cluster_run.py`](../../src/cmw/periodic/vasp/cluster_run.py).
+
+- **Command.** The Mac runner's options, all explicit, with `--mpi-mode pbs`.
+  `--binary` is `std` or `gam`. `--timeout` is the job's whole walltime.
+  `--stop-before` and `--abort-before` are whole seconds before its end, and zero
+  disables either. Restarting is not supported yet.
+- **Site values** (module init file, modules, launcher, VASP version and the
+  binaries' paths, sizes and SHA-256) arrive in the job's environment as one JSON
+  document, `CMW_VASP_SITE`, which the enrolled profile will fill. None is in this
+  repository.
+- **Before any module is loaded** (F10), CMW's Python checks the command, the site
+  values, the binary, that the PBS node file lists exactly the requested ranks,
+  that NCORE and KPAR equal the INCAR's (one when absent), and that `gam` has a
+  Γ-only KPOINTS. NPAR is refused. A failed check exits with status 65 and leaves no
+  run directory. It then copies the four inputs, unchanged, to a new one, and
+  refuses an INCAR or KPOINTS that was replaced after its check.
+- **The launch** runs in a subshell that alone sees the modules: `module purge`,
+  the modules, one thread, no stack limit, none of CMW's Python settings. A module
+  that did not load, a missing library or an absent launcher exits with status 66
+  before VASP starts. The library check covers the first node only.
+- **The timed stop** writes `LSTOP` for a relaxation (`NSW` above 0) and `LABORT`
+  for a single point. For a relaxation, `--abort-before` replaces an `LSTOP` that
+  VASP has not yet obeyed with `LABORT`. A STOPCAR that the runner did not write is
+  never replaced. The runner ends the timer as soon as VASP ends, because the
+  guardian keeps the nodes until the payload's group is empty.
+- **Afterwards** CMW's Python records the times and the observed version, and
+  hashes CONTCAR, CHGCAR and WAVECAR on the compute node. Hashing is skipped, with
+  a note, when it could run into the walltime. The exit status is VASP's own, or 65
+  if VASP succeeded but OUTCAR names another version than the enrolled one.
+- **At the walltime** PBS sends TERM. Once VASP has ended, the runner adds
+  `state: TERMINATED` and exits with status 143, unless PBS's KILL comes first. A
+  run that ends this way has no output hashes.
+
+The record is `RUN_METADATA.txt` in the Mac runner's form with more keys, under the
+dialect `vasp-run-metadata-cluster-v1`
+([`result_runner.py`](../../src/cmw/periodic/vasp/result_runner.py)). Its
+`source_stat` holds the `statfs` filesystem ID where the Mac's holds the device
+number. Review does not accept this dialect yet.

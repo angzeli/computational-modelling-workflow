@@ -90,6 +90,20 @@ class GuardianTests(unittest.TestCase):
                 for name in (guardian.EVIDENCE, guardian.RECEIPT, 'stdout.log', 'stderr.log'):
                     (self.directory / name).unlink()
 
+    def test_the_payload_learns_when_its_job_began_not_when_its_guardian_did(self):
+        # The job script's shell leads the session; a slow start must count against the walltime.
+        spec = self.spec('echo "$CMW_PBS_JOB_STARTED_AT"')
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, sys.path)), 'PBS_JOBID': JOB_ID}
+        shell = subprocess.Popen(['/bin/bash', '-c', 'sleep 1.5; "$@"; exit $?', 'job', sys.executable, '-B', '-P', '-m',
+                                  'cmw.jobs.guardian', str(spec)], env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        register_process(shell, role='guardian')
+        self.addCleanup(self.stop, shell)
+        began = psutil.Process(shell.pid).create_time()
+        self.assertEqual(self.finish(shell), (0, ''))
+        self.assertAlmostEqual(float((self.directory / 'stdout.log').read_text()), began, delta=.1)
+        self.assertGreater(self.read(guardian.EVIDENCE)['recorded_at'] - began, 1.4)
+
     def test_termination_reaches_the_payload_group_once(self):
         # Only the guardian is signalled, so each TERM the payload counts was forwarded.
         body = f'''trap 'echo term >> {json.dumps(str(self.root / "terms"))}' TERM
