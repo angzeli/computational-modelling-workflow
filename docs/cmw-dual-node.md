@@ -262,8 +262,8 @@ A VASP job takes the four input files and these settings:
   INCAR and never switches the binary.
 - These rules and the existing [four-file check](#reviewed-held-submission) run on the
   frontend before anything is copied or uploaded, and again on the node before the job
-  is registered. The four-file check accepts neither restarts (`ISTART`, `ICHARG`) nor
-  relaxations that change the cell (`ISIF` other than 2).
+  is registered. The four-file check does not accept restarts (`ISTART`, `ICHARG`), and
+  accepts relaxations with `ISIF` 2 or 3.
 - The preview's `scheduler_request` is exactly what release will ask PBS for.
 
 The endpoint does not offer progress, review or fetch of these jobs yet. Their files
