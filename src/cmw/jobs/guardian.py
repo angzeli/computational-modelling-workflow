@@ -23,6 +23,8 @@ import stat
 import sys
 import time
 
+import psutil
+
 from cmw.core.fsio import atomic_write_bytes, loads_strict
 
 from . import anchor
@@ -35,6 +37,7 @@ FIELDS = frozenset({'schema', 'attempt_id', 'submission', 'directory', 'argv', '
 # A scheduler job ID is opaque; it is only kept from carrying whitespace or control bytes.
 JOB_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@\[\]+-]{0,254}')
 INTERVAL = .25
+STARTED_AT = 'CMW_PBS_JOB_STARTED_AT'
 REFUSED = 125  # Like `payload.sh`: the payload never started, or its outcome is unrecorded.
 
 
@@ -81,6 +84,18 @@ def _evidence(spec, job_id, leader):
     return {'schema': SCHEMA, 'attempt_id': spec['attempt_id'], 'submission': spec['submission'],
             'pbs_jobid': job_id, 'guardian': identity(), 'anchor': identity(leader.pid),
             'session': os.getsid(0), 'recorded_at': time.time()}
+
+
+def job_started_at():
+    """When this PBS job began, by this node's clock: the birth of its session's first process.
+
+    The walltime counts from then. Python itself can take seconds to start from a
+    network filesystem, so the guardian's own start would be too late a moment.
+    """
+    try:
+        return psutil.Process(os.getsid(0)).create_time()
+    except psutil.Error:
+        return psutil.Process().create_time()
 
 
 def _retry(observe):
@@ -134,7 +149,8 @@ def run(spec_path):
     if os.path.lexists(directory / EVIDENCE) or os.path.lexists(directory / RECEIPT):
         raise GuardianRefusal('Another run of this submission already started; the payload is not started again')
     from .runtime import runtime_environment
-    environment = runtime_environment({**spec['env'], 'CMW_JOBS_ATTEMPT_ID': spec['attempt_id']})
+    environment = runtime_environment({**spec['env'], 'CMW_JOBS_ATTEMPT_ID': spec['attempt_id'],
+                                       STARTED_AT: f'{job_started_at():.3f}'})
     receipt = directory / RECEIPT
     leader = anchor.launch(receipt, spec['stdout'], spec['stderr'], spec['argv'],
                            import_path=runtime_environment()['PYTHONPATH'], cwd=spec['cwd'],

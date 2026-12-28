@@ -8,6 +8,10 @@ checkpoint files taken from ``--input``; result finalization still refuses it.
 Relocated output trees and archived copies are intentionally excluded.
 The experimental ``--binary-manifest NAME`` selection adds backend keys to the
 same record (backend_evidence.py); they are accepted only for that argv.
+
+CMW's own cluster runner (scripts/pbs/run-vasp.sh, #81) writes the same record
+with more keys. ``--mpi-mode pbs`` marks its invocation, whose options have
+their own validator. Nothing here inspects or finalizes its results yet.
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ MAX_MPI_RANKS = 16
 
 DIALECT = "vasp-run-metadata-text-v1"
 CONTROLLED_DIALECT = "vasp-run-metadata-text-v2"
+CLUSTER_DIALECT = "vasp-run-metadata-cluster-v1"
 _INPUTS = ("INCAR", "POSCAR", "POTCAR", "KPOINTS")
 # Mirrors the port runner's RESTARTS table: files copied from --input per mode.
 RESTART_FILES = {"none": (), "wavecar": ("WAVECAR",), "chgcar": ("CHGCAR",), "both": ("WAVECAR", "CHGCAR")}
@@ -45,7 +50,11 @@ _KEYS = frozenset({
 _CONTROLLED_KEYS = frozenset({"runner_metadata_version", "controlled_suspension_protocol",
     "deadline_policy", "execution_budget_seconds", "deadline_clock", "power_assertion",
     "suspension_intervals", "confirmed_suspended_seconds", "unsuspended_elapsed_seconds"})
-_REPEATED = {"state", "child_status", "staged_file", "checkpoint"}
+# The cluster runner's own facts; its record is read with _KEYS | _CLUSTER_KEYS.
+_CLUSTER_KEYS = frozenset({"runner_dialect", "pbs_jobid", "job_started_utc", "ranks_per_node", "filesystem_identity",
+    "abort_before_seconds", "launch_utc", "modules", "launcher_path", "launcher_version", "stop_request",
+    "output_file", "output_hashing", "failure"})
+_REPEATED = {"state", "child_status", "staged_file", "checkpoint", "stop_request", "output_file"}
 
 
 def validate_declaration(value):
@@ -82,12 +91,59 @@ def _timestamp(value):
     return result
 
 
-def validate_runner_argv(argv):
-    """Validate the shared managed-port invocation contract without execution."""
+def _runner_command(argv):
     _require(isinstance(argv, list) and argv and all(isinstance(a, str) and "\0" not in a for a in argv),
              "Expected an explicit runner argv list")
-    executable = _absolute(argv[0])
-    _require(executable.name == "run-vasp.sh", "Only the explicit run-vasp.sh invocation is supported")
+    _require(_absolute(argv[0]).name == "run-vasp.sh", "Only the explicit run-vasp.sh invocation is supported")
+
+
+def _runner_options(argv, pairs, flags):
+    options = {}
+    index = 1
+    while index < len(argv):
+        name = argv[index]
+        _require(name not in options, "Repeated runner arguments are ambiguous")
+        if name in flags:
+            options[name] = True
+            index += 1
+        else:
+            _require(name in pairs and index + 1 < len(argv), "Unsupported runner argument format")
+            options[name] = argv[index + 1]
+            index += 2
+    return options
+
+
+def validate_cluster_argv(argv):
+    """The cluster runner's explicit invocation: ``(options, input, output)``, numbers converted.
+
+    ``--timeout`` is the job's whole walltime. ``--stop-before`` and
+    ``--abort-before`` count back from its end, and zero disables either.
+    """
+    _runner_command(argv)
+    numbers = {"--ranks", "--ncore", "--kpar"}
+    seconds = {"--timeout", "--stop-before", "--abort-before"}
+    pairs = numbers | seconds | {"--input", "--output", "--binary", "--mpi-mode", "--restart"}
+    options = _runner_options(argv, pairs, {"--managed-foreground"})
+    _require(set(options) == pairs | {"--managed-foreground"}, "Runner invocation must explicitly record supported options")
+    _require(options["--mpi-mode"] == "pbs" and options["--restart"] == "none" and options["--binary"] in {"std", "gam"},
+             "Unsupported cluster runner mode")
+    for key in numbers:
+        _require(re.fullmatch(r"[1-9][0-9]{0,5}", options[key]) is not None, "Invalid runner parallel count")
+        options[key] = int(options[key])
+    _require(options["--ranks"] % options["--kpar"] == 0
+             and options["--ranks"] // options["--kpar"] % options["--ncore"] == 0,
+             "Unsupported runner parallel decomposition")
+    for key in seconds:
+        _require(re.fullmatch(r"0|[1-9][0-9]{0,8}", options[key]) is not None, "Runner budgets must be whole seconds")
+        options[key] = int(options[key])
+    abort, stop, timeout = (options[key] for key in ("--abort-before", "--stop-before", "--timeout"))
+    _require(stop < timeout and (abort == 0 or abort < stop), "Runner budgets must be ordered: abort, stop, timeout")
+    return options, _absolute(options["--input"]), _absolute(options["--output"])
+
+
+def validate_runner_argv(argv):
+    """Validate the shared managed-port invocation contract without execution."""
+    _runner_command(argv)
     pairs = {"--input", "--output", "--binary", "--ranks", "--ncore", "--kpar", "--mpi-mode",
              "--restart", "--timeout", "--stop-before"}
     controlled = "--controlled-suspension" in argv
@@ -98,18 +154,7 @@ def validate_runner_argv(argv):
              "The binary-manifest route is not qualified for controlled suspension")
     if manifest is not None:
         pairs = pairs | {"--binary-manifest"}
-    options = {}
-    index = 1
-    while index < len(argv):
-        name = argv[index]
-        _require(name not in options, "Repeated runner arguments are ambiguous")
-        if name in {"--managed-foreground", "--controlled-suspension"}:
-            options[name] = True
-            index += 1
-        else:
-            _require(name in pairs and index + 1 < len(argv), "Unsupported runner argument format")
-            options[name] = argv[index + 1]
-            index += 2
+    options = _runner_options(argv, pairs, {"--managed-foreground", "--controlled-suspension"})
     _require(set(options) == pairs | {"--managed-foreground"} | ({"--controlled-suspension"} if controlled else set()), "Runner invocation must explicitly record supported options")
     _require(options["--restart"] in RESTART_FILES and options["--binary"] == "std"
              and options["--mpi-mode"] in {"synthetic", "native"}, "Unsupported runner mode")
