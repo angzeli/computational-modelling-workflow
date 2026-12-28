@@ -113,7 +113,7 @@ def _note(output, *lines):
         handle.write(text.encode())
 
 
-def _settings(checked, options):
+def input_settings(checked, options):
     """INCAR and KPOINTS facts the launch depends on; the submission's own values must agree with them."""
     incar = parse_incar(checked['INCAR'].decode())
     _require(not [item for item in incar['findings'] if item['severity'] in ('error', 'unsupported')],
@@ -149,7 +149,7 @@ def stage(argv, environment=os.environ):
     ends = began + options['--timeout']
     nodes = ranks_per_node(environment.get('PBS_NODEFILE', ''), options['--ranks'])
     checked = {name: (source / name).read_bytes() for name in ('INCAR', 'KPOINTS')}
-    relaxes = _settings(checked, options)
+    relaxes = input_settings(checked, options)
     _require(file_identity(binary['path']) == binary, 'The VASP binary differs from the enrolled one')
     try:
         output.mkdir(mode=0o700)

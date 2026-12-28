@@ -404,27 +404,37 @@ def _profile(spec, runtime):
 
 
 def _pbs_profile(spec, runtime):
-    """A typed profile for a PBS node (S16): Phase 2 offers only the packaged probe.
+    """A typed profile for a PBS node (S16): the packaged probe or the packaged VASP runner.
 
     A ``Command`` profile would let a job script run anything, so PBS nodes
-    refuse it. The probe takes one CPU and no arguments; its runner and the
-    runtime launcher are pinned by statfs ID, like every PBS path.
+    refuse it. The probe takes one CPU and no arguments. The VASP profile adds
+    the site's values (``pbs_vasp``). Every file is pinned by statfs ID, like
+    every PBS path.
     """
-    _object(spec, {'engine', 'runner', 'max_cpus', 'max_ranks'}, {'engine', 'runner', 'max_cpus'}, 'PBS runner profile')
-    if spec['engine'] != 'Probe':
-        raise ValueError('PBS nodes accept only typed profiles; Phase 2 provides the packaged Probe profile')
-    if any(type(spec.get(key, 1)) is not int or spec.get(key, 1) != 1 for key in ('max_cpus', 'max_ranks')):
-        raise ValueError('The Probe profile runs one process on one CPU')
     from cmw.jobs.runner_assets import runner_dependencies, runner_path
-    if not isinstance(spec['runner'], str) or Path(runner_path(PBS_PROBE_RUNNER)).resolve() != Path(spec['runner']).resolve():
-        raise ValueError('The Probe profile requires its packaged runner')
+    from . import pbs_vasp
+    vasp = isinstance(spec, dict) and spec.get('engine') == 'VASP'
+    required = {'engine', 'runner', 'max_cpus'}
+    _object(spec, required | {'max_ranks'} | (pbs_vasp.FIELDS if vasp else set()),
+            required | (pbs_vasp.REQUIRED if vasp else set()), 'PBS runner profile')
+    if not vasp and spec['engine'] != 'Probe':
+        raise ValueError('PBS nodes accept only typed profiles: the packaged Probe and VASP runners')
+    if not vasp and any(type(spec.get(key, 1)) is not int or spec.get(key, 1) != 1 for key in ('max_cpus', 'max_ranks')):
+        raise ValueError('The Probe profile runs one process on one CPU')
+    asset = pbs_vasp.RUNNER if vasp else PBS_PROBE_RUNNER
+    if not isinstance(spec['runner'], str) or Path(runner_path(asset)).resolve() != Path(spec['runner']).resolve():
+        raise ValueError(f"The {spec['engine']} profile requires its packaged runner")
     runner = _file_identity(spec['runner'], STATFS)
     if not os.access(spec['runner'], os.X_OK):
         raise ValueError('Configured runner is not executable')
-    dependencies = sorted({item['path'] for item in runner_dependencies(PBS_PROBE_RUNNER)})
-    return {'engine': 'Probe', 'runner': spec['runner'], 'max_cpus': 1, 'max_ranks': 1,
-            'runner_identity': runner, 'dependencies': [_file_identity(path, STATFS) for path in dependencies],
-            'runtime_fingerprint': runtime['fingerprint'], 'qualification': dict(_CONFIGURED_ONLY)}
+    own, files = pbs_vasp.pin(spec) if vasp else ({'max_cpus': 1, 'max_ranks': 1}, [])
+    dependencies = sorted({item['path'] for item in runner_dependencies(asset)} | set(files))
+    profile = {'engine': spec['engine'], 'runner': spec['runner'], **own,
+               'runner_identity': runner, 'dependencies': [_file_identity(path, STATFS) for path in dependencies],
+               'runtime_fingerprint': runtime['fingerprint'], 'qualification': dict(_CONFIGURED_ONLY)}
+    if vasp:
+        pbs_vasp.check_profile(profile)
+    return profile
 
 
 def _private_root(config_root, *, create=False):
@@ -532,19 +542,24 @@ def _validate_pbs_storages(storages, state):
 
 def _validate_pbs_submission(value, state):
     """Schema 4's storage, profiles, clients and walltime limit (#81 Phase 2)."""
+    from . import pbs_vasp
     from .contracts import scheduler_max_walltime
     if value['filesystem_identity'] != STATFS:
         raise ValueError('Unsupported PBS filesystem identity')
     scheduler_max_walltime(value['scheduler']['max_walltime_seconds'])
     _validate_pbs_storages(_aliases(value['storages'], 'Storages'), state)
     for profile in _aliases(value['profiles'], 'Profiles').values():
-        _object(profile, _PBS_PROFILE_FIELDS, _PBS_PROFILE_FIELDS, 'pinned PBS runner profile')
+        vasp = isinstance(profile, dict) and profile.get('engine') == 'VASP'
+        fields = _PBS_PROFILE_FIELDS | (pbs_vasp.PINNED_FIELDS if vasp else set())
+        _object(profile, fields, fields, 'pinned PBS runner profile')
         if profile['runtime_fingerprint'] != value['runtime']['fingerprint']:
             raise ValueError('Profile runtime does not match the node pin')
-        if (profile['engine'] != 'Probe' or any(type(profile[key]) is not int or profile[key] != 1
-                                                for key in ('max_cpus', 'max_ranks'))):
+        if not vasp and (profile['engine'] != 'Probe' or any(type(profile[key]) is not int or profile[key] != 1
+                                                             for key in ('max_cpus', 'max_ranks'))):
             raise ValueError('Unsupported pinned PBS runner profile')
         _validate_pins(profile)
+        if vasp:
+            pbs_vasp.check_profile(profile)
 
 
 def _validate_pbs_config(value, *, pending_state=None):

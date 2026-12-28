@@ -19,8 +19,9 @@ from cmw.nodes.connections import read_connections, save_connection
 from cmw.nodes.identity import check_node, enroll, load_node
 from cmw.nodes.protocol import NodeError
 from cmw.nodes.runtime_switch import LOCK_NAME, switch_runtime
-from cmw.jobs.runner_assets import runner_path
+from cmw.jobs.runner_assets import file_identity, runner_path
 from cmw.nodes.storage import check_storage, identify_storage
+from tests.cluster_site import InventedSite
 from tests.nodes.test_identity import HOST, RUNTIME
 from tests.nodes.test_queue_identity import held_pbs_job
 from tests.nodes.test_scheduler import HOST as LINUX_HOST, install_tools
@@ -268,8 +269,11 @@ class PBSRuntimeSwitchTests(unittest.TestCase):
         self.assertEqual(load_node(node), {**config, 'runtime': NEW_RUNTIME})
 
     def test_a_submitting_node_repins_its_profiles_and_keeps_its_queue(self):
+        site = InventedSite(self.root / 'site')
+        self.profiles['vasp'] = {'engine': 'VASP', 'runner': str(runner_path('pbs/run-vasp.sh')), 'max_cpus': 4, **site.values()}
         node, config = self.enroll('submitting', submitting=True)
         spec = {'expected_runtime': RUNTIME['fingerprint'], 'profiles': deepcopy(self.profiles)}
+        site.tool('vasp_std', '#!/bin/bash\n# rebuilt\n')  # The switch is also where a new VASP build is pinned.
         with self.assertRaises(ValueError):
             self.switch(node, {'expected_runtime': RUNTIME['fingerprint']})
         preview = self.switch(node, spec)
@@ -278,6 +282,9 @@ class PBSRuntimeSwitchTests(unittest.TestCase):
         self.assertEqual(self.switch(node, spec, apply=True)['status'], 'SWITCHED')
         switched = load_node(node)
         self.assertEqual(switched['profiles']['probe']['runtime_fingerprint'], NEW_RUNTIME['fingerprint'])
+        pinned = {item['path']: item['sha256'] for item in switched['profiles']['vasp']['dependencies']}
+        std = site.values()['binaries']['std']
+        self.assertEqual(pinned[std], file_identity(std)['sha256'])
         for key in ('schema', 'node_id', 'queues', 'storages', 'scheduler', 'filesystem_identity',
                     'runtime_observation_seconds'):
             self.assertEqual(switched[key], config[key], key)

@@ -134,7 +134,7 @@ def preview(backend, params, target):
     _supported(action)
     state = backend.store.snapshot()
     job = _selected(backend, state['jobs'], target)
-    reasons, consequences = _release_terms(job) if action == 'release' else _cancel_terms(job)
+    reasons, consequences = _release_terms(job, _chunk(backend, job)) if action == 'release' else _cancel_terms(job)
     return {'action': action, 'target': target, 'node_id': backend.config['node_id'],
             'queue_id': backend.queue['queue_id'], 'expected_clock_id': backend.clock_id,
             'expected_revision': _revisions(state['controller'], job), 'ready': not reasons, 'reasons': reasons,
@@ -146,17 +146,21 @@ def _supported(action):
              'PBS orders and runs the jobs of this node; only release and cancel are available')
 
 
-def _release_terms(job):
+def _chunk(backend, job):
+    """What the job's enrolled profile adds to each PBS chunk; ``launch_blocker`` proves it unchanged."""
+    profile = backend.config['profiles'].get((job.get('node_submission') or {}).get('profile'), {})
+    return profile.get('chunk')
+
+
+def _release_terms(job, chunk=None):
     from .submission import launch_blocker
     if job['status'] != 'Hold':
         return ['Only a held job can be released to PBS'], []
     blocker = launch_blocker(job, final=True)
     if blocker:
         return [str(blocker)], []
-    resources = job['resources']
-    place = pbs_job.place_text(resources)
-    return [], ['Release submits this job to PBS now: ' + pbs_job.select_text(resources) + (f', {place}' if place else '')
-                + f", walltime {pbs_job.walltime_text(resources['walltime_seconds'])}, no queue named, not rerunnable.",
+    return [], ['Release submits this job to PBS now: ' + pbs_job.request_text(job['resources'], chunk)
+                + ', no queue named, not rerunnable.',
                 'PBS decides when it runs. A lost reply is looked up, never submitted again.']
 
 
@@ -243,7 +247,8 @@ def _release(backend, params, target, digest, request_id):
     store = backend.store
     job = backend._job(target)
     refused = job.get('pbs_refusals') or []
-    number, directory = pbs_job.prepare(job, 1 + max((item['number'] for item in refused), default=0))
+    number, directory = pbs_job.prepare(job, 1 + max((item['number'] for item in refused), default=0),
+                                        chunk=_chunk(backend, job))
     name = pbs_job.job_name(job['attempt_id'], number)
     committed = False
     try:

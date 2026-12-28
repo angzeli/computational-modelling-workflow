@@ -10,6 +10,7 @@ from pathlib import Path
 import stat
 import time
 
+from cmw.core.fs_identity import DEVICE, STATFS, filesystem_id, pin
 from cmw.periodic.vasp.result_runner import (
     _CONTROLLED_KEYS, _DIGEST, _INPUTS, _KEYS, _STAGED, RESTART_FILES, _parse_record, _timestamp,
 )
@@ -53,8 +54,11 @@ def prepare_vasp_input(job):
         binding.update(input=str(source), output=str(output))
         _require(source == source.resolve() and output == output.resolve(),
                  'Staging paths must be canonical without symlink traversal')
-        parent = output.parent.stat()
-        binding['parent_identity'] = [parent.st_dev, parent.st_ino]
+        # The cluster runner stages on another host, where the device number differs (#81 S09).
+        kind = STATFS if options.get('--mpi-mode') == 'pbs' else DEVICE
+        if kind != DEVICE:
+            binding['identity'] = kind
+        binding['parent_identity'] = pin(output.parent, kind, info=output.parent.stat())
         try:
             output.lstat()
         except FileNotFoundError:
@@ -63,8 +67,9 @@ def prepare_vasp_input(job):
             raise ValueError('Runner output already exists at registration; original attempt staging is unproven')
         _, observed = _snapshot(source / 'POSCAR', 'prepared POSCAR', MAX_POSCAR_BYTES)
         before = observed['stat_before']
+        filesystem = before['device'] if kind == DEVICE else filesystem_id(source / 'POSCAR')
         binding.update(sha256=observed['sha256'], bytes=observed['bytes_read'],
-                       source_stat=[before[key] for key in ('device', 'inode', 'size', 'mtime_ns')])
+                       source_stat=[filesystem, *(before[key] for key in ('inode', 'size', 'mtime_ns'))])
         restart = options.get('--restart', 'none')
         _require(restart in RESTART_FILES and '--restart-from' not in options,
                  'Restart checkpoints must come from the registered --input')
@@ -136,6 +141,7 @@ def _verified_staging(job, engine, now):
              and engine == str(job['engine']).upper() == 'VASP',
              'POSCAR registration belongs to a different attempt, engine or invocation')
     _require(not binding.get('issue'), binding.get('issue'))
+    _require('identity' not in binding, 'The staging record of a PBS job is not verified yet')
     _require(isinstance(binding.get('sha256'), str) and _DIGEST.fullmatch(binding['sha256'])
              and type(binding.get('bytes')) is int and 0 < binding['bytes'] <= MAX_POSCAR_BYTES,
              'Registered POSCAR identity is invalid')

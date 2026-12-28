@@ -14,7 +14,7 @@ from .locations import LocationDescriptor, read_location_metadata
 
 _VASP_PAIRS = frozenset({
     '--input', '--output', '--binary', '--ranks', '--ncore', '--kpar',
-    '--mpi-mode', '--restart', '--restart-from', '--timeout', '--stop-before',
+    '--mpi-mode', '--restart', '--restart-from', '--timeout', '--stop-before', '--abort-before',
     '--extra-input', '--execution-budget', '--binary-manifest',
 })
 _ORCA_PAIRS = frozenset({

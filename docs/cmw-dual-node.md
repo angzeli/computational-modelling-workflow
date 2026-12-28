@@ -175,6 +175,7 @@ node (configuration schema 4):
   is the snapshot's `cmw/_runner_assets` directory), one CPU, no arguments. It
   prints the compute-node facts the live probe records and exits after about two
   minutes, so its walltime must be longer than that.
+  A `VASP` profile runs the owner's own VASP through the packaged runner (below).
 - `scheduler` adds the pinned `qsub` and `qdel` clients and
   `max_walltime_seconds`, the longest walltime a job may request. The owner sets
   it from the cluster's queue limits: an integer from 60 to 2,678,400 (31 days).
@@ -188,6 +189,33 @@ node pins its queue database and root, its storage root and every profile file
 by `statfs` filesystem ID and inode instead. Readiness checks the queue on every
 request, the storage and profile a submission names, and all of them when the
 whole node is checked.
+
+A `VASP` profile names the packaged runner and everything about the site that it
+needs. No value has a default except `max_ranks` (`max_cpus`), `max_nodes` (1) and
+`chunk` (nothing). The names here are invented:
+
+```json
+{"engine": "VASP", "runner": "RUNNER_ASSETS/scripts/pbs/run-vasp.sh",
+ "max_cpus": 256, "max_ranks": 256, "max_nodes": 2,
+ "version": "6.4.3", "module_init": "/opt/modules/init/bash",
+ "modules": ["compiler/1.2", "mpi/3.4"], "launcher": "mpirun",
+ "binaries": {"std": "/cluster/USER/vasp/bin/vasp_std", "gam": "/cluster/USER/vasp/bin/vasp_gam"},
+ "chunk": {"cpu_kind": "invented"}}
+```
+
+- `version` is the version OUTCAR must name, 6.4.3 or 6.6.1. `binaries` holds `std`,
+  `gam` or both.
+- `module_init` is the file that defines the `module` command. `modules` are loaded
+  in this order after `module purge`, and `launcher` must then be on the `PATH`.
+- `chunk` holds at most eight fixed values that the site needs in every PBS chunk,
+  such as a CPU type. It cannot set anything that CMW sets itself.
+- The runner, `module_init` and the binaries are pinned by content and identity. If
+  one changes, for example when the site updates its module system, submissions and
+  releases are refused until the profile is pinned again. Today only a
+  [switch to another runtime](#switching-an-enrolled-nodes-runtime) or a new enrollment
+  does that.
+- These values stay in the node's private configuration. Each job gets a copy when it
+  is registered.
 
 ### Submitting to a PBS node
 
@@ -214,6 +242,33 @@ submission](#reviewed-held-submission) every node uses, with these differences:
 - The engine must be the profile's typed engine. `Probe` takes no arguments;
   selected files are staged and verified, but the probe does not read them.
 - Native job manifests are refused.
+
+A VASP job takes the four input files and these settings:
+
+```json
+{"profile": "vasp", "engine": "VASP", "name": "slab relaxation",
+ "resources": {"cpus": 256, "mpi_ranks": 256, "memory_gib": 500, "nodes": 2, "walltime_seconds": 86400},
+ "vasp": {"binary": "std", "ncore": 16, "kpar": 2, "stop_before": 3600, "abort_before": 900}}
+```
+
+- `binary`, `ncore`, `kpar` and `stop_before` are required. `stop_before` is how many
+  seconds before the walltime ends VASP is asked to stop: after the current ionic step
+  of a relaxation, after the current electronic step of a single point. Zero disables
+  it. `abort_before` is optional and for relaxations only: if that ionic step is still
+  running then, VASP is asked to stop after the current electronic step.
+- Each rank has one thread. `cpus` may exceed `mpi_ranks`, for more memory per rank.
+- `ncore` and `kpar` must equal NCORE and KPAR in the INCAR (1 when absent), and NPAR
+  is refused. `gam` needs a KPOINTS file with only the Γ point. CMW never edits the
+  INCAR and never switches the binary.
+- These rules and the existing [four-file check](#reviewed-held-submission) run on the
+  frontend before anything is copied or uploaded, and again on the node before the job
+  is registered. The four-file check accepts neither restarts (`ISTART`, `ICHARG`) nor
+  relaxations that change the cell (`ISIF` other than 2).
+- The preview's `scheduler_request` is exactly what release will ask PBS for.
+
+The endpoint does not offer progress, review or fetch of these jobs yet. Their files
+are in the job's `native` directory on the cluster, and `logs` shows the runner's own
+messages. No VASP job has run on a real cluster through this route.
 
 The job is registered on Hold in the PBS-owned queue and PBS is not contacted.
 The job's `attempt_directory` and `logs` name paths on the enrolled storage,
