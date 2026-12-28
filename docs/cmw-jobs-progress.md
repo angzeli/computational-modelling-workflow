@@ -103,7 +103,7 @@ settings remain visible even when the calculation or comparison is unsupported;
 this does not claim criterion satisfaction. A negative EDIFFG without a supported
 force/mask comparison is labelled `unapplied`; static calculations remain target N/A.
 
-Ordinary VASP 6.6.1 fixed-cell relaxation supports ISIF 0 and 2 within the existing
+Ordinary VASP 6.4.3 and 6.6.1 fixed-cell relaxation supports ISIF 0 and 2 within the existing
 electronic-mode and special-control restrictions. With a separately declared,
 validated whole-atom POSCAR mask, the compact FORCE row shows only `Fmax movable`
 and its conditional EDIFFG target. Completely fixed atoms do not control this
@@ -372,7 +372,7 @@ unit; it is not CP2K support.
 
 The adapter reuses the existing [VASP result parser](periodic/vasp-result-evidence.md)
 for numerical tokens, printed uncertainty, ordinary-mode scope and whole-atom
-force definitions. The bounded native dialect is 6.6.1 ordinary SCF static and
+force definitions. The bounded native dialects are 6.4.3 and 6.6.1 ordinary SCF static and
 fixed-cell relaxation, with DAV/RMM rows under the existing supported settings.
 This delivery uses synthetic live fixtures; it does not establish broader native
 version coverage. MD, NEB, variable-cell, hybrid/meta-GGA, noncollinear/SOC and

@@ -2,7 +2,7 @@
 
 These read-only APIs inspect existing native evidence. They neither launch VASP,
 query Jobs, finalize an artifact nor change the acceptance scope of
-`inspect-result` or the live Dashboard. V1 supports the ordinary VASP 6.6.1
+`inspect-result` or the live Dashboard, which also read 6.4.3. V1 supports the ordinary VASP 6.6.1
 static/fixed-cell DAV/RMM scope and, **for these analysis APIs only**, bounded
 HSE06 static DAV (`GGA=PE`, `AEXX=.25`, `HFSCREEN=.2`, `IALGO=38`). SOC,
 noncollinear, general hybrids, meta-GGA, response and variable-cell modes remain

@@ -145,6 +145,9 @@ class AnalysisContext:
     def scope(self) -> dict:
         segment, values = self.native(), self.settings()
         scope = _scope(segment)
+        # Result inspection also reads 6.4.3; these analyses were only checked against 6.6.1.
+        if segment["version"] != "6.6.1" and "unvalidated_version_dialect" not in scope["reasons"]:
+            scope["reasons"].append("unvalidated_version_dialect")
         if values.get("LHFCALC") is True:
             hse = (scope["calculation"] == "static" and values.get("IALGO") == 38
                    and values.get("GGA") == "PE" and values.get("AEXX") == .25

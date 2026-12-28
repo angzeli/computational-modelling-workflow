@@ -1,6 +1,6 @@
 """Streaming native VASP evidence; no acceptance thresholds or execution actions.
 
-Dialect: VASP 6.6.1 ordinary SCF Iteration i(j), DAV/RMM OSZICAR tables,
+Dialect: VASP 6.4.3 and 6.6.1 ordinary SCF Iteration i(j), DAV/RMM OSZICAR tables,
 POSITION/TOTAL-FORCE and FREE ENERGIE blocks. Unknown modes stay diagnostic.
 """
 from __future__ import annotations
@@ -17,6 +17,8 @@ from .inputs import parse_incar, parse_poscar
 from .result_sources import SnapshotReader, SourceSnapshotError
 
 PARSER_VERSION = "1"
+# Versions whose printed tables these readers were checked against. The analysis tools stay narrower.
+SUPPORTED_VERSIONS = ("6.4.3", "6.6.1")
 NUMBER = r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[EeDd][+-]?\d+)?|NaN|Inf(?:inity)?|\*+)"
 NUM = re.compile(NUMBER, re.I)
 ITERATION = re.compile(r"\bIteration\s+(\d+)\(\s*(\d+)\)")
@@ -491,7 +493,7 @@ def _scope(segment):
     values = {k: v["value"] for k, v in segment["settings"].items()}
     echoed = {k: v["value"] for k, v in segment["echoed_incar"].items()}
     reasons = []
-    if segment["version"] != "6.6.1":
+    if segment["version"] not in SUPPORTED_VERSIONS:
         reasons.append("unvalidated_version_dialect")
     for key in ("LHFCALC", "LSORBIT", "LNONCOLLINEAR"):
         if key not in values:
@@ -526,7 +528,7 @@ def inspect_result(directory, *, segment=None, stdout=None, max_bytes=None):
     """
     root = Path(directory).expanduser().absolute()
     result = {"schema_version": 1, "kind": "vasp-result-evidence", "parser": {"name": "cmw-vasp-native", "version": PARSER_VERSION,
-              "dialect": "6.6.1 ordinary DAV/RMM SCF, fixed cell"}, "run_directory": str(root),
+              "dialect": " and ".join(SUPPORTED_VERSIONS) + " ordinary DAV/RMM SCF, fixed cell"}, "run_directory": str(root),
               "sources": [], "conflicts": [], "limitations": ["No OS exit code is inferred from native output.",
               "Current input bytes alone do not prove executed input identity.",
               "Cross-file correspondence is numerical/structural evidence, not an atomic snapshot.",

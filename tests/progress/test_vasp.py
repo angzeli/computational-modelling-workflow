@@ -48,11 +48,11 @@ class VaspProgressTests(unittest.TestCase):
             handle.write(value)
 
     def test_completed_supported_values_match_batch_parser(self):
-        for algorithm in ('DAV', 'RMM'):
-            with self.subTest(algorithm=algorithm):
+        for algorithm, version in (('DAV', '6.6.1'), ('RMM', '6.6.1'), ('DAV', '6.4.3')):
+            with self.subTest(algorithm=algorithm, version=version):
                 self.service.close()
                 self.service = ObservationService()
-                snapshot = self.write(relaxation=True, evaluations=2, algorithm=algorithm,
+                snapshot = self.write(relaxation=True, evaluations=2, algorithm=algorithm, version=version,
                                       flags=((True,) * 3, (False,) * 3))
                 batch = inspect_result(self.root)
                 self.assertEqual(snapshot.status, 'OBSERVED')

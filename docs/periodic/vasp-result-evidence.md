@@ -7,12 +7,13 @@ No overall scientific acceptance is emitted without an explicit policy.
 
 ## Native dialect and modes
 
-The supported native dialect is VASP **6.6.1** ordinary self-consistent static
+The supported native dialects are VASP **6.4.3** and **6.6.1** ordinary self-consistent static
 calculations (`NSW=0`, `IBRION=-1`) and fixed-cell ionic relaxation (`ISIF=0/2`,
 `IBRION=1/2/3`). Non-spin-polarized and collinear settings (`ISPIN=1/2`), IALGO
 38/48 and DAV/RMM iteration tables are covered. The private read-only development
-sample established the DAV path in 6.6.1; RMM and collinear variants have synthetic
-coverage. Version banners alone never establish general 5.x/6.x support.
+samples established the DAV path in 6.6.1, and in 6.4.3 for a fixed-cell relaxation;
+RMM and collinear variants, and 6.4.3 static runs, have synthetic coverage only.
+Version banners alone never establish general 5.x/6.x support.
 
 Variable-cell relaxation, MD, hybrid/meta-GGA, SOC/noncollinear, response/band,
 magnetic constraints, external-force/field and machine-learned force-field modes
