@@ -69,8 +69,12 @@ not presented as verified selection or comparability.
   dataset in the same order. Collinear MAGMOM has one entry per atom; LDAUL,
   LDAUU and LDAUJ have one entry per species block, including repetitions;
   DIPOL has three components. Noncollinear/SOC arrays are unsupported. Positive
-  ionic steps with disabled ionic motion are inconsistent; other ionic modes
-  beyond explicit fixed-cell IBRION 1/2/3 and ISIF 2 are unsupported. Checkpoint
+  ionic steps with disabled ionic motion are inconsistent. Relaxation needs
+  explicit IBRION 1/2/3 and ISIF 2 (fixed cell) or 3 (the cell relaxes too); other
+  ionic modes are unsupported. With ISIF 3 a finding says what is not assessed:
+  Pulay stress, and whether ENCUT and the k-point mesh suit the final cell.
+  `cmw vasp prepare` still writes ISIF 2 only, and result review does not support
+  ISIF 3 ([scope](vasp-result-evidence.md#native-dialect-and-modes)). Checkpoint
   restart and frozen-density modes are outside this four-input contract; a warm
   restart through Jobs relies on the runner's own restart checks
   ([contract](vasp-result-evidence.md#warm-restart-through-jobs)).

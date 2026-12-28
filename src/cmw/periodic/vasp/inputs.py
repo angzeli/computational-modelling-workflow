@@ -388,8 +388,11 @@ def _cross_checks(inputs: dict, findings: list) -> None:
     if settings.get("NSW", 0) > 0:
         if settings.get("IBRION") == -1:
             findings.append(finding("cross.ionic_mode", "error", "INCAR", "Positive ionic-step request conflicts with disabled ionic updates"))
-        elif settings.get("IBRION") not in (1, 2, 3) or settings.get("ISIF") != 2:
-            findings.append(finding("incar.calculation_mode", "unsupported", "INCAR", "Only explicit fixed-cell ionic relaxation is assessed"))
+        elif settings.get("IBRION") not in (1, 2, 3) or settings.get("ISIF") not in (2, 3):
+            findings.append(finding("incar.calculation_mode", "unsupported", "INCAR", "Only explicit ionic relaxation with a fixed cell (ISIF 2) or a fully relaxed one (ISIF 3) is assessed"))
+        elif settings["ISIF"] == 3:
+            # VASP keeps the plane waves and k-points of the starting cell while the cell changes.
+            findings.append(finding("incar.cell_relaxation_unassessed", "unassessed", "INCAR", "The cell changes: Pulay stress and whether ENCUT and the k-point mesh suit the final cell are not assessed"))
     elif "NSW" not in settings:
         findings.append(finding("incar.calculation_mode_unassessed", "unassessed", "INCAR", "Calculation mode is not explicitly established; defaults are not invented"))
     if settings.get("ISTART", 0) != 0 or settings.get("ICHARG", 2) != 2:

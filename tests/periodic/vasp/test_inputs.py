@@ -220,16 +220,22 @@ class InputParserTests(unittest.TestCase):
         for text in ("line\n20\nLine-mode\nReciprocal\n", "explicit\n1\nReciprocal\n0 0 0 1\n", "auto\n0\nAuto\n10\n"):
             self.assertEqual(parse_kpoints(text)["exit_code"], 2)
 
-    def test_static_and_fixed_cell_relaxation(self):
+    def test_static_fixed_cell_and_cell_relaxation(self):
         self.assertEqual(check_input_bytes(bundle())["exit_code"], 0)
         for ibrion in (1, 2, 3):
             result = check_input_bytes(bundle(f"NSW=10; IBRION={ibrion}; ISIF=2; EDIFFG=-.03; ISTART=0; ICHARG=2"))
             self.assertEqual(result["exit_code"], 0, result)
+            result = check_input_bytes(bundle(f"NSW=10; IBRION={ibrion}; ISIF=3; EDIFFG=-.03; ISTART=0; ICHARG=2"))
+            self.assertEqual((result["exit_code"], result["status"]), (0, "valid"), result)
+            self.assert_code(result, "incar.cell_relaxation_unassessed")
         result = check_input_bytes(bundle("NSW=10; IBRION=-1"))
         self.assert_code(result, "cross.ionic_mode")
         self.assertEqual(result["exit_code"], 1)
-        result = check_input_bytes(bundle("NSW=10; IBRION=2; ISIF=3"))
-        self.assertEqual(result["exit_code"], 2)
+        # The other cell modes, an implied ISIF and molecular dynamics stay outside the checked scope.
+        for tags in ("IBRION=2; ISIF=0", "IBRION=2; ISIF=4", "IBRION=2; ISIF=7", "IBRION=2", "IBRION=0; ISIF=3"):
+            result = check_input_bytes(bundle("NSW=10; " + tags))
+            self.assert_code(result, "incar.calculation_mode")
+            self.assertEqual(result["exit_code"], 2)
 
     def test_title_does_not_define_mode(self):
         result = check_input_bytes(bundle("SYSTEM=relaxation; NSW=0; IBRION=-1; ISTART=0; ICHARG=2"))

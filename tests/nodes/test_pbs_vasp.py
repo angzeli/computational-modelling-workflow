@@ -175,7 +175,8 @@ class VaspSubmissionTests(VaspJobsCase):
                 with self.subTest(message), self.assertRaisesRegex(NodeError, message):
                     step(frontend, spec)
         self.assertEqual(list((root / 'requests').iterdir()), [])
-        spec.update(files=self.selections(KPOINTS=MESH), vasp={'binary': 'std', 'ncore': 2, 'kpar': 1, 'stop_before': 0})
+        cell = INCAR.replace('ISIF = 2', 'ISIF = 3')  # A bulk run may relax its cell as well.
+        spec.update(files=self.selections(KPOINTS=MESH, INCAR=cell), vasp={'binary': 'std', 'ncore': 2, 'kpar': 1, 'stop_before': 0})
         record, spool = client.prepare_submission(frontend, spec, root=root)
         self.assertEqual((record['spec']['vasp']['binary'], len(list(spool.glob('*.bin')))), ('std', 4))
 
