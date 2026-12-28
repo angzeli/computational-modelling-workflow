@@ -499,7 +499,8 @@ Its Python steps are in
   values, the binary, that the PBS node file lists exactly the requested ranks,
   that NCORE and KPAR equal the INCAR's (one when absent), and that `gam` has a
   Γ-only KPOINTS. NPAR is refused. A failed check exits with status 65 and leaves no
-  run directory. It then copies the four inputs, unchanged, to a new one.
+  run directory. It then copies the four inputs, unchanged, to a new one, and
+  refuses an INCAR or KPOINTS that was replaced after its check.
 - **The launch** runs in a subshell that alone sees the modules: `module purge`,
   the modules, one thread, no stack limit, none of CMW's Python settings. A module
   that did not load, a missing library or an absent launcher exits with status 66

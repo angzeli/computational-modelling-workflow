@@ -286,9 +286,18 @@ class ClusterStepTests(ClusterRunnerCase):
         # A mesh the gam binary cannot use is fine for std, and an existing run is never reused.
         points.write_text('mesh\n0\nGamma\n2 1 1\n0 0 0\n')
         plan = cluster_run.stage(self.argv(binary='std'), self.environment())
-        self.assertEqual(plan[1], self.site['binaries']['std']['path'])
+        self.assertEqual(plan['binary'], self.site['binaries']['std']['path'])
         with self.assertRaisesRegex(ValueError, 'already exists'):
             cluster_run.stage(self.argv(binary='std'), self.environment())
+
+    def test_an_input_replaced_after_its_check_is_refused(self):
+        def replace(path):  # Hashing the binary leaves time for this between the check and the copy.
+            (self.inputs / 'INCAR').write_text('NCORE = 4\nNSW = 0\n')
+            return file_identity(path)
+        with patch.object(cluster_run, 'file_identity', replace), \
+                self.assertRaisesRegex(ValueError, 'INCAR changed after it was checked'):
+            cluster_run.stage(self.argv(), self.environment())
+        self.assertEqual(self.record()[0]['state'], ['STAGING'])
 
     def test_the_command_form_is_explicit_and_separate_from_the_mac_runners(self):
         options, source, output = validate_cluster_argv(self.argv(ranks=128, ncore=16, kpar=2, stop_before=60, abort_before=30))

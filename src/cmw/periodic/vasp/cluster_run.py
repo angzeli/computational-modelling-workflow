@@ -18,6 +18,7 @@ from collections import Counter
 from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -112,9 +113,9 @@ def _note(output, *lines):
         handle.write(text.encode())
 
 
-def _settings(source, options):
+def _settings(checked, options):
     """INCAR and KPOINTS facts the launch depends on; the submission's own values must agree with them."""
-    incar = parse_incar((source / 'INCAR').read_text())
+    incar = parse_incar(checked['INCAR'].decode())
     _require(not [item for item in incar['findings'] if item['severity'] in ('error', 'unsupported')],
              'INCAR is outside the supported subset')
     settings = incar['settings']
@@ -122,7 +123,7 @@ def _settings(source, options):
     for tag, option in (('NCORE', '--ncore'), ('KPAR', '--kpar')):
         _require(settings.get(tag, 1) == options[option], f'{tag} in INCAR differs from the submission')
     if options['--binary'] == 'gam':
-        kpoints = parse_kpoints((source / 'KPOINTS').read_text())
+        kpoints = parse_kpoints(checked['KPOINTS'].decode())
         _require(_gamma_only(kpoints), 'The gam binary needs KPOINTS with only the Gamma point')
     relaxes = settings.get('NSW', 0) > 0
     _require(relaxes or not options['--abort-before'], 'A second stop applies only to a relaxation')
@@ -136,7 +137,7 @@ def _gamma_only(kpoints):
 
 
 def stage(argv, environment=os.environ):
-    """Check, copy and record; returns the lines the shell launches from."""
+    """Check, copy and record; returns what the shell launches from."""
     options, source, output = validate_cluster_argv(argv)
     site = site_settings(environment.get(SITE, ''))
     binary = site['binaries'].get(options['--binary'])
@@ -147,7 +148,8 @@ def stage(argv, environment=os.environ):
         raise ValueError('The job start time is missing; only the job-side guardian starts this runner') from exc
     ends = began + options['--timeout']
     nodes = ranks_per_node(environment.get('PBS_NODEFILE', ''), options['--ranks'])
-    relaxes = _settings(source, options)
+    checked = {name: (source / name).read_bytes() for name in ('INCAR', 'KPOINTS')}
+    relaxes = _settings(checked, options)
     _require(file_identity(binary['path']) == binary, 'The VASP binary differs from the enrolled one')
     try:
         output.mkdir(mode=0o700)
@@ -166,13 +168,16 @@ def stage(argv, environment=os.environ):
           ('filesystem_identity', STATFS))
     for name in INPUT_NAMES:
         identity, digest = _copy(source / name, output / name)
+        _require(name not in checked or digest == hashlib.sha256(checked[name]).hexdigest(),
+                 f'{name} changed after it was checked')
         _note(output, ('staged_file', f'{name}; bytes={identity[2]}; source_stat={identity}; SHA256={digest}'))
         if name == 'INCAR':
             _note(output, ('original_incar_sha256', digest), ('effective_incar_sha256', digest))
     _note(output, ('state', 'RUNNING'), ('launch_utc', _utc(time.time())))
-    moments = [ends - options[key] if options[key] else 0 for key in ('--stop-before', '--abort-before')]
-    return [output, binary['path'], site['launcher'], options['--ranks'], 'LSTOP' if relaxes else 'LABORT',
-            *(f'{moment:.3f}' if moment else 0 for moment in moments), site['module_init'], *site['modules']]
+    stop_at, abort_at = (f'{ends - options[key]:.3f}' if options[key] else 0 for key in ('--stop-before', '--abort-before'))
+    return {'output': str(output), 'binary': binary['path'], 'launcher': site['launcher'], 'ranks': options['--ranks'],
+            'stop_tag': 'LSTOP' if relaxes else 'LABORT', 'stop_at': stop_at, 'abort_at': abort_at,
+            'module_init': site['module_init'], 'modules': ' '.join(site['modules'])}  # No name holds a space.
 
 
 FOREIGN = 'kept a STOPCAR this runner did not write'
@@ -280,7 +285,7 @@ def main(arguments=None):
     step, *arguments = sys.argv[1:] if arguments is None else arguments
     try:
         if step == 'stage':
-            print('\n'.join(map(str, stage(arguments))))
+            print(json.dumps(stage(arguments)))
             return 0
         if step == 'timer':
             timer(*arguments)

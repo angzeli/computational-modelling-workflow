@@ -312,7 +312,7 @@ class DoctorTests(unittest.TestCase):
         runtime = inspect_runtime()
         self.assertIn('doctor', runtime['commands'])
         self.assertIn('MULTIWFN', runtime['scientific_grammars'])
-        self.assertEqual(len(runtime['assets']), 10)  # Includes the PBS probe runner (#81).
+        self.assertEqual(len(runtime['assets']), 11)  # Includes the PBS probe and VASP runners (#81).
         self.assertEqual(runtime['protocols']['node'], 1)
 
     def doctor_without(self, *packages):

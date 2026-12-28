@@ -11,7 +11,7 @@
 set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/runtime_python.sh"
 steps=(-B -P -m cmw.periodic.vasp.cluster_run)
-record='' stopped=0
+output='' record='' stopped=0
 
 # PBS leaves an unknown, possibly very short, time between TERM and KILL, so the
 # last line is written here rather than by another Python process.
@@ -26,19 +26,14 @@ plan=$("$PYTHON_BIN" "${steps[@]}" stage "$0" "$@")
 status=$?
 ((stopped)) && terminated
 ((status == 0)) || exit "$status"
-{
-  IFS= read -r output
-  IFS= read -r binary
-  IFS= read -r launcher
-  IFS= read -r ranks
-  IFS= read -r tag
-  IFS= read -r stop_at
-  IFS= read -r abort_at
-  IFS= read -r module_init
-  modules=()
-  while IFS= read -r name; do modules+=("$name"); done
-} <<<"$plan"
-record=$output/RUN_METADATA.txt
+cmw_json_assign - output=output binary=binary launcher=launcher ranks=ranks \
+  stop_tag=stop_tag stop_at=stop_at abort_at=abort_at \
+  module_init=module_init module_names=modules <<<"$plan"
+status=$?
+[[ -z $output ]] || record=$output/RUN_METADATA.txt
+((stopped)) && terminated # The one forwarded TERM has passed; nothing would stop VASP later.
+((status == 0)) || exit 65
+IFS=' ' read -r -a modules <<<"$module_names" # The stage step refuses names with spaces.
 
 refuse() {
   printf 'cmw-vasp: %s\n' "$1" >&2
@@ -81,7 +76,7 @@ timer=''
 if [[ $stop_at != 0 || $abort_at != 0 ]]; then
   # A plain command: a function or a list here would put a shell between this
   # script and Python, and killing that shell would leave the timer behind.
-  "$PYTHON_BIN" "${steps[@]}" timer "$output" "$tag" "$stop_at" "$abort_at" &
+  "$PYTHON_BIN" "${steps[@]}" timer "$output" "$stop_tag" "$stop_at" "$abort_at" &
   timer=$!
 fi
 while :; do
