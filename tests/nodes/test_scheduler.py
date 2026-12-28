@@ -759,6 +759,8 @@ class HeldSubmissionTests(HeldSubmissionCase):
                  'fractional walltime': {'resources': {**resources, 'walltime_seconds': 60.5}},
                  'memory below one MiB steps': {'resources': {**resources, 'memory_gib': 0.1}},
                  'two cpus': {'resources': {**resources, 'cpus': 2}},
+                 'two nodes': {'resources': {**resources, 'nodes': 2}},
+                 'no node': {'resources': {**resources, 'nodes': 0}},
                  'arguments': {'arguments': ['extra']}, 'untyped command': {'engine': 'Command'},
                  'unknown profile': {'profile': 'vasp'},
                  'progress sources': {'progress_sources': [{'role': 'x', 'path': {'run': 'x'}}]},
@@ -773,6 +775,11 @@ class HeldSubmissionTests(HeldSubmissionCase):
         self.refused(lambda: self.backend.call('submit', {'spec': self.request()}, request_id='a' * 32), 'ENDPOINT_CHANGED')
         self.assertFalse(self.namespace.exists())
         self.assertEqual(self.backend.call('status')['result']['job_count'], 0)
+
+    def test_a_given_node_count_is_recorded_and_an_absent_one_is_not_invented(self):
+        plain = self.request()
+        counted = self.request(resources={**plain['resources'], 'nodes': 1})
+        self.assertEqual([self.submit(spec)['resources'].get('nodes') for spec in (plain, counted)], [None, 1])
 
     def test_changed_storage_or_profile_refuses_submission(self):
         spec = self.request()
@@ -836,6 +843,8 @@ class HeldSubmissionTests(HeldSubmissionCase):
         local = Store(self.root / 'private' / 'local')
         with self.assertRaisesRegex(JobsError, 'only to a PBS node queue'):
             local.add(argv=['/bin/true'], cwd=self.storage, name='local', walltime_seconds=60)
+        with self.assertRaisesRegex(JobsError, 'only to a PBS node queue'):
+            local.add(argv=['/bin/true'], cwd=self.storage, name='local', nodes=2)
         self.assertFalse(local.path.exists())
 
 

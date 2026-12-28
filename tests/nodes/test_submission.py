@@ -254,12 +254,14 @@ class SubmissionEndpointTests(unittest.TestCase):
         changes = [{'resources': {'cpus': 2, 'memory_gib': 1}}, {'intent': 'run'},
             {'dependencies_complete': False}, {'arguments': [{'bundle': 'support/missing.txt'}]},
             {'arguments': [{'dependency': 0}]}, {'arguments': ['/undeclared/path']},
+            {'resources': {**spec['resources'], 'nodes': 1}},
             {'resources': {**spec['resources'], 'walltime_seconds': 60}}, {'engine': 'Probe', 'arguments': []}]
         for change in changes:
             with self.subTest(change=change), self.assertRaises(NodeError):
                 backend.call('submit.preview', {'spec': {**spec, **change}})
-        with self.assertRaisesRegex(NodeError, 'only to a PBS node'):  # No other node takes a walltime (#81).
-            backend.call('submit.preview', {'spec': {**spec, **changes[-2]}})
+        for change in changes[-3:-1]:  # No other node takes a walltime or a number of nodes (#81).
+            with self.subTest(change=change), self.assertRaisesRegex(NodeError, 'only to a PBS node'):
+                backend.call('submit.preview', {'spec': {**spec, **change}})
         self.assertFalse((node['storage'] / ('cmw-' + node['config']['node_id'])).exists())
 
     def test_read_only_connection_and_direct_transport_cannot_mutate_without_handshake(self):

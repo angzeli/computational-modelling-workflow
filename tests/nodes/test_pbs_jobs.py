@@ -30,7 +30,7 @@ class PBSJobsCase(HeldSubmissionCase):
         self.pbs = scheduler.run_helper
         self.backend = self.open()
 
-    def held(self, body=None, walltime=60):
+    def held(self, body=None, walltime=60, **resources):
         """A held job. The packaged probe sleeps two minutes, so most tests register a shorter payload."""
         spec = self.request()
         spec['resources']['walltime_seconds'] = walltime
@@ -39,6 +39,7 @@ class PBSJobsCase(HeldSubmissionCase):
             with self.backend.store.transaction() as con:
                 stored = Store.get(con, job['id'])
                 stored['argv'] = ['/bin/bash', '-c', body]
+                stored['resources'].update(resources)  # Beyond what the probe's own profile allows.
                 Store.save(con, stored)
         return self.target(job)
 
@@ -88,7 +89,7 @@ class ReleaseTests(PBSJobsCase):
         target = self.held('echo "$PBS_JOBID"; echo oops >&2; sleep .5')
         terms = self.terms('release', target)
         self.assertEqual((terms['ready'], terms['confirmation_required']), (True, False))
-        self.assertIn('select=1:ncpus=1:mpiprocs=1:mem=512mb, walltime 00:01:00', terms['consequences'][0])
+        self.assertIn('select=1:ncpus=1:mpiprocs=1:ompthreads=1:mem=512mb, walltime 00:01:00', terms['consequences'][0])
         self.assertEqual(self.cluster.jobs(), {})
         request_id = uuid4().hex
         reply = self.act('release', target, terms=terms, request_id=request_id)
@@ -97,7 +98,7 @@ class ReleaseTests(PBSJobsCase):
                          ('ACCEPTED', 'UNCONFIRMED', job_id))
         self.assertEqual((record['Job_Name'], record['Rerunable']), (f"cmw-{target['attempt_id'][:8]}-1", 'False'))
         self.assertEqual({key: record['Resource_List'][key] for key in ('select', 'walltime')},
-                         {'select': '1:ncpus=1:mpiprocs=1:mem=512mb', 'walltime': '00:01:00'})
+                         {'select': '1:ncpus=1:mpiprocs=1:ompthreads=1:mem=512mb', 'walltime': '00:01:00'})
         running = self.settled(target, 'Run', 'Done')
         self.assertIsNotNone(running['started_at'])
         row = self.settled(target, 'Done')
@@ -119,6 +120,17 @@ class ReleaseTests(PBSJobsCase):
         validate_envelope(status, 'status')
         self.assertEqual(status['result']['state']['jobs'][0]['scheduler']['id'], job_id)
         self.assertEqual([path.name for path in self.state.iterdir()], ['queue.sqlite3'])
+
+    def test_a_job_on_two_nodes_gets_every_rank_in_its_node_file(self):
+        target = self.held('sort "$PBS_NODEFILE" | uniq -c | xargs; echo "threads $OMP_NUM_THREADS"',
+                           cpus=12, mpi_ranks=6, threads_per_rank=2, memory_gib=3, nodes=2)
+        terms = self.terms('release', target)
+        self.assertIn('select=2:ncpus=6:mpiprocs=3:ompthreads=2:mem=1536mb, place=scatter, walltime 00:01:00',
+                      terms['consequences'][0])
+        self.act('release', target, terms=terms)
+        row = self.settled(target, 'Done')
+        self.assertEqual((row['status'], row['resources']['nodes']), ('Done', 2))
+        self.assertEqual(self.backend.call('logs', {}, target)['result']['text'], '3 node1 3 node2\nthreads 2\n')
 
     def test_failure_walltime_and_a_job_that_never_ran(self):
         target = self.held('exit 3')
