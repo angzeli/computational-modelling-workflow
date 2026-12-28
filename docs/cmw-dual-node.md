@@ -266,6 +266,12 @@ A VASP job takes the four input files and these settings:
   accepts relaxations with `ISIF` 2 or 3.
 - The preview's `scheduler_request` is exactly what release will ask PBS for.
 
+**Free space.** `submit --preview`, `release --preview`, `status` and the portal lane show
+what the filesystem reports for the enrolled storage. Below 20 GiB the text starts with
+`LOW SPACE`. This is a warning only: nothing is refused or deleted. If the storage
+directory's total equals the whole filesystem's, no limit of your own is visible, and CMW
+says `quota unknown`; writing can then fail long before the space shown is used up.
+
 The endpoint does not offer progress, review or fetch of these jobs yet. Their files
 are in the job's `native` directory on the cluster, and `logs` shows the runner's own
 messages. No VASP job has run on a real cluster through this route.
@@ -324,6 +330,13 @@ completed changes nothing and is explained under `reconciliation` in the
 | `Fail` | The receipt has another exit code. Or PBS finished the job without a receipt, for example at the walltime; PBS's exit status and comment are shown. |
 | `Cancelled` | Cancel was requested, and PBS has ended the job. A receipt never makes it `Done`. |
 | `Unknown` | No PBS record and no receipt, a lost submission without a match, a job PBS started more than once, or files that contradict the submission. |
+
+**Times.** `started_at` and `finished_at` are when the payload started and ended by the
+compute node's clock, from the files it left there. A job that started and ended between
+two reads therefore has both. If the payload left no receipt, for example because PBS
+killed it, `finished_at` is when CMW first saw that it had ended, by the login node's
+clock. A job whose payload never started has no `started_at`. `elapsed` is the walltime
+PBS reports.
 
 **Cancel is permanent.** A held job is cancelled in the queue alone. A released job
 becomes `Cancelling` and is deleted with `qdel`, which each later pass repeats

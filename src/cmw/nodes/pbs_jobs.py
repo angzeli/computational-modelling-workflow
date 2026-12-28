@@ -16,6 +16,7 @@ or cancel it in the queue alone. Its record under ``pbs`` belongs to this module
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import re
 import time
@@ -31,7 +32,8 @@ from .control import _action, _previous, _require, _revisions, _selected, normal
 from .protocol import NodeError, identifier
 from .scheduler import (JOB_ID, NotLaunched, SchedulerError, _failure, _owned, _query, _records, _row, _text,
                         own_job_ids)
-from .storage import check_storage
+from .scheduler_report import space_text
+from .storage import check_storage, free_space
 
 ACTIONS = frozenset({'release', 'cancel'})
 SUBMIT_TIMEOUT = 60
@@ -120,6 +122,15 @@ def submission(job):
     return {'status': job['status'], 'reason': job.get('reason') or '', 'scheduler': scheduler_facts(job)}
 
 
+def started_at(job):
+    """When the payload started, by the compute node's clock. A running job has it only in its PBS record.
+
+    Setting it on the job itself while it runs would change the revision that an open
+    cancel confirmation refers to.
+    """
+    return (job.get('pbs') or {}).get('started_at') if job.get('started_at') is None else job['started_at']
+
+
 def _facts(record_row, observed_at):
     return {'state': record_row['state'], 'exit_status': record_row['exit_status'], 'comment': record_row['comment'],
             'used': record_row['used'], 'run_count': record_row['run_count'],
@@ -134,7 +145,7 @@ def preview(backend, params, target):
     _supported(action)
     state = backend.store.snapshot()
     job = _selected(backend, state['jobs'], target)
-    reasons, consequences = _release_terms(job, _chunk(backend, job)) if action == 'release' else _cancel_terms(job)
+    reasons, consequences = _release_terms(backend, job) if action == 'release' else _cancel_terms(job)
     return {'action': action, 'target': target, 'node_id': backend.config['node_id'],
             'queue_id': backend.queue['queue_id'], 'expected_clock_id': backend.clock_id,
             'expected_revision': _revisions(state['controller'], job), 'ready': not reasons, 'reasons': reasons,
@@ -152,16 +163,18 @@ def _chunk(backend, job):
     return profile.get('chunk')
 
 
-def _release_terms(job, chunk=None):
+def _release_terms(backend, job):
     from .submission import launch_blocker
     if job['status'] != 'Hold':
         return ['Only a held job can be released to PBS'], []
     blocker = launch_blocker(job, final=True)
     if blocker:
         return [str(blocker)], []
-    return [], ['Release submits this job to PBS now: ' + pbs_job.request_text(job['resources'], chunk)
+    alias = job['node_submission']['storage_alias']
+    return [], ['Release submits this job to PBS now: ' + pbs_job.request_text(job['resources'], _chunk(backend, job))
                 + ', no queue named, not rerunnable.',
-                'PBS decides when it runs. A lost reply is looked up, never submitted again.']
+                'PBS decides when it runs. A lost reply is looked up, never submitted again.',
+                'Storage ' + space_text(free_space(alias, backend.config['storages'][alias])) + '.']
 
 
 def _cancel_terms(job):
@@ -476,6 +489,19 @@ def _unknown(reason):
     return {'status': 'Unknown', 'reason': reason}
 
 
+def times(job, owner, receipt=None):
+    """When the payload started and ended, as the compute node's own clock recorded it.
+
+    Both were written on that node, so they may be compared with each other, but never
+    with this endpoint's clock. What is missing or unusable is left out.
+    """
+    usable = lambda value: type(value) in (int, float) and math.isfinite(value) and value > 0
+    if owner is None or owner.get('pbs_jobid') != job['pbs']['id'] or not usable(owner.get('recorded_at')):
+        return {}
+    start, end = owner['recorded_at'], (receipt or {}).get('recorded_at')
+    return {'started_at': start, **({'ended_at': end} if usable(end) and end >= start else {})}
+
+
 def _walltime_note(job, row):
     used = pbs_job.walltime_seconds((row or {}).get('used', {}).get('walltime')) if row is not None else None
     if used is None or used < job['resources']['walltime_seconds']:
@@ -550,15 +576,26 @@ def _pass(backend, jobs):
             problems.append(f"{job['display_id']}: PBS did not answer for {scheduler_id}")
             continue
         row = _row(scheduler_id, records[scheduler_id]) if scheduler_id in records else None
+        observed = {}
+
+        def evidence(job=job, observed=observed):
+            found = _evidence(backend.config, job)
+            observed.update(times(job, *found))
+            return found
+        fields = {}
         try:
-            fields = {} if job['status'] == 'Unknown' else decide(job, row, lambda job=job: _evidence(backend.config, job))
+            if job['status'] != 'Unknown':
+                fields = decide(job, row, evidence)
+            if row is not None and row['phase'] == 'running' and 'started_at' not in job['pbs']:
+                evidence()  # Until the guardian's start is known; its file never changes after that.
         except EvidenceUnavailable as exc:
             problems.append(f"{job['display_id']}: {exc}")
-            fields = {}
+        except OwnershipContradiction:
+            pass  # Files are judged only when PBS has finished with the job.
         facts = _facts(row, observed_at) if row is not None else {
             **(job['pbs'].get('facts') or dict.fromkeys(('state', 'exit_status', 'comment', 'used', 'run_count'))),
             'current': False, 'observed_at': observed_at}
-        changes[job['id']] = {'fields': fields, 'facts': facts}
+        changes[job['id']] = {'fields': fields, 'facts': facts, 'times': observed}
         if job['cancel_requested'] and row is not None and row['phase'] != 'finished':
             deletions.append(scheduler_id)
     for job in jobs:
@@ -619,13 +656,13 @@ def _apply(backend, seen, changes, observed_at):
             if 'bind' in change:
                 _bound(store, con, job, record, change['bind'])
             record.update({key: change[key] for key in ('facts', 'found') if key in change})
+            record.update(change.get('times') or {})
             fields = change.get('fields') or {}
             if fields:
                 job.update(fields)
-                if fields['status'] == 'Run' and job['started_at'] is None:
-                    job['started_at'] = observed_at  # When CMW first saw it running; PBS keeps the real time.
                 if fields['status'] in TERMINAL:
-                    job.update(finished_at=observed_at, order=None)
+                    # Without a receipt the end is only known as the moment CMW first saw it.
+                    job.update(started_at=started_at(job), finished_at=record.get('ended_at', observed_at), order=None)
                 store.event(con, job_id, f"{fields['status']}: {fields['reason']}"[:1000] if fields['reason']
                             else f"PBS reports the job {'running' if fields['status'] == 'Run' else 'queued'}")
             store.save(con, job)
@@ -634,6 +671,8 @@ def _apply(backend, seen, changes, observed_at):
 def _news(job, change):
     """Skip a write that would only refresh the observation time."""
     if change.get('fields') or 'bind' in change or change.get('found') != job['pbs'].get('found') and 'found' in change:
+        return True
+    if any(job['pbs'].get(key) != value for key, value in (change.get('times') or {}).items()):
         return True
     strip = lambda facts: {key: value for key, value in (facts or {}).items() if key != 'observed_at'}
     return 'facts' in change and strip(change['facts']) != strip(job['pbs'].get('facts'))

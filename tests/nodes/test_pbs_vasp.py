@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from cmw.jobs import guardian
-from cmw.jobs.input_sources import resolve_vasp_input
+from cmw.jobs.input_sources import resolve_vasp_input, staged_identities
 from cmw.jobs.runner_assets import runner_path
 from cmw.nodes import client
 from cmw.nodes.identity import check_node, load_node
@@ -137,6 +137,7 @@ class VaspSubmissionTests(VaspJobsCase):
         self.assertEqual(plan['argv'], [self.runner, '--input', plan['input_bundle'] + '/inputs', '--output', plan['native_output'],
             '--binary', 'gam', '--ranks', '4', '--ncore', '2', '--kpar', '1', '--mpi-mode', 'pbs', '--restart', 'none',
             '--timeout', '600', '--stop-before', '120', '--abort-before', '60', '--managed-foreground'])
+        self.assertRegex(plan['free_space'], r'^(LOW SPACE )?home: [0-9.]+ [GT]iB free ')
         self.assertFalse(Path(plan['cwd']).exists())
 
     def test_settings_the_runner_would_refuse_are_refused_at_preview(self):
@@ -198,7 +199,7 @@ class VaspSubmissionTests(VaspJobsCase):
         self.assertEqual((binding['issue'], binding['identity'], binding['source_stat']),
                          (None, 'statfs-v1', [os.statvfs(structure).f_fsid, info.st_ino, info.st_size, info.st_mtime_ns]))
         self.assertEqual(binding['parent_identity'], [os.statvfs(job['cwd']).f_fsid, os.stat(job['cwd']).st_ino])
-        self.assertIn('not verified yet', resolve_vasp_input(job, 'VASP')[1][0])
+        self.assertIn('No such file or directory', resolve_vasp_input(job, 'VASP')[1][0])  # Nothing has staged it yet.
 
     def test_a_changed_binary_blocks_the_release(self):
         target = self.target(self.register(self.staged()))
@@ -235,6 +236,36 @@ class VaspRunTests(VaspJobsCase):
         line = next(value for value in values['staged_file'] if value.startswith('POSCAR'))
         self.assertIn(f"source_stat=({', '.join(map(str, binding['source_stat']))})", line)
         self.assertEqual(json.loads((directory / guardian.RECEIPT).read_text())['exit_code'], 0)
+        self.assert_staging_is_verified(self.stored(target), output, staged)
+
+    def assert_staging_is_verified(self, job, output, staged):
+        """The registered structure is recognised in the compute node's record, and only in this job's own."""
+        self.assertEqual(staged_identities(job), staged)
+        source, issues = resolve_vasp_input(job, 'VASP')
+        self.assertEqual((source.path, source.expected_sha256, issues), (str(output / 'POSCAR'), staged['POSCAR']['sha256'], ()))
+        # This endpoint's clock and the queue's own times are another host's, so they decide nothing.
+        self.assertEqual(staged_identities({**job, 'started_at': None, 'finished_at': 1.}, now=2.), staged)
+        pbs, record = job['pbs'], output / cluster_run.RECORD
+        site = json.dumps({**self.site.document(), 'version': '6.6.1'})
+        for reason, changed in {
+                'another PBS job': {'pbs': {**pbs, 'id': '999.server1'}},
+                'not recorded yet': {'pbs': {key: value for key, value in pbs.items() if key != 'started_at'}},
+                'outside the recorded PBS job': {'pbs': {**pbs, 'started_at': pbs['ended_at']}},
+                'outside the recorded PBS job ': {'pbs': {**pbs, 'ended_at': pbs['started_at']}},
+                'mode differs': {'env': {**job['env'], cluster_run.SITE: site}}}.items():
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason.strip()):
+                staged_identities({**job, **changed})
+        text = record.read_text()
+        for reason, old, new in (('protocol is unavailable', 'filesystem_identity: statfs-v1', 'filesystem_identity: device'),
+                                 ('protocol is unavailable', 'vasp-run-metadata-cluster-v1', 'vasp-run-metadata-cluster-v2'),
+                                 ('Unsupported runner metadata', 'threads: 1', 'runner_metadata_version: 2')):
+            self.assertIn(old, text)
+            record.write_text(text.replace(old, new))
+            with self.subTest(new), self.assertRaisesRegex(ValueError, reason):
+                staged_identities(job)
+        record.write_text(text)
+        (output / 'POSCAR').write_text('another structure\n')
+        self.assertIn('differs from its immutable staged-input identity', resolve_vasp_input(job, 'VASP')[1][0])
 
     def test_a_refusal_on_the_compute_node_fails_the_job(self):
         self.site.tool('ldd.txt', '\tlibgone.so => not found\n')

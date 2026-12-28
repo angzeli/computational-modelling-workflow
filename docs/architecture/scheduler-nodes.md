@@ -400,6 +400,11 @@ handling of the payload's process group were left to the live probe (§11).
   another `PBS_JOBID`, a payload receipt without guardian evidence, or files that
   someone else could have written. Unreadable storage changes nothing. No
   timestamp is compared across hosts.
+- **Times** come from the guardian's evidence and the payload's receipt, both written on
+  the compute node. While the job runs, its start is kept in the job's `pbs` record,
+  because setting it on the job would change the revision that an open cancel
+  confirmation names. Both are set on the job when it ends. An unusable time is left out
+  and never changes the verdict.
 - **Cancel (S14)** commits `Cancelling` and then sends `qdel`. Each later
   reconciliation repeats it while PBS still has a current record, which covers a
   refused `qdel` and a cancel requested before the job ID was known. PBS's grace
@@ -525,5 +530,8 @@ The record is `RUN_METADATA.txt` in the Mac runner's form with more keys, under 
 dialect `vasp-run-metadata-cluster-v1`
 ([`result_runner.py`](../../src/cmw/periodic/vasp/result_runner.py)). Its
 `source_stat` holds the `statfs` filesystem ID where the Mac's holds the device
-number, and so does the POSCAR identity recorded when the job is registered. Neither
-progress nor review reads this dialect yet.
+number, and so does the POSCAR identity recorded when the job is registered.
+[`input_sources.py`](../../src/cmw/jobs/input_sources.py) accepts the staged POSCAR as
+the registered one only if the record names this dialect, the enrolled VASP version and
+the attempt's own PBS job, and was opened between the start and end that the same
+compute node recorded. The endpoint offers neither progress nor review of these jobs yet.

@@ -376,10 +376,10 @@ class SchedulerBackend(JobReads):
 
     def _row(self, job):
         """A CMW row; one that was released also carries what PBS reported about it (S15)."""
-        from .pbs_jobs import elapsed, scheduler_facts
+        from .pbs_jobs import elapsed, scheduler_facts, started_at
         row, facts = super()._row(job), scheduler_facts(job)
         row.pop('pbs', None)
-        row['elapsed'] = elapsed(job)
+        row.update(elapsed=elapsed(job), started_at=started_at(job))
         return row if facts is None else {**row, 'scheduler': facts}
 
     def _managed(self):
@@ -421,7 +421,12 @@ class SchedulerBackend(JobReads):
         observed.update(page(observed.pop('jobs'), offset, limit,
                              budget=MAX_PAGE_BYTES - sum(_encoded(row) for row in managed)))
         controller = {'schema': 1, 'kind': 'scheduler', 'online': False, 'dispatch': 'scheduler-owned'}
-        return {'state': {'jobs': managed, 'controller': controller, 'scheduler_report': observed},
+        state = {'jobs': managed, 'controller': controller, 'scheduler_report': observed}
+        if self.submitting:
+            from .storage import free_space
+            (alias, storage), = self.config['storages'].items()  # A PBS node enrolls exactly one.
+            state['free_space'] = free_space(alias, storage)
+        return {'state': state,
                 'queue_revision': revision or _digest(controller), 'job_count': len(jobs), 'status_counts': counts,
                 'offset': offset, 'has_more': offset + len(managed) < len(jobs),
                 **({'reconciliation': deepcopy(self.reconciliation)} if self.submitting else {})}

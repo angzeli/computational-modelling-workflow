@@ -38,7 +38,7 @@ from .connections import observed_machine_usage, observed_status_usage
 from .contracts import (Reachability, NodeEvent, NodeState, transition, estimate_clock_skew,
                         POLL_INTERVAL_SECONDS, STALE_INTERVALS)
 from .scheduler_report import (counts_text, coverage_text, job_facts, job_resources, job_status,
-                               managed_counts_text, managed_facts, managed_ids, managed_status)
+                               managed_counts_text, managed_facts, managed_ids, managed_status, space_text)
 from .view_freshness import NodeViews, ViewReceipt
 from .protocol import NodeError
 from .transport_events import classify_failure, compatible_capabilities, FailureKind
@@ -606,8 +606,11 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             if partial_counts and report is None:
                 status += ' · other blockers unknown'
             if report is not None:
-                label, prefix, machine = '\nScheduler: ', '', coverage_text(report) + (
-                    ' · other jobs read-only' if managed else ' · read-only')
+                machine = coverage_text(report) + (' · other jobs read-only' if managed else ' · read-only')
+                space = state.get('free_space')
+                if space is not None:  # A warning comes first, because a narrow terminal cuts the end.
+                    machine = ' · '.join([space_text(space), machine] if space.get('low') else [machine, space_text(space)])
+                label, prefix = '\nScheduler: ', ''
             else:
                 label, prefix, machine = '\nMachine: ', '', machine_text(self.machine_usage(owner)).removeprefix('Machine: ')
             if self.size.width >= 100:

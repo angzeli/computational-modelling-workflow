@@ -30,6 +30,10 @@ _NETWORK_STORAGE_FIELDS = {'schema', 'storage_id', 'root', 'root_identity', 'ide
 _NETWORK_EVIDENCE = {'mount_point', 'source', 'filesystem', 'mounted'}
 
 
+# About three stages of a large relaxation: 5 GiB of WAVECAR and 1 GiB of CHGCAR each.
+LOW_SPACE_BYTES = 20 * 1024**3
+
+
 def _canonical_directory(value):
     if not isinstance(value, (str, Path)):
         raise ValueError('Storage root must be an absolute directory')
@@ -201,6 +205,23 @@ def validate_storage(identity, *, network=False):
     if identity['local'] is not True or identity['filesystem'] not in _LOCAL_FILESYSTEMS:
         raise ValueError('Storage enrollment must identify a supported local filesystem')
     return identity
+
+
+def free_space(alias, identity):
+    """What the filesystem reports to be left at one enrolled network storage root; advisory only.
+
+    Such a filesystem answers either with a limit set on the directory or with its own
+    totals. Only a total that differs from the mount point's shows a limit. Otherwise
+    the quota is unknown, and it can be used up long before the space shown here is.
+    """
+    try:
+        root, mount = os.statvfs(identity['root']), os.statvfs(identity['mount_point'])
+    except OSError as exc:
+        return {'storage': alias, 'error': exc.strerror or type(exc).__name__}
+    free, total, whole = (blocks * info.f_frsize for blocks, info in (
+        (root.f_bavail, root), (root.f_blocks, root), (mount.f_blocks, mount)))
+    return {'storage': alias, 'free_bytes': free, 'total_bytes': total, 'quota_reported': total != whole,
+            'low': free < LOW_SPACE_BYTES}
 
 
 def check_storage(identity, *, probe=None, network=False):

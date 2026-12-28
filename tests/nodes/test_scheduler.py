@@ -722,6 +722,7 @@ class HeldSubmissionTests(HeldSubmissionCase):
         self.assertEqual((result['job_count'], result['status_counts'], result['has_more']), (1, {'Hold': 1}, False))
         self.assertNotEqual(result['queue_revision'], before['queue_revision'])
         self.assertEqual(len(result['state']['scheduler_report']['jobs']), 3)
+        self.assertEqual(result['state']['free_space']['storage'], 'home')
         self.assertIn('submitted by CMW, run by PBS · CMW Hold 1',
                       managed_text(result['state']['jobs'], result['state']['scheduler_report']))
         found = self.backend.call('lookup', {'id': row['display_id']})['result']

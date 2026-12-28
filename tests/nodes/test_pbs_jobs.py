@@ -90,6 +90,7 @@ class ReleaseTests(PBSJobsCase):
         terms = self.terms('release', target)
         self.assertEqual((terms['ready'], terms['confirmation_required']), (True, False))
         self.assertIn('select=1:ncpus=1:mpiprocs=1:ompthreads=1:mem=512mb, walltime 00:01:00', terms['consequences'][0])
+        self.assertRegex(terms['consequences'][-1], r'^Storage (LOW SPACE )?home: [0-9.]+ [GT]iB free ')
         self.assertEqual(self.cluster.jobs(), {})
         request_id = uuid4().hex
         reply = self.act('release', target, terms=terms, request_id=request_id)
@@ -99,8 +100,6 @@ class ReleaseTests(PBSJobsCase):
         self.assertEqual((record['Job_Name'], record['Rerunable']), (f"cmw-{target['attempt_id'][:8]}-1", 'False'))
         self.assertEqual({key: record['Resource_List'][key] for key in ('select', 'walltime')},
                          {'select': '1:ncpus=1:mpiprocs=1:ompthreads=1:mem=512mb', 'walltime': '00:01:00'})
-        running = self.settled(target, 'Run', 'Done')
-        self.assertIsNotNone(running['started_at'])
         row = self.settled(target, 'Done')
         self.assertEqual((row['exit_code'], row['scheduler']['exit_status'], row['scheduler']['state'], row['order']),
                          (0, 0, 'F', None))
@@ -157,7 +156,7 @@ class ReleaseTests(PBSJobsCase):
         self.assertEqual(self.show(target)['status'], 'Starting')
         self.cluster.alter(job_id, job_state='F', substate=91, comment='Not Running: PBS Error and terminated')
         row = self.settled(target, 'Fail')
-        self.assertEqual((row['exit_code'], row['started_at']), (None, None))
+        self.assertEqual((row['exit_code'], row['started_at'], row['finished_at']), (None, None, 100.))
         self.assertIn('(no exit status): Not Running: PBS Error and terminated', row['reason'])
 
     def test_a_refused_qsub_returns_the_job_to_hold_and_a_new_release_takes_the_next_number(self):
@@ -372,6 +371,56 @@ class ReconciliationTests(PBSJobsCase):
         row = self.show(target)
         self.assertEqual((row['status'], row['reason']),
                          ('Unknown', 'PBS no longer has a record of the job and it left no payload receipt'))
+
+    def recorded(self, target):
+        """What the compute node wrote: the guardian's start and the receipt's end, if any."""
+        directory = Path(self.stored(target)['pbs']['directory'])
+        return tuple(json.loads((directory / name).read_text())['recorded_at'] if (directory / name).exists() else None
+                     for name in (guardian.EVIDENCE, guardian.RECEIPT))
+
+    def test_times_come_from_the_compute_node_even_for_a_job_nobody_saw_running(self):
+        target, job_id = self.released()
+        self.finished(job_id)
+        row = self.show(target)  # The first look since the release.
+        start, end = self.recorded(target)
+        self.assertEqual((row['status'], row['started_at'], row['finished_at']), ('Done', start, end))
+        self.assertLessEqual(start, end)
+        self.assertNotEqual(end, 100.)  # This endpoint's own clock.
+        stored = self.stored(target)
+        self.assertEqual((stored['started_at'], stored['finished_at']), (start, end))
+
+    def test_a_start_found_while_the_job_runs_keeps_an_open_cancel_confirmation(self):
+        target, _ = self.released('sleep 20')
+        with patch.object(pbs_jobs, 'check_storage', return_value={'ready': False, 'error': 'not mounted'}):
+            row = self.settled(target, 'Run')
+            self.assertIsNone(row['started_at'])  # PBS's answer counts without the storage.
+            self.assertIn('not mounted', ' '.join(self.backend.reconciliation['problems']))
+            self.backend._reconcile_now = False
+            terms = self.terms('cancel', target)
+        row = wait_for(lambda: (row := self.show(target))['started_at'] and row, timeout=20, what='recorded start')
+        self.assertEqual((row['status'], row['started_at'], self.stored(target)['started_at']),
+                         ('Run', self.recorded(target)[0], None))
+        with patch.object(pbs_jobs, '_evidence', side_effect=AssertionError('The start is already known')):
+            self.assertEqual(self.show(target)['started_at'], row['started_at'])
+        self.assertEqual(self.backend.reconciliation['problems'], [])
+        self.act('cancel', target, terms=terms)
+        row = self.settled(target, 'Cancelled')
+        self.assertEqual((row['started_at'], row['finished_at']), self.recorded(target))
+
+    def test_unusable_times_are_left_out_and_never_change_the_verdict(self):
+        cases = {'malformed start': (guardian.EVIDENCE, 'soon', lambda start, end: (None, 100.)),
+                 'an end before the start': (guardian.RECEIPT, 1., lambda start, end: (start, 100.)),
+                 'an infinite end': (guardian.RECEIPT, float('inf'), lambda start, end: (start, 100.)),
+                 'no end': (guardian.RECEIPT, None, lambda start, end: (start, 100.))}
+        for name, (file, value, expected) in cases.items():
+            with self.subTest(name):
+                target, job_id = self.released()
+                self.finished(job_id)
+                times = self.recorded(target)
+                path = Path(self.stored(target)['pbs']['directory']) / file
+                path.write_text(json.dumps({**json.loads(path.read_text()), 'recorded_at': value}))
+                row = self.show(target)
+                self.assertEqual((row['status'], (row['started_at'], row['finished_at'])), ('Done', expected(*times)))
 
     def test_an_unavailable_server_changes_nothing(self):
         target, job_id = self.released()

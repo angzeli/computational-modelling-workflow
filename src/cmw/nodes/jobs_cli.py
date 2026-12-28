@@ -19,8 +19,9 @@ def _status(backend):
 
 def _status_text(backend, state):
     from cmw.jobs.cli import status_text
-    from .scheduler_report import managed_text
+    from .scheduler_report import managed_text, space_text
     return (f"NODE {backend.alias} / {backend.queue} ({backend.node_id})\n"
+            + (f"STORAGE {space_text(state['free_space'])}\n" if 'free_space' in state else '')
             + (managed_text(state['jobs'], state['scheduler_report']) if 'scheduler_report' in state
                else status_text(state)))
 

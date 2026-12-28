@@ -12,7 +12,8 @@ import time
 
 from cmw.core.fs_identity import DEVICE, STATFS, filesystem_id, pin
 from cmw.periodic.vasp.result_runner import (
-    _CONTROLLED_KEYS, _DIGEST, _INPUTS, _KEYS, _STAGED, RESTART_FILES, _parse_record, _timestamp,
+    _CLUSTER_KEYS, _CONTROLLED_KEYS, _DIGEST, _INPUTS, _KEYS, _STAGED, CLUSTER_DIALECT, RESTART_FILES,
+    _parse_record, _timestamp,
 )
 from cmw.periodic.vasp.result_sources import SnapshotReader
 from cmw.progress.models import SourceDescriptor
@@ -39,6 +40,10 @@ def _snapshot(path, role, limit, *, text=False):
     return content, reader.record
 
 
+def _identity_kind(options):
+    return STATFS if options.get('--mpi-mode') == 'pbs' else DEVICE
+
+
 def prepare_vasp_input(job):
     """Freeze optional prepared identity at add; missing evidence cannot veto add."""
     if str(job['engine']).upper() != 'VASP':
@@ -55,7 +60,7 @@ def prepare_vasp_input(job):
         _require(source == source.resolve() and output == output.resolve(),
                  'Staging paths must be canonical without symlink traversal')
         # The cluster runner stages on another host, where the device number differs (#81 S09).
-        kind = STATFS if options.get('--mpi-mode') == 'pbs' else DEVICE
+        kind = _identity_kind(options)
         if kind != DEVICE:
             binding['identity'] = kind
         binding['parent_identity'] = pin(output.parent, kind, info=output.parent.stat())
@@ -88,6 +93,28 @@ def prepare_vasp_input(job):
     return binding
 
 
+def _enrolled_version(job):
+    """The VASP version of the site values this job was registered with."""
+    from cmw.periodic.vasp.cluster_run import SITE, site_settings
+    return site_settings(job['env'][SITE])['version']
+
+
+def _require_pbs_run(scalar, job, staged_at):
+    """The record is the one this attempt's PBS job wrote, within the times its compute node recorded.
+
+    ``now`` and the queue's own times come from another host's clock, so they prove nothing here.
+    """
+    pbs = job.get('pbs') or {}
+    _require(scalar.get('runner_dialect') == CLUSTER_DIALECT and scalar.get('filesystem_identity') == STATFS,
+             'Cluster runner staging protocol is unavailable')
+    _require(pbs.get('id') is not None and scalar.get('pbs_jobid') == pbs['id'],
+             'Runner staging belongs to another PBS job')
+    start, end = pbs.get('started_at'), pbs.get('ended_at')
+    _require(start is not None, 'The start of this PBS job is not recorded yet')
+    _require(start <= staged_at and (end is None or staged_at <= end),
+             'Runner staging timestamp is outside the recorded PBS job')
+
+
 def _staging_evidence(content, binding, job, options, now):
     # Terminal failures do not invalidate a completed staging step. Only the
     # ordered prefix before launch is relevant; finalization still checks all
@@ -95,7 +122,8 @@ def _staging_evidence(content, binding, job, options, now):
     lines = content.splitlines()
     _require('state: RUNNING' in lines, 'Runner staging has not reached its RUNNING boundary')
     prefix = '\n'.join(lines[:lines.index('state: RUNNING') + 1])
-    values, positions, staged = _parse_record(prefix, _KEYS | _CONTROLLED_KEYS)
+    cluster = _identity_kind(options) == STATFS
+    values, positions, staged = _parse_record(prefix, _KEYS | (_CLUSTER_KEYS if cluster else _CONTROLLED_KEYS))
     _require(values.get('state') == ['STAGING', 'RUNNING'] and positions['state'][0] == 0,
              'Runner staging lifecycle is ambiguous')
     restart = options.get('--restart', 'none')
@@ -106,7 +134,8 @@ def _staging_evidence(content, binding, job, options, now):
     scalar = {key: entries[0] for key, entries in values.items() if len(entries) == 1}
     _require(scalar.get('source') == binding['input'] and scalar.get('output') == binding['output'],
              'Runner staging paths differ from the registered attempt')
-    _require(scalar.get('managed_foreground') == 'True' and scalar.get('requested_version') == '6.6.1'
+    _require(scalar.get('managed_foreground') == 'True'
+             and scalar.get('requested_version') == (_enrolled_version(job) if cluster else '6.6.1')
              and scalar.get('restart_requested') == options.get('--restart', 'none'),
              'Runner staging mode differs from the declared contract')
     if '--controlled-suspension' in options:
@@ -114,11 +143,14 @@ def _staging_evidence(content, binding, job, options, now):
                  and scalar.get('controlled_suspension_protocol') == 'cmw-suspension-v1',
                  'Controlled runner staging protocol is unavailable')
     staged_at = _timestamp(scalar.get('staging_start_utc'))
-    start, end = job.get('started_at'), job.get('finished_at')
-    end = now if end is None else end
-    _require(all(type(value) in (int, float) and math.isfinite(value) for value in (start, end))
-             and 0 <= start <= staged_at <= end <= now,
-             'Runner staging timestamp is outside the recorded Jobs attempt')
+    if cluster:
+        _require_pbs_run(scalar, job, staged_at)
+    else:
+        start, end = job.get('started_at'), job.get('finished_at')
+        end = now if end is None else end
+        _require(all(type(value) in (int, float) and math.isfinite(value) for value in (start, end))
+                 and 0 <= start <= staged_at <= end <= now,
+                 'Runner staging timestamp is outside the recorded Jobs attempt')
     identity = staged['POSCAR']
     _require(identity == {'sha256': binding['sha256'], 'bytes': binding['bytes']},
              'Staged POSCAR byte identity differs from the prepared attempt snapshot')
@@ -141,7 +173,6 @@ def _verified_staging(job, engine, now):
              and engine == str(job['engine']).upper() == 'VASP',
              'POSCAR registration belongs to a different attempt, engine or invocation')
     _require(not binding.get('issue'), binding.get('issue'))
-    _require('identity' not in binding, 'The staging record of a PBS job is not verified yet')
     _require(isinstance(binding.get('sha256'), str) and _DIGEST.fullmatch(binding['sha256'])
              and type(binding.get('bytes')) is int and 0 < binding['bytes'] <= MAX_POSCAR_BYTES,
              'Registered POSCAR identity is invalid')
@@ -151,8 +182,9 @@ def _verified_staging(job, engine, now):
     _require(str(source) == binding['input'] and str(output) == binding['output']
              and source == source.resolve() and output == output.resolve(),
              'Registered staging paths changed or traverse a symlink')
-    parent = output.parent.stat()
-    _require([parent.st_dev, parent.st_ino] == binding['parent_identity'],
+    _require(binding.get('identity', DEVICE) == _identity_kind(options),
+             'Registered filesystem identity kind differs from the declared runner')
+    _require(_parent_identity(binding, output) == binding['parent_identity'],
              'Registered output parent identity changed')
     directory = output.stat()
     directory_identity = (directory.st_dev, directory.st_ino)
@@ -161,10 +193,15 @@ def _verified_staging(job, engine, now):
     return binding, output, directory_identity, staged
 
 
+def _parent_identity(binding, output):
+    return pin(output.parent, binding.get('identity', DEVICE), info=output.parent.stat())
+
+
 def _unchanged(binding, output, directory_identity):
-    after, parent_after = output.stat(), output.parent.stat()
+    # The directory is observed by this process only, so its device number is stable here on any filesystem.
+    after = output.stat()
     _require((after.st_dev, after.st_ino) == directory_identity
-             and [parent_after.st_dev, parent_after.st_ino] == binding['parent_identity']
+             and _parent_identity(binding, output) == binding['parent_identity']
              and output == output.resolve(), 'Staging directory identity changed during verification')
 
 
