@@ -46,6 +46,32 @@ class ClassifierRuleTests(unittest.TestCase):
         self.assertEqual((result['scf_result'], result['last_step']), ('converged', None))
         self.assertIn('do not match', result['evidence'][0]['marker'])
 
+    def test_an_ionic_total_with_corrections_neither_unbinds_the_rows_nor_becomes_the_energy(self):
+        # VASP repeats the TOTEN label in its ionic summary; with a dispersion correction it differs.
+        summary = [' FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)', '  free  energy   TOTEN  =       {} eV']
+        plain = classify(self.outcar(summary[0], summary[1].format('-10.00000001')), CONVERGED['stdout_lines'],
+                         invocation_bound=True)
+        corrected = classify(self.outcar(summary[0], summary[1].format('-12.50000000')), CONVERGED['stdout_lines'],
+                             invocation_bound=True)
+        for result in (plain, corrected):
+            self.assertEqual((result['scf_result'], result['last_step'], result['energy_ev']),
+                             ('converged', 2, -10.00000001))
+        self.assertFalse([item for item in plain['evidence'] if 'ionic-step' in item['marker']])
+        note = next(item for item in corrected['evidence'] if 'ionic-step' in item['marker'])
+        self.assertIn('-12.50000000 eV', note['marker'])
+        self.assertEqual((note['source'], note['line']), ('OUTCAR', len(CONVERGED['OUTCAR_lines']) + 2))
+
+    def test_an_energy_rounded_at_a_tie_still_matches_its_row(self):
+        # stdout prints one more decimal here, so a last digit of 5 is exactly half of OUTCAR's last place.
+        for printed in ('-330.63523540', '-330.63523539'):
+            outcar = [line.replace('-1.000000001E+01', printed) for line in CONVERGED['OUTCAR_lines']]
+            stdout = [CONVERGED['stdout_lines'][0],
+                      CONVERGED['stdout_lines'][1].replace('-1.000000001E+01', '-0.330635235395E+03')]
+            with self.subTest(outcar=printed):
+                self.assertEqual(classify(outcar, stdout, invocation_bound=True)['energy_ev'], -330.635235395)
+        outcar = [line.replace('-1.000000001E+01', '-330.63523542') for line in CONVERGED['OUTCAR_lines']]
+        self.assertIsNone(classify(outcar, stdout, invocation_bound=True)['energy_ev'])
+
     def test_multiple_invocations_and_echoed_markers(self):
         twice = classify(self.outcar('vasp.6.6.1'), CONVERGED['stdout_lines'], invocation_bound=True)
         self.assertEqual(twice['scf_result'], 'unknown')

@@ -254,6 +254,22 @@ class VaspCrosscheckTests(unittest.TestCase):
         self.assertIsNone(self.metric(snapshot, 'dE').criterion)
         self.assertIsNone(snapshot.verification[0].checked_frontier)
 
+    def test_supported_versions_are_read_but_never_matched_to_each_other(self):
+        for version, status, checked in (('6.6.1', 'PARTIAL', 6), ('6.4.3', 'CONFLICT', None), ('5.4.4', None, None)):
+            with self.subTest(stdout=version):
+                self.initial()
+                (self.root / 'stdout.log').write_text(
+                    f' vasp.{version} synthetic\n' + ''.join(electronic_row(i) for i in range(1, 9)))
+                self.service.close()  # A first look at both files, not a replaced one.
+                self.service = ObservationService()
+                snapshot = self.poll()
+                if status is None:  # An unknown version offers no usable row to compare.
+                    self.assertFalse(snapshot.metrics)
+                    continue
+                evidence = snapshot.verification[0]
+                self.assertEqual((evidence.status, evidence.checked_frontier), (status, checked))
+                self.assertEqual(snapshot.status == 'SOURCE_CONFLICT', status == 'CONFLICT')
+
     def test_malformed_peer_is_unsupported_not_complete_row_conflict(self):
         self.initial(8)
         self.append('OSZICAR', 'DAV: 1 broken complete row\n')

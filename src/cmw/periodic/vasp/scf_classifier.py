@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .result_sources import SnapshotReader, SourceLine
-from .results import (BANNER, FATAL_MARKERS, ITERATION, NUMBER, below_printed, number,
+from .results import (BANNER, FATAL_MARKERS, ITERATION, NUMBER, _same_printed, below_printed, number,
                       outcar_setting_records, parse_electronic_row)
 
 RESULTS = ('converged', 'labort', 'nelm_reached', 'crashed', 'unknown')
@@ -48,7 +48,7 @@ def _row(line):
 
 
 def _outcar(lines):
-    state = {'banners': 0, 'settings': {}, 'iterations': [], 'energies': {}, 'fatal': [], 'labort': [],
+    state = {'banners': 0, 'settings': {}, 'iterations': [], 'energies': {}, 'totals': {}, 'fatal': [], 'labort': [],
              'converged': [], 'not_reached': [], 'magnetisation': [], 'echo': False, 'parameters': False}
     for line in lines:
         text = line.text.rstrip('\n')
@@ -69,9 +69,17 @@ def _outcar(lines):
         iteration = ITERATION.search(text)
         if iteration:
             state['iterations'].append((int(iteration[1]), int(iteration[2]), line.line_number))
+            for kept in ('energies', 'totals'):
+                state[kept].pop(state['iterations'][-1][:2], None)
         energy = TOTEN.match(text)
         if energy and state['iterations']:
-            state['energies'][state['iterations'][-1][:2]] = number(energy[1])
+            # The step's own energy comes first. The ionic-step summary repeats the label later,
+            # with corrections such as dispersion that no electronic row contains.
+            label = state['iterations'][-1][:2]
+            if label not in state['energies']:
+                state['energies'][label] = number(energy[1])
+            else:
+                state['totals'][label] = (number(energy[1]), line.line_number)
         if FATAL_MARKERS.search(text):
             state['fatal'].append(line.line_number)
         if LABORT_OUTCAR in text:
@@ -129,7 +137,7 @@ def classify(outcar_lines, stdout_lines=(), *, invocation_bound):
     # Electronic rows must bind, label by label and energy by energy, to the OUTCAR evaluation.
     rows = _final_rows(rows)
     bound_rows = bool(rows) and not malformed and last is not None and len(rows) == len(final) and all(
-        row['label'] == item[1] and _same(row.get('energy'), outcar['energies'].get(item[:2]))
+        row['label'] == item[1] and _same_printed(row.get('energy'), outcar['energies'].get(item[:2]))
         for row, item in zip(rows, final))
     if rows and not bound_rows:
         evidence.append({'source': 'stdout', 'marker': 'electronic rows do not match the OUTCAR evaluation',
@@ -142,6 +150,11 @@ def classify(outcar_lines, stdout_lines=(), *, invocation_bound):
         moments = [value for line, value in outcar['magnetisation'] if line > final[0][2]]
         if moments and moments[-1]['value'] is not None:
             result['total_magnetisation_mu_b'] = moments[-1]['value']
+        total, line = outcar['totals'].get(last[:2], (None, None))
+        if total and total['value'] is not None and not _same_printed(row['energy'], total):
+            evidence.append({'source': 'OUTCAR', 'line': line,
+                             'marker': f'ionic-step free energy {total["printed"]} eV differs from energy_ev, the '
+                                       'electronic row; a correction such as dispersion enters only the former'})
 
     def found(source, marker, line):
         evidence.append({'source': source, 'marker': marker, 'line': line})
@@ -194,13 +207,6 @@ def classify(outcar_lines, stdout_lines=(), *, invocation_bound):
         else:
             found('OUTCAR', 'EDIFF not reached without a complete positive-EDIFF NELM history', not_reached[-1])
     return result
-
-
-def _same(row_energy, outcar_energy):
-    if not row_energy or not outcar_energy or row_energy['value'] is None or outcar_energy['value'] is None:
-        return False
-    tolerance = max(row_energy['half_last_place'], outcar_energy['half_last_place'])
-    return abs(row_energy['value'] - outcar_energy['value']) <= tolerance
 
 
 def _read(path, role):

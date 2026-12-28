@@ -514,7 +514,8 @@ algorithm/mode evidence or unsupported/malformed grammar yields unknown.
 DMP, CG, SDA/CGA and mixed-prefix synthetic cases extend only this proposed
 classifier contract, not existing runtime parser coverage. Values are taken
 with the enclosing ionic step retained. Do not replace electronic E/dE with
-ionic-summary quantities. Existing numeric consistency checks retain both
+ionic-summary quantities. When the ionic-step total differs, as with a dispersion
+correction, it is reported in `evidence` only. Existing numeric consistency checks retain both
 energy differences; the single displayed dE cannot independently prove EDIFF.
 Scalar magnetisation uses the final relevant OUTCAR
 `number of electron <number> magnetization <number>` line; exclude augmentation

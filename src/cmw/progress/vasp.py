@@ -1,4 +1,4 @@
-"""Bounded incremental VASP 6.6.1 evidence, never scientific acceptance.
+"""Bounded incremental VASP 6.4.3 and 6.6.1 evidence, never scientific acceptance.
 
 Numerical token, printed-resolution, mode and force definitions are shared with
 result inspection. This adapter owns only live block/correspondence state; it has
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from cmw.periodic.vasp.inputs import parse_poscar
 from cmw.periodic.vasp.analysis_evidence import (
-    correspondence_scan, duplicate_scan, parse_loop_timing,
+    MIXED_VERSIONS, OUTSIDE_VERSIONS, correspondence_scan, duplicate_scan, parse_loop_timing, supported_version,
 )
 from cmw.periodic.vasp.results import (
     BANNER, ITERATION, NUMBER, SET_RE, _force_summary,
@@ -178,7 +178,7 @@ class VaspAdapter:
         # Keep complete source-local values even if an unavailable counterpart lags.
         # A malformed or discontinuous row never becomes a fabricated prefix.
         result = []
-        if item.get('version') not in (None, '6.6.1'):
+        if not supported_version(item):
             return result
         for row in item['rows']:
             if (row.get('malformed') or row['label'] != len(result) + 1
@@ -653,8 +653,10 @@ class VaspAdapter:
             return 'unresolved', [], 'Electronic source segment cannot be associated with the current native segment'
         if item is None:
             return 'pending', [], 'Awaiting electronic counterpart for the native evaluation'
-        if item.get('version') not in (None, '6.6.1'):
-            return 'unsupported', [], 'Declared electronic banner is outside VASP 6.6.1 support'
+        if not supported_version(item):
+            return 'unsupported', [], OUTSIDE_VERSIONS
+        if len({item['version'], self.out['version']} - {None}) > 1:
+            return 'conflict', [], MIXED_VERSIONS
         if self.out['evaluations'] and evaluation['index'] < self.out['evaluations'][0]['index']:
             return 'unresolved', [], 'Native correspondence buffer was exceeded'
         return correspondence_scan(evaluation, item, previous)
@@ -794,8 +796,8 @@ class VaspAdapter:
                 status, reason = 'UNAVAILABLE', 'Reader: ' + state.health + '; cached rows are not a fresh read'
             elif state.health == 'MALFORMED' or item and any(row.get('malformed') for row in item['rows']):
                 status, reason = 'MALFORMED', 'Malformed complete record; only an earlier supported prefix may be usable'
-            elif item and item.get('version') not in (None, '6.6.1'):
-                status, reason = 'UNSUPPORTED', 'Declared electronic banner is outside VASP 6.6.1 support'
+            elif item and not supported_version(item):
+                status, reason = 'UNSUPPORTED', OUTSIDE_VERSIONS
             elif item and len(rows) < len(item['rows']):
                 status, reason = 'UNSUPPORTED', 'Electronic algorithm or ordered labels lack a supported prefix'
             elif item and self.out and item['segment'] < self.out_segment:
@@ -1382,7 +1384,7 @@ class VaspAdapter:
                 origin=setting.origin + f' (native segment {self.out_segment}; active source segment {active_segment})')
                 if setting.qualification == 'effective' else setting for setting in settings)
         self._publish_history()
-        snapshot = ProgressSnapshot(self.context, 'vasp-live-6.6.1', status=status, phase=phase,
+        snapshot = ProgressSnapshot(self.context, 'vasp-live', status=status, phase=phase,
                                 calculation=calculation, segment=active_segment,
                                 iteration=iteration, metrics=tuple(sorted(metrics, key=lambda item: item.latest.priority)),
                                 events=tuple(self.events), completeness=completeness,

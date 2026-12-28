@@ -157,6 +157,12 @@ class AnalysisAPITests(unittest.TestCase):
         electronic_run(self.root, settings={**settings, "IALGO": "38"}, algorithm="RMM")
         self.assertEqual(get_scf_summary(self.root)["assessment"], "UNSUPPORTED")
 
+    def test_a_version_checked_only_for_result_inspection_stays_outside_the_analyses(self):
+        from cmw.periodic.vasp.results import inspect_result
+        electronic_run(self.root, version="6.4.3")
+        self.assertTrue(inspect_result(self.root)["mode"]["supported"])
+        self.assertEqual(get_scf_summary(self.root)["assessment"], "UNSUPPORTED")
+
     def test_boxed_performance_recommendations_are_not_effective_settings(self):
         electronic_run(self.root)
         self.mutate("OUTCAR", " NIONS = 2", " NIONS = 2\n NCORE=1\n| NCORE=2 is recommended |\n| default NCORE=1 |")

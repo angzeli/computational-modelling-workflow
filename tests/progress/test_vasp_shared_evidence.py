@@ -55,6 +55,10 @@ class SharedEvidenceTests(unittest.TestCase):
         self.assertEqual((state, len(checked)), ('PARTIAL', 2))
         self.assertNotIn('rms_c', fields)
         self.assertIn('absent', reason)
+        for left, right, expected in (('6.4.3', '6.4.3', 'PARTIAL'), ('6.4.3', '6.6.1', 'CONFLICT'),
+                                      ('6.4.3', None, 'PARTIAL'), ('6.4.3', '5.4.4', 'UNSUPPORTED')):
+            with self.subTest(versions=(left, right)):
+                self.assertEqual(duplicate_scan({**first, 'version': left}, {**second, 'version': right})[0], expected)
         second['rows'][1]['dE'] = number('-.200000E-8')
         self.assertEqual(duplicate_scan(first, second)[0], 'CONFLICT')
 

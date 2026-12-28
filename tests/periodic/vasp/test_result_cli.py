@@ -79,10 +79,11 @@ class ResultCliTests(unittest.TestCase):
         code, output = self.call("inspect-result", self.root / "missing", "--json")
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(output)["status"], "invalid")
-        write_run(self.run, version="5.4.4")
-        code, output = self.call("inspect-result", self.run, "--json")
-        self.assertEqual(code, 2)
-        self.assertEqual(json.loads(output)["status"], "unsupported")
+        for version, expected in (("5.4.4", (2, "unsupported")), ("6.4.3", (0, "inspected"))):
+            with self.subTest(version=version):
+                write_run(self.run, version=version)
+                code, output = self.call("inspect-result", self.run, "--json")
+                self.assertEqual((code, json.loads(output)["status"]), expected)
         write_run(self.run)
         second = native_texts()
         for role in ("OUTCAR", "OSZICAR"):

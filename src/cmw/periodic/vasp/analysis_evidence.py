@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import re
 
-from .results import NUMBER, _same_printed, number
+from .results import NUMBER, SUPPORTED_VERSIONS, _same_printed, number
 
 
+OUTSIDE_VERSIONS = 'Electronic banner is outside the supported VASP versions (' + ', '.join(SUPPORTED_VERSIONS) + ')'
+MIXED_VERSIONS = 'VASP version banners conflict across files'
 LOOP_TIMING = re.compile(r'^\s*(LOOP\+?)\s*:\s*cpu\s+time\s+(' + NUMBER +
                          r')\s*:\s*real\s+time\s+(' + NUMBER + r')\s*$', re.I)
 
@@ -25,12 +27,17 @@ def parse_loop_timing(text: str) -> dict:
     return {'kind': match[1].upper(), 'cpu': cpu, 'wall': wall}
 
 
+def supported_version(item: dict) -> bool:
+    """Whether a stream's declared version is one these readers know; a missing banner is not a refusal."""
+    return item.get('version') in (None, *SUPPORTED_VERSIONS)
+
+
 def correspondence_scan(evaluation: dict, item: dict | None, previous=()) -> tuple:
     """Compare complete native/table prefixes without treating buffering as conflict."""
     if item is None:
         return 'pending', [], 'Awaiting electronic counterpart for the native evaluation'
-    if item.get('version') not in (None, '6.6.1'):
-        return 'unsupported', [], 'Declared electronic banner is outside VASP 6.6.1 support'
+    if not supported_version(item):
+        return 'unsupported', [], OUTSIDE_VERSIONS
     native_rows, rows = evaluation['rows'], item['rows']
     start = max(0, len(previous) - 1)
     matched = list(previous[:start])
@@ -69,8 +76,10 @@ def duplicate_scan(item: dict, other: dict | None, previous=(), previous_fields=
     """Compare only shared complete columns in two electronic table streams."""
     if other is None:
         return 'PENDING', [], (), 'Duplicate electronic counterpart has not yet written this evaluation'
-    if any(value.get('version') not in (None, '6.6.1') for value in (item, other)):
-        return 'UNSUPPORTED', [], (), 'Electronic banner is outside VASP 6.6.1 support'
+    if not (supported_version(item) and supported_version(other)):
+        return 'UNSUPPORTED', [], (), OUTSIDE_VERSIONS
+    if len({item.get('version'), other.get('version')} - {None}) > 1:
+        return 'CONFLICT', [], (), MIXED_VERSIONS
     checked, fields = list(previous), set(previous_fields)
     start = len(checked)
     for index, (left, right) in enumerate(zip(item['rows'][start:], other['rows'][start:]), start + 1):
