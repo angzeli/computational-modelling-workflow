@@ -230,6 +230,12 @@ def _selected_files(selections, *, node_id, queue_id, potcar_authorized=False):
     return prepared, probe
 
 
+def inspect_selected(selections, prefix, *, node_id, queue_id, potcar_authorized=False):
+    """The bytes of the selected files under ``prefix``, by name, for checks that precede any copying."""
+    prepared, _ = _selected_files(selections, node_id=node_id, queue_id=queue_id, potcar_authorized=potcar_authorized)
+    return {item['path'][len(prefix):]: item['source'].read_bytes() for item in prepared if item['path'].startswith(prefix)}
+
+
 def inspect_local_bundle(selections, *, node_id, queue_id, potcar_authorized=False):
     """Read-only selected-byte identity; no spool or destination materialization."""
     prepared, probe = _selected_files(selections, node_id=node_id, queue_id=queue_id, potcar_authorized=potcar_authorized)

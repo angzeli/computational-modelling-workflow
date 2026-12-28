@@ -18,47 +18,11 @@ from cmw.jobs import anchor, guardian
 from cmw.jobs.runner_assets import file_identity, runner_path
 from cmw.periodic.vasp import cluster_run
 from cmw.periodic.vasp.result_runner import _CLUSTER_KEYS, _KEYS, _parse_record, validate_cluster_argv, validate_runner_argv
+from tests.cluster_site import CONVERGES, MODULES, WAITS, InventedSite
 from tests.fixture_processes import register_process
 from tests.waiting import wait_for
-from .result_fixtures import native_texts
 
 RANKS = 4
-MODULES = ['tools/base', 'compiler/1.2']
-INIT = r'''
-: "$A_VARIABLE_MODULE_SYSTEMS_MAY_READ_UNSET"
-ulimit() { echo "$*" >>"SITE/ulimit"; }  # A test host may not allow the real one.
-module() {
-  case $1 in
-    purge) LOADEDMODULES='' ;;
-    load) shift
-      for name; do
-        [[ -d SITE/modules/$name ]] || { echo "unknown module $name" >&2; return "$(cat "SITE/load-status")"; }
-        export LOADEDMODULES="${LOADEDMODULES:+$LOADEDMODULES:}$name" PATH="SITE/modules/$name/bin:$PATH"
-      done ;;
-  esac
-}
-false  # As some working init files end.
-'''
-MPIRUN = r'''#!/bin/bash
-[[ $1 == --version ]] && { echo 'Invented MPI 1.0'; echo 'second line'; exit 0; }
-[[ $1 == -np ]] || exit 99
-echo "$2" >"SITE/np"
-shift 2
-exec "$@"
-'''
-VASP = r'''#!/bin/bash
-echo "running $(grep -c . "$PBS_NODEFILE") mpi-ranks"
-echo 'a warning' >&2
-env >seen.env
-cp "SITE/OUTCAR" OUTCAR
-. "SITE/behaviour"
-'''
-# Each behaviour is what one invented VASP does after it wrote OUTCAR.
-CONVERGES = 'cp POSCAR CONTCAR; echo density >CHGCAR; echo waves >WAVECAR; exit 0'
-WAITS = r'''
-until grep -qs '^LABORT = .TRUE.$' STOPCAR; do sleep .05; done
-rm STOPCAR
-''' + CONVERGES
 
 
 class ClusterRunnerCase(unittest.TestCase):
@@ -68,38 +32,17 @@ class ClusterRunnerCase(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.directory, self.inputs, self.site_root = (self.root / name for name in ('pbs-1', 'inputs', 'site'))
         self.output = self.root / 'work' / 'run'
-        for path in (self.directory, self.inputs, self.output.parent, self.site_root):
+        for path in (self.directory, self.inputs, self.output.parent):
             path.mkdir(mode=0o700)
-        for name in MODULES:
-            (self.site_root / 'modules' / name / 'bin').mkdir(parents=True)
-        self.tool('init.sh', INIT)
-        self.tool('load-status', '1')
-        self.tool('ldd.txt', '\tlibinvented.so => /lib/libinvented.so (0x1)\n')
-        self.tool(f'modules/{MODULES[1]}/bin/mpirun', MPIRUN)
-        self.tool(f'modules/{MODULES[1]}/bin/ldd', '#!/bin/bash\ncat "SITE/ldd.txt"\n')
-        self.tool('vasp_gam', VASP)
-        self.tool('vasp_std', VASP + '# std\n')
-        self.behave(CONVERGES)
-        self.write_outcar('6.4.3')
+        self.invented = InventedSite(self.site_root)
+        self.tool, self.behave = self.invented.tool, self.invented.behave
+        self.write_outcar = self.invented.write_outcar
         self.nodes = self.root / 'nodes'
         self.nodes.write_text('node-a\nnode-a\nnode-b\nnode-b\n')
         for name, text in {'INCAR': 'NCORE = 2\nNSW = 5\nIBRION = 2\nISIF = 2\n', 'POSCAR': 'invented structure\n',
                            'KPOINTS': 'one point\n0\nGamma\n1 1 1\n0 0 0\n', 'POTCAR': 'invented, no potential data\n'}.items():
             (self.inputs / name).write_text(text)
-        self.site = {'schema': 1, 'version': '6.4.3', 'module_init': str(self.site_root / 'init.sh'), 'modules': MODULES,
-                     'launcher': 'mpirun', 'binaries': {name: file_identity(self.site_root / f'vasp_{name}')
-                                                        for name in ('std', 'gam')}}
-
-    def tool(self, name, text):
-        path = self.site_root / name
-        path.write_text(text.replace('SITE', str(self.site_root)))
-        path.chmod(0o755)
-
-    def behave(self, text):
-        (self.site_root / 'behaviour').write_text(text)
-
-    def write_outcar(self, version):
-        (self.site_root / 'OUTCAR').write_text(native_texts(version=version)['OUTCAR'])
+        self.site = self.invented.document()
 
     def argv(self, **changes):
         values = {'input': self.inputs, 'output': self.output, 'binary': 'gam', 'ranks': RANKS, 'ncore': 2, 'kpar': 1,

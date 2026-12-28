@@ -157,6 +157,11 @@ def _argv(spec, profile, bundle, work, native, *, input_directory=None):
         return [profile['runner'], *[_resolve_argument(item, bundle, work, profile, spec['manifest'])
                                      for item in spec['arguments']]]
     options = spec['vasp']
+    if 'vasp' in profile:  # A PBS node's profile (#81 S16).
+        from .pbs_vasp import command
+        argv = command(profile['runner'], bundle / 'inputs', native, spec['resources'], options)
+        _require(options['binary'] in profile['vasp']['binaries'], f"This profile has no {options['binary']} binary")
+        return argv
     keys = {'ncore', 'kpar', 'mpi_mode', 'timeout', 'stop_before'}
     _require(set(options) == keys, 'VASP requires explicit ncore, kpar, mpi_mode, timeout and stop_before')
     _require(isinstance(options['mpi_mode'], str) and options['mpi_mode'] in {'synthetic', 'native'}, 'Unsupported VASP MPI mode')
@@ -235,7 +240,7 @@ def preview(config, queue, spec):
     _require(profile['engine'] == spec['engine'], 'Submission engine differs from target runtime profile')
     _require(spec['resources']['cpus'] <= profile['max_cpus'] and spec['resources']['mpi_ranks'] <= profile['max_ranks'],
              'Requested resources exceed the pinned profile limits')
-    limit = profile.get('max_nodes', 1)  # No profile enrolls more than one yet (#81 Phase 3).
+    limit = profile.get('max_nodes', 1)
     _require(spec['resources'].get('nodes', 1) <= limit, f'Requested nodes exceed the pinned profile limit of {limit}')
     bundle, work, native = _paths(config, spec)
     molecular = spec['engine'] in {'ORCA', 'Multiwfn'}
@@ -246,7 +251,12 @@ def preview(config, queue, spec):
     else:
         checked = None
         argv = _argv(spec, profile, bundle, work, native)
+    scheduler_request = {}
+    if _scheduled(config):
+        from .pbs_job import request_text
+        scheduler_request['scheduler_request'] = request_text(spec['resources'], profile.get('chunk'))
     return {'status': 'PREVIEW', 'intent': 'Hold', 'specification': spec, 'digest': submission_digest(spec),
+            **scheduler_request,
             'argv': argv, 'cwd': str(work), 'input_bundle': str(bundle), 'native_output': str(native),
             'resources': spec['resources'], 'runtime_id': config['runtime']['fingerprint'],
             'qualification': profile['qualification'], 'preflight': checked,
@@ -279,6 +289,10 @@ def register_held(backend, spec, request_id, job_manifest=None):
         checked = check_inputs(bundle / 'inputs')
         _require(checked['status'] == 'valid', 'Published VASP inputs fail the existing four-file checker')
         _require(not native.exists() and not native.is_symlink(), 'VASP runner output must remain absent until its own staging')
+        if _scheduled(backend.config):
+            from .pbs_vasp import require_inputs
+            require_inputs({name: (bundle / 'inputs' / name).read_bytes() for name in checked['identities']},
+                           spec['resources'], spec['vasp'])
     molecular = spec['engine'] in {'ORCA', 'Multiwfn'}
     native_raw = None
     if 'native' in spec:
@@ -339,6 +353,9 @@ def register_held(backend, spec, request_id, job_manifest=None):
     else:
         sources = tuple(SourceDescriptor(source['role'], _resolve_argument(source['path'], bundle, work, profile, spec['manifest']),
                     stage=source.get('stage'), optional=source.get('optional', False)) for source in spec['progress_sources'])
+        if 'vasp' in profile:
+            from .pbs_vasp import environment as site_environment
+            environment = site_environment(profile)
     metadata = {'schema': 1, 'node_id': spec['node_id'], 'queue_id': spec['queue_id'],
                 'request_id': request_id, 'digest': digest, 'config_root': str(backend.config_root),
                 'storage_alias': spec['storage'], 'storage_id': backend.config['storages'][spec['storage']]['storage_id'],

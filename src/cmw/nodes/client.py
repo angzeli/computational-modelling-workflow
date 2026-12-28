@@ -48,6 +48,23 @@ def _molecular_capability(backend, specification):
         raise NodeError('INCOMPATIBLE_ENGINE_SUBMISSION', 'The selected endpoint does not support the required molecular submission/source schema')
 
 
+def _require_cluster_inputs(specification):
+    """Refuse VASP inputs that a PBS node would refuse, before anything is spooled or uploaded (#81).
+
+    The node repeats this on the published files. A selection too malformed to
+    read here is left to the transfer's own checks.
+    """
+    from .pbs_vasp import is_cluster_form, require_inputs
+    options, resources = specification.get('vasp'), specification.get('resources')
+    if specification.get('engine') != 'VASP' or not is_cluster_form(options) \
+            or not isinstance(resources, dict) or 'cpus' not in resources:
+        return
+    from .transfer import inspect_selected
+    files = inspect_selected(specification['files'], 'inputs/', node_id=specification['node_id'],
+                             queue_id=specification['queue_id'], potcar_authorized=specification.get('potcar_authorized', False))
+    require_inputs(files, resources, options)
+
+
 def check(backend, specification):
     """Pure pretransfer check: no local spool, registration or destination writes."""
     if not isinstance(specification, dict) or 'manifest' in specification or 'files' not in specification:
@@ -55,6 +72,7 @@ def check(backend, specification):
     if specification.get('node_id') != backend.node_id or specification.get('queue_id') != backend.queue_id:
         raise NodeError('WRONG_NODE', 'Check differs from the explicitly selected node and queue')
     _molecular_capability(backend, specification)
+    _require_cluster_inputs(specification)
     from .transfer import inspect_local_bundle
     manifest = inspect_local_bundle(specification['files'], node_id=backend.node_id, queue_id=backend.queue_id,
                                     potcar_authorized=specification.get('potcar_authorized', False))
@@ -89,6 +107,7 @@ def prepare_submission(backend, specification, *, root=None):
                 or record['spec']['request_id'] != specification['request_id']):
             raise NodeError('REQUEST_CONFLICT', 'Persisted request ID belongs to a different reviewed specification')
         return record, directory / 'spool'
+    _require_cluster_inputs(specification)
     directory.mkdir(mode=0o700)
     portable = {key: value for key, value in specification.items() if key not in {'files', 'potcar_authorized'}}
     prepared = prepare_local_bundle(directory / 'spool', specification['files'], node_id=backend.node_id,

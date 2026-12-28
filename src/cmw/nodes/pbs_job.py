@@ -17,7 +17,7 @@ import sys
 from cmw.core.fsio import atomic_write_bytes, sync_directory
 from cmw.jobs import guardian
 
-SCRIPT_VERSION = 2
+SCRIPT_VERSION = 3
 SCRIPT, OUTPUT, ERRORS = 'job.sh', 'pbs.out', 'pbs.err'
 # PBS job names are kept to 15 characters: `cmw-`, eight digits, `-` and two more.
 MAX_SUBMISSIONS = 99
@@ -44,10 +44,11 @@ def _share(total, nodes, name):
     return total // nodes
 
 
-def select_text(resources):
+def select_text(resources, chunk=None):
     """One chunk per node with everything explicit, because the server fills missing values with its own (F05).
 
-    The resources are the whole job's; each node gets an equal share of them.
+    The resources are the whole job's; each node gets an equal share of them. ``chunk`` holds
+    the fixed values the enrolled profile adds to every chunk, such as a CPU type.
     """
     nodes = _count(resources.get('nodes', 1), 'Nodes')
     memory = resources['memory_gib'] * 1024 / nodes
@@ -55,12 +56,20 @@ def select_text(resources):
         raise ValueError('Memory must be a whole number of MiB' + (f' on each of {nodes} nodes' if nodes > 1 else ''))
     return (f"select={nodes}:ncpus={_share(resources['cpus'], nodes, 'CPUs')}"
             f":mpiprocs={_share(resources.get('mpi_ranks') or 1, nodes, 'MPI ranks')}"
-            f":ompthreads={_count(resources.get('threads_per_rank') or 1, 'Threads per rank')}:mem={int(memory)}mb")
+            f":ompthreads={_count(resources.get('threads_per_rank') or 1, 'Threads per rank')}:mem={int(memory)}mb"
+            + ''.join(f':{name}={value}' for name, value in sorted((chunk or {}).items())))
 
 
 def place_text(resources):
     """Chunks may share a host unless PBS is told otherwise; one chunk needs no placement."""
     return 'place=scatter' if resources.get('nodes', 1) > 1 else None
+
+
+def request_text(resources, chunk=None):
+    """Everything a release will ask PBS for, as the previews show it."""
+    place = place_text(resources)
+    return (select_text(resources, chunk) + (f', {place}' if place else '')
+            + f", walltime {walltime_text(resources['walltime_seconds'])}")
 
 
 def walltime_text(seconds):
@@ -78,7 +87,7 @@ def walltime_seconds(text):
     return seconds
 
 
-def script_text(name, directory, resources, *, python, import_path):
+def script_text(name, directory, resources, *, python, import_path, chunk=None):
     directory = str(directory)
     if _DIRECTIVE_PATH.fullmatch(directory) is None:
         raise ValueError('The attempt directory cannot be written into a PBS directive')
@@ -95,7 +104,7 @@ def script_text(name, directory, resources, *, python, import_path):
 #PBS -m n
 #PBS -o {directory}/{OUTPUT}
 #PBS -e {directory}/{ERRORS}
-#PBS -l {select_text(resources)}
+#PBS -l {select_text(resources, chunk)}
 {place}#PBS -l walltime={walltime_text(resources['walltime_seconds'])}
 cd {directory} || exit {guardian.REFUSED}
 exec /usr/bin/env -u PYTHONHOME PYTHONPATH={shlex.quote(import_path)} \\
@@ -117,7 +126,7 @@ def _owned_directory(path):
         raise ValueError(f'{path.name} is not a private directory of this user')
 
 
-def prepare(job, first, *, python=None, import_path=None):
+def prepare(job, first, *, python=None, import_path=None, chunk=None):
     """Create the next free submission directory with its two files; returns ``(number, directory)``.
 
     A directory left by a release that never committed was never submitted, so
@@ -139,7 +148,7 @@ def prepare(job, first, *, python=None, import_path=None):
     else:
         raise ValueError(f'This attempt has used all {MAX_SUBMISSIONS} submission numbers; register a new one')
     script = script_text(job_name(job['attempt_id'], number), directory, job['resources'],
-                         python=python or sys.executable, import_path=import_path)
+                         python=python or sys.executable, import_path=import_path, chunk=chunk)
     spec = json.dumps(specification(job, number, directory), sort_keys=True, allow_nan=False).encode() + b'\n'
     atomic_write_bytes(directory / guardian.SPEC, spec, exclusive=True)
     atomic_write_bytes(directory / SCRIPT, script.encode(), exclusive=True)
