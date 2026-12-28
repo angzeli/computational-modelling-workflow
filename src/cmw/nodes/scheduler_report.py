@@ -64,6 +64,28 @@ def validate_managed(facts):
     return facts.get('id')
 
 
+def validate_space(space):
+    """Refuse malformed free-space evidence of the node's enrolled storage."""
+    fields = {'storage', 'free_bytes', 'total_bytes', 'quota_reported', 'low'}
+    if (not isinstance(space, dict) or not _text(space.get('storage'), 128, optional=False)
+            or not (set(space) == {'storage', 'error'} and _text(space['error'], 512, optional=False)
+                    or set(space) == fields and all(type(space[key]) is int and space[key] >= 0
+                                                    for key in ('free_bytes', 'total_bytes'))
+                    and all(type(space[key]) is bool for key in ('quota_reported', 'low')))):
+        raise NodeError('INVALID_RESPONSE', 'Invalid free-space report')
+    return space
+
+
+def space_text(space):
+    """Free space of the enrolled storage in one line, starting with the warning when it is low."""
+    if 'error' in space:
+        return f"{space['storage']}: free space unknown ({space['error']})"
+    size = lambda count: f'{count / 2**40:.1f} TiB' if count >= 10 * 2**40 else f'{count / 2**30:.1f} GiB'
+    text = (f"{space['storage']}: {size(space['free_bytes'])} free "
+            + (f"of {size(space['total_bytes'])}" if space['quota_reported'] else 'on the whole filesystem, quota unknown'))
+    return f'LOW SPACE {text}; VASP may not be able to write a complete WAVECAR' if space['low'] else text
+
+
 def _value(value):
     return '—' if value is None else str(value)
 

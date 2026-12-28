@@ -254,7 +254,10 @@ def preview(config, queue, spec):
     scheduler_request = {}
     if _scheduled(config):
         from .pbs_job import request_text
-        scheduler_request['scheduler_request'] = request_text(spec['resources'], profile.get('chunk'))
+        from .scheduler_report import space_text
+        from .storage import free_space
+        scheduler_request.update(scheduler_request=request_text(spec['resources'], profile.get('chunk')),
+                                 free_space=space_text(free_space(spec['storage'], config['storages'][spec['storage']])))
     return {'status': 'PREVIEW', 'intent': 'Hold', 'specification': spec, 'digest': submission_digest(spec),
             **scheduler_request,
             'argv': argv, 'cwd': str(work), 'input_bundle': str(bundle), 'native_output': str(native),

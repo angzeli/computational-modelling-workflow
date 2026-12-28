@@ -208,8 +208,10 @@ def validate_envelope(value, operation=None):
                 raise NodeError('INVALID_RESPONSE', 'Invalid unfiltered operational counts')
         scheduled = 'scheduler_report' in state
         if scheduled:
-            from .scheduler_report import validate_managed, validate_report
+            from .scheduler_report import validate_managed, validate_report, validate_space
             validate_report(state['scheduler_report'])
+            if 'free_space' in state:
+                validate_space(state['free_space'])
         claimed = set()
         for job in state['jobs']:
             if not isinstance(job, dict) or not isinstance(job.get('name'), str) or not isinstance(job.get('status'), str):

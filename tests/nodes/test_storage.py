@@ -8,7 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cmw.nodes.storage import (check_storage, identify_storage, network_volume, platform_volume,
+from cmw.nodes.protocol import NodeError
+from cmw.nodes.scheduler_report import space_text, validate_space
+from cmw.nodes.storage import (check_storage, free_space, identify_storage, network_volume, platform_volume,
                                validate_storage)
 
 
@@ -27,6 +29,50 @@ def gpfs_volume(root):
         mount = mount.parent
     return {'mount_point': str(mount), 'source': 'fixture-cluster-filesystem', 'filesystem': 'gpfs',
             'mounted': True}
+
+
+def filesystem(free, total):
+    """A statvfs answer of ``free`` and ``total`` GiB."""
+    return SimpleNamespace(f_frsize=1024**2, f_bavail=int(free * 1024), f_blocks=int(total * 1024))
+
+
+class FreeSpaceTests(unittest.TestCase):
+    def measured(self, root, mount):
+        answers = {'/shared/u0001': root, '/shared': mount}
+        with patch('cmw.nodes.storage.os.statvfs', side_effect=lambda path: answers[path]):
+            return validate_space(free_space('home', {'root': '/shared/u0001', 'mount_point': '/shared'}))
+
+    def test_a_directory_limit_is_told_from_the_whole_filesystem(self):
+        whole = filesystem(900 * 1024, 4000 * 1024)
+        limited = self.measured(filesystem(180.25, 1024), whole)
+        self.assertEqual((limited['quota_reported'], limited['low'], space_text(limited)),
+                         (True, False, 'home: 180.2 GiB free of 1024.0 GiB'))
+        unknown = self.measured(whole, whole)
+        self.assertEqual((unknown['quota_reported'], unknown['low'], space_text(unknown)),
+                         (False, False, 'home: 900.0 TiB free on the whole filesystem, quota unknown'))
+
+    def test_low_space_leads_with_the_warning(self):
+        whole = filesystem(900 * 1024, 4000 * 1024)
+        self.assertFalse(self.measured(filesystem(20, 1024), whole)['low'])
+        low = self.measured(filesystem(19.9, 1024), whole)
+        self.assertTrue(low['low'])
+        self.assertEqual(space_text(low), 'LOW SPACE home: 19.9 GiB free of 1024.0 GiB; '
+                                          'VASP may not be able to write a complete WAVECAR')
+
+    def test_an_unreadable_filesystem_is_reported_not_raised(self):
+        with patch('cmw.nodes.storage.os.statvfs', side_effect=OSError(116, 'Stale file handle')):
+            space = validate_space(free_space('home', {'root': '/shared/u0001', 'mount_point': '/shared'}))
+        self.assertEqual(space_text(space), 'home: free space unknown (Stale file handle)')
+
+    def test_malformed_reports_are_refused(self):
+        good = self.measured(filesystem(30, 1024), filesystem(1, 1))
+        for change in ({'free_bytes': -1}, {'free_bytes': 1.5}, {'total_bytes': True}, {'low': 1}, {'storage': None},
+                       {'storage': 'two\nlines'}, {'extra': 1}, {'error': 'both'}):
+            with self.subTest(change), self.assertRaises(NodeError):
+                validate_space({**good, **change})
+        for space in (None, {}, {'storage': 'home'}, {'storage': 'home', 'error': None}):
+            with self.subTest(space), self.assertRaises(NodeError):
+                validate_space(space)
 
 
 class StorageTests(unittest.TestCase):

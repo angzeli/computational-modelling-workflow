@@ -697,6 +697,7 @@ exec {shlex.join(local_sftp_command(self))}
         code, output = self.jobs('status')
         self.assertEqual(code, 0, output)
         self.assertIn('CMW JOBS — submitted by CMW, run by PBS · CMW Hold 1', output)
+        self.assertRegex(output, r'\nSTORAGE (LOW SPACE )?home: [0-9.]+ [GT]iB free ')
         code, output = self.jobs('logs', job['display_id'], '--json')
         self.assertEqual(json.loads(output)['result']['status'], 'NOT_CREATED', output)
         code, output = self.jobs('release', job['display_id'], '--preview')
@@ -786,7 +787,7 @@ class FakeSchedulerBackend:
                            'poll_interval_seconds': interval}
         self.poll_interval, self.report = interval, report
         self.session, self.sequence, self.error, self.calls = uuid4().hex, 0, None, []
-        self.jobs, self.previews = [], []
+        self.jobs, self.previews, self.space = [], [], None
 
     def submitting(self, *rows):
         """Report CMW rows too, on a writable connection that answers control previews."""
@@ -810,7 +811,8 @@ class FakeSchedulerBackend:
                 counts[job['status']] = counts.get(job['status'], 0) + 1
             result = {'state': {'jobs': deepcopy(self.jobs), 'scheduler_report': deepcopy(self.report),
                                 'controller': {'schema': 1, 'kind': 'scheduler', 'online': False,
-                                               'dispatch': 'scheduler-owned'}},
+                                               'dispatch': 'scheduler-owned'},
+                                **({} if self.space is None else {'free_space': self.space})},
                       'job_count': len(self.jobs), 'status_counts': counts, 'offset': 0, 'has_more': False}
         elif operation == 'control.preview' and self.jobs:
             self.previews.append((params['action'], deepcopy(target)))
@@ -932,6 +934,7 @@ class ManagedRowTests(unittest.TestCase):
                        lambda state: first(state).update(exit_status='0'),
                        lambda state: first(state).update(used=[]),
                        lambda state: state['jobs'][2]['scheduler'].update(id='8.server1'),
+                       lambda state: state.update(free_space={'storage': 'home'}),
                        lambda state: state.pop('scheduler_report')):
             changed = deepcopy(good)
             mutate(changed['result']['state'])
@@ -1009,6 +1012,20 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
                                  '    login1.cluster.example'])
         self.assertEqual(shlex.split('\n'.join(lines).replace(' \\\n', ' ')), shlex.split(OPEN))
         self.assertEqual(command_lines("ssh -S '/tmp/a b' x", 8), ['ssh -S \\', "    '/tmp/a b' \\", '    x'])
+
+    async def test_a_low_space_warning_stays_visible_in_a_narrow_lane(self):
+        cluster = FakeSchedulerBackend(scheduler_report()).submitting(*SUBMITTED)
+        cluster.space = {'storage': 'home', 'free_bytes': 300 * 2**30, 'total_bytes': 1024 * 2**30,
+                         'quota_reported': True, 'low': False}
+        app = NodesApp({'cluster': cluster})
+        summary = lambda: str(app.query_one('#node-summary', Static).render())
+        async with app.run_test(size=(80, 24)) as pilot:
+            await self.until(pilot, lambda: 'shown' in summary())
+            self.assertIn('Scheduler: 3 of 3 shown · other jobs read-only · home: 300.0 GiB free', summary())
+            cluster.space = {**cluster.space, 'free_bytes': 12 * 2**30, 'low': True}
+            app.lanes['cluster'].state['free_space'] = cluster.space
+            app.render_state()
+            self.assertIn('Scheduler: LOW SPACE home: 12.0 GiB free of 1024.0 GiB', summary())
 
     async def test_cmw_rows_on_a_cluster_lane_release_and_cancel_only(self):
         from textual.widgets import DataTable
