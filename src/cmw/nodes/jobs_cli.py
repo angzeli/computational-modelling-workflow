@@ -7,6 +7,9 @@ import time
 from .connections import connect, observed_status_usage
 from .protocol import NodeError
 
+# How often one command asks a scheduler-backed node to read on in a large output.
+MORE_READS = 9
+
 
 def _status(backend):
     """One node's status envelope, with every reported usage aged for display."""
@@ -182,6 +185,10 @@ def handle(args):
                               'stage': args.stage, 'segment': args.segment}
                     params = {key: value for key, value in params.items() if value is not None}
             envelope = backend.call(wire_operation, params, target)
+            for _ in range(MORE_READS):  # The same session goes on where its time limit stopped it.
+                if wire_operation not in {'progress', 'history'} or not envelope['result'].get('more'):
+                    break
+                envelope = backend.call(wire_operation, params, target)
         else:
             raise NodeError('UNSUPPORTED_OPERATION', f'Node-selected operation is not yet available: {operation}')
         if args.json:

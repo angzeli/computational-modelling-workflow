@@ -5,21 +5,28 @@ import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 from cmw.jobs import guardian
 from cmw.jobs.input_sources import resolve_vasp_input, staged_identities
 from cmw.jobs.runner_assets import runner_path
 from cmw.nodes import client
+from cmw.nodes.codec import decode_typed
 from cmw.nodes.identity import check_node, load_node
-from cmw.nodes.protocol import NodeError
+from cmw.nodes.protocol import NodeError, validate_envelope
+from cmw.nodes.scheduler import SchedulerBackend
 from cmw.nodes.transfer import prepare_local_bundle
 from cmw.periodic.vasp import cluster_run
 from cmw.periodic.vasp.result_runner import _CLUSTER_KEYS, _KEYS, _parse_record
-from tests.cluster_site import MODULES, WAITS, InventedSite
+from cmw.progress.models import HistoryPage, ProgressSnapshot
+from cmw.progress.reader import READ_BUDGET
+from tests.cluster_site import CONVERGES, MODULES, WAITS, InventedSite
 from tests.nodes.test_pbs_jobs import PBSJobsCase
 from tests.nodes.test_scheduler import SubmittingNodeCase
+from tests.periodic.vasp.result_fixtures import native_texts
 from tests.periodic.vasp.test_inputs import bundle
+from tests.waiting import wait_for
 
 INCAR = 'NSW = 5\nIBRION = 2\nISIF = 2\nENCUT = 400\nEDIFF = 1e-6\nNCORE = 2\nKPAR = 1\n'
 GAMMA, MESH = b'point\n0\nGamma\n1 1 1\n0 0 0\n', b'mesh\n0\nGamma\n2 2 1\n0 0 0\n'
@@ -274,3 +281,93 @@ class VaspRunTests(VaspJobsCase):
         row = self.settled(target, 'Done', 'Fail')
         self.assertEqual((row['status'], row['exit_code']), ('Fail', 66))
         self.assertIn('VASP misses a library', self.backend.call('logs', {'stream': 'stderr'}, target)['result']['text'])
+
+
+class VaspObservationTests(VaspJobsCase):
+    """Progress, history and file locations, read from the job's own files on the shared filesystem."""
+
+    def observe(self, target, operation='progress', backend=None, **params):
+        reply = (backend or self.backend).call(operation, params, target)
+        validate_envelope(reply, operation)
+        result = reply['result']
+        value = decode_typed(result['snapshot'], ProgressSnapshot) if operation == 'progress' else (
+            decode_typed(result['page'], HistoryPage))
+        return value, result.get('more', False)
+
+    def files(self, target):
+        reply = self.backend.call('locations', target=target)
+        validate_envelope(reply, 'locations')
+        for item in reply['result']['locations']:
+            self.assertEqual((item['storage_alias'], item['storage_ready'], item['local_open_permitted']), ('home', True, False))
+        return {item['role']: item['accessibility'] for item in reply['result']['locations']}
+
+    def writes(self, then=''):
+        """The invented VASP prints its electronic steps as the real one does."""
+        self.site.tool('OSZICAR', native_texts(version='6.4.3')['OSZICAR'])
+        self.site.behave(f'cat "{self.site.root}/OSZICAR" | tee OSZICAR\n{then}\n{CONVERGES}')
+
+    def finished(self):
+        self.writes()
+        target = self.target(self.register(self.staged()))
+        self.act('release', target)
+        self.assertEqual(self.settled(target, 'Done', 'Fail')['status'], 'Done')
+        return target
+
+    def test_progress_and_files_follow_one_job_from_held_to_done(self):
+        finish = self.root / 'finish'
+        self.writes(f'until [[ -e "{finish}" ]]; do sleep .05; done')
+        target = self.target(self.register(self.staged()))
+        waiting = {'working-directory': 'AVAILABLE', 'inputs': 'AVAILABLE', 'operational-logs': 'NOT_CREATED_YET',
+                   'output': 'NOT_CREATED_YET', 'vasp-stdout': 'NOT_CREATED_YET'}
+        self.assertEqual(self.files(target), waiting)
+        self.cluster.hold()
+        self.act('release', target)  # Released and waiting in PBS: still nothing is missing.
+        self.assertEqual(self.files(target), waiting)
+        self.assertEqual(self.observe(target)[0].status, 'PENDING')
+        self.cluster.hold(False)
+        output = Path(self.stored(target)['argv'][4])
+        wait_for(lambda: (output / 'stdout.log').is_file() and 'F=' in (output / 'stdout.log').read_text(), timeout=20,
+                 what='the invented VASP wrote its first evaluation')
+        self.settled(target, 'Run')
+        running, more = self.observe(target)
+        self.assertEqual((running.status, running.read_health, more), ('OBSERVED', 'OK', False))
+        # The structure is recognised as the registered one while the job still runs.
+        sources = {source.role: source.health for source in running.sources}
+        self.assertEqual(sources, {name: 'OK' for name in ('outcar', 'oszicar', 'stdout', 'incar', 'poscar')})
+        self.assertEqual(set(self.files(target).values()), {'AVAILABLE'})
+        finish.touch()
+        self.settled(target, 'Done')
+        page, more = self.observe(target, 'history', limit=5, parent_id='*')
+        self.assertEqual((page.status, more, page.context.attempt_id), ('READY', False, target['attempt_id']))
+        self.assertTrue(page.entries)
+        self.assertEqual(self.backend.call('history.release', target=target)['result'], {'released': True})
+        for operation, params in (('progress', {'limit': 1}), ('history', {'limit': 201}), ('locations', {'path': '/'})):
+            self.refused(lambda: self.backend.call(operation, params, target), 'INVALID_PARAMS')
+        self.refused(lambda: self.backend.call('progress', target={**target, 'attempt_id': uuid4().hex}), 'ATTEMPT_CHANGED')
+
+    def test_one_request_reads_a_large_output_to_its_end(self):
+        target = self.finished()
+        outcar = Path(self.stored(target)['argv'][4]) / 'OUTCAR'
+        with outcar.open('a') as handle:
+            handle.write((' an invented line of no interest' + ' ' * 90 + '\n') * 8000)
+        self.assertGreater(outcar.stat().st_size, 15 * READ_BUDGET)
+        with patch.object(SchedulerBackend, 'CATCH_UP_SECONDS', 1e-9):
+            snapshot, more = self.observe(target)  # The time was over after one look, and the reply says so.
+            self.assertEqual((snapshot.completeness, more), ('CATCHING_UP', True))
+        snapshot, more = self.observe(target)
+        self.assertEqual((snapshot.completeness == 'CATCHING_UP', more), (False, False))
+        self.assertEqual(max(source.offset for source in snapshot.sources), outcar.stat().st_size)
+        # A new session starts at the beginning, and its first history page is complete as well.
+        page, more = self.observe(target, 'history', self.open(), parent_id='*')
+        self.assertEqual((page.status, more, bool(page.entries)), ('READY', False, True))
+
+    def test_a_job_selected_again_is_not_read_from_its_start_again(self):
+        first, second = self.finished(), self.finished()
+        for target in (first, second):
+            self.assertGreater(sum(source.bytes_read for source in self.observe(target)[0].sources), 1000)
+        # Only the short samples that recognise a rewritten file are read now.
+        self.assertLess(sum(source.bytes_read for source in self.observe(first)[0].sources), 1000)
+        observer = self.backend.observer
+        self.backend.close()
+        self.assertEqual(observer._contexts, {})
+        self.refused(lambda: self.backend.call('progress', target=first), 'CLOSED')

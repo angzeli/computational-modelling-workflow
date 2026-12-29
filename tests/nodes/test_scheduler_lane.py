@@ -8,6 +8,7 @@ numbers, with sparse records and integers printed as strings.
 """
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
+from dataclasses import replace
 import io
 import json
 import os
@@ -788,6 +789,7 @@ class FakeSchedulerBackend:
         self.poll_interval, self.report = interval, report
         self.session, self.sequence, self.error, self.calls = uuid4().hex, 0, None, []
         self.jobs, self.previews, self.space = [], [], None
+        self.operations, self.more = ['capabilities', 'status'], 0
 
     def submitting(self, *rows):
         """Report CMW rows too, on a writable connection that answers control previews."""
@@ -795,13 +797,42 @@ class FakeSchedulerBackend:
         self.connection['read_only'] = False
         return self
 
+    def observing(self, *indices):
+        """Offer progress, history and locations too; the rows named are VASP jobs that have started."""
+        self.operations += ['progress', 'history', 'history.release', 'locations']
+        for index in indices:
+            self.jobs[index].update(engine='VASP', started_at=90., name='invented relaxation')
+        return self
+
+    def observation(self, operation, target):
+        from cmw.nodes.codec import encode_typed
+        from cmw.progress.models import HistoryEntry, HistoryPage
+        from tests.progress.test_electronic_notation import electronic_example
+        if operation == 'locations':
+            path = '/cluster/USER/cmw-pbs-jobs/native'
+            return {'target': target, 'status': 'AVAILABLE', 'diagnostics': [], 'preferred_id': 'output', 'locations': [{
+                **target, 'location_id': 'output', 'node_path': path, 'declared_path': path, 'role': 'output',
+                'kind': 'directory', 'accessibility': 'AVAILABLE', 'storage_id': 'home-storage', 'detail': ''}]}
+        if operation == 'history.release':
+            return {'released': True}
+        snapshot = electronic_example()
+        context = replace(snapshot.context, job_id=target['job_id'], attempt_id=target['attempt_id'])
+        result = {'snapshot': encode_typed(replace(snapshot, context=context))}
+        if operation == 'history':
+            result['page'] = encode_typed(HistoryPage(context, status='READY', source_revision='source-v1',
+                                                      entries=(HistoryEntry('E1', 1, native_label='invented evaluation'),)))
+        if self.more:
+            self.more -= 1
+            result['more'] = True
+        return result
+
     def call(self, operation, params=None, target=None, **kwargs):
         self.calls.append(operation)
         if self.error is not None:
             raise self.error
         self.sequence += 1
         if operation == 'capabilities':
-            result = {'operations': ['capabilities', 'status'], 'mutations_supported': False,
+            result = {'operations': list(self.operations), 'mutations_supported': False,
                       'readiness': {'identity_ready': True, 'runtime_ready': True, 'ready': True},
                       'scheduler': {'schema': 1, 'kind': 'pbs', 'read_only': True,
                                     'poll_interval_seconds': self.poll_interval}}
@@ -819,6 +850,11 @@ class FakeSchedulerBackend:
             result = {'ready': True, 'reasons': [], 'confirmation_required': True, 'node_id': self.node_id,
                       'queue_id': self.queue_id, 'target': target, 'action': params['action'],
                       'expected_clock_id': 'f' * 64, 'expected_revision': {'job': 3, 'queue': 9}}
+        elif operation == 'lookup' and self.jobs:
+            job = next(job for job in self.jobs if str(job['id']) == str(params['id']).strip('J').split('.')[0])
+            result = {'target': job['target'], 'job': deepcopy(job)}
+        elif operation in self.operations:
+            result = self.observation(operation, target)
         else:
             raise NodeError('UNSUPPORTED_OPERATION', 'Scheduler-backed nodes support only capabilities and status')
         return {'schema': 1, 'node_id': self.node_id, 'queue_id': self.queue_id, 'queue_alias': self.queue,
@@ -895,22 +931,92 @@ class SchedulerLaneTests(unittest.TestCase):
         self.assertTrue(self.lane.fresh(self.now))
         self.assertEqual(self.lane.state['scheduler_report'], rows)
 
-    def test_a_selected_cmw_row_gets_no_automatic_progress_or_worker_reads(self):
+    def requested(self):
+        return [item[0] for item in (*self.lane.pending, self.lane.active_request) if item]
+
+    def select(self, index):
+        job = self.lane.state['jobs'][index]
+        self.app.rows = {row_key(job['target']): ('cluster', job)}  # As the rendered lane lists it.
+        self.app.select(row_key(job['target']))
+        return job
+
+    def ticked(self, at):
+        """What one tick at this time asks of the node, with a fresh status and no request in flight."""
+        self.now = at
+        self.reply()
+        self.lane.pending.clear()
+        self.lane.next_poll = at + 1000
+        self.lane.active_request, self.lane.busy = None, False
+        with patch.object(self.app, '_running', True), patch.object(self.app, 'run_worker'):
+            self.app.tick()
+        return self.requested()
+
+    def answer(self):
+        """Deliver the node's reply to the request in flight."""
+        request = self.lane.active_request
+        self.app.accept('cluster', request, self.backend.call(request[0], request[1], request[2]), None)
+
+    def test_progress_is_read_at_the_lane_interval_and_never_the_worker(self):
+        self.backend.submitting(*SUBMITTED, (5, 'Done', facts('9.server1', 'F'))).observing(2, 4)
+        self.reply('capabilities')
+        self.reply()
+        running = self.select(2)
+        self.assertEqual(self.ticked(200.), ['progress'])
+        self.answer()
+        self.assertEqual(self.app.selected_snapshot('cluster', running).status, 'OBSERVED')
+        self.assertEqual([self.ticked(at) for at in (204., 229.9, 230.)], [[], [], ['progress']])
+        self.answer()
+        # Selecting a row that already shows evidence asks no sooner; one without evidence is read at once.
+        self.app.selected_key = None
+        self.select(2)
+        self.assertEqual(self.ticked(231.), [])
+        self.select(4)
+        self.assertEqual(self.ticked(232.), ['progress'])
+        self.answer()
+        # A finished job that was read to its end is not read again.
+        self.assertEqual([self.ticked(at) for at in (262., 300.)], [[], []])
+        self.assertNotIn('observe', self.backend.calls)
+
+    def test_a_finished_job_is_read_again_while_something_is_missing(self):
+        self.backend.submitting((5, 'Done', facts('9.server1', 'F'))).observing(0)
+        self.reply('capabilities')
+        self.reply()
+        self.select(0)
+        self.backend.more = 1
+        self.assertEqual(self.ticked(200.), ['progress'])
+        self.answer()  # The node's time was over before the end of the output.
+        self.assertEqual(self.ticked(230.), ['progress'])
+        self.app.accept('cluster', self.lane.active_request, None, NodeError('BUSY', 'synthetic refusal'))
+        self.assertEqual(self.ticked(260.), ['progress'])
+        self.answer()
+        self.assertEqual(self.ticked(290.), [])
+
+    def test_rows_without_evidence_to_read_are_left_alone(self):
+        self.backend.submitting(*SUBMITTED).observing(2)
+        self.backend.jobs[1]['engine'] = 'VASP'  # Waiting in PBS; it has written nothing.
+        self.reply('capabilities')
+        self.reply()
+        for index in (0, 1, 3):
+            self.select(index)
+            self.assertEqual(self.ticked(200. + 40 * index), [])
+        self.assertNotIn('progress', self.backend.calls)
+
+    def test_a_selected_cmw_row_gets_no_reads_the_node_does_not_offer(self):
         self.backend.submitting(*SUBMITTED)
+        self.backend.jobs[2].update(engine='VASP', started_at=90.)
         self.reply('capabilities')
         self.reply()
         job = self.lane.state['jobs'][2]
         self.app.rows = {row_key(job['target']): ('cluster', job)}  # As the rendered lane lists it.
         self.app.selected_key = row_key(job['target'])
-        requested = lambda: [item[0] for item in (*self.lane.pending, self.lane.active_request) if item]
         with patch.object(self.app, '_running', True), patch.object(self.app, 'run_worker'):
             self.app.tick()
-            self.assertEqual(requested(), ['status'])
+            self.assertEqual(self.requested(), ['status'])
             # The same selection on a lane without a scheduler is observed automatically.
             self.lane.state.pop('scheduler_report')
             self.lane.active_request, self.lane.busy = None, False
             self.app.tick()
-            self.assertTrue({'progress', 'observe'} <= set(requested()), requested())
+            self.assertTrue({'progress', 'observe'} <= set(self.requested()), self.requested())
 
 
 class ManagedRowTests(unittest.TestCase):
@@ -956,6 +1062,21 @@ class ManagedRowTests(unittest.TestCase):
         self.assertIn('all PBS queued 1 · running 1 · finished 1 · 3 of 3 shown · 2 listed above as CMW jobs', text)
         for job_id in ('6.server1', '7.server1', '8.server1'):
             self.assertEqual(text.count(job_id), 1, job_id)
+
+    def test_a_command_reads_on_until_the_output_is_read_or_enough_was_asked(self):
+        self.backend.observing(2)
+        for more, asked in ((0, 1), (3, 4), (99, 10)):
+            with self.subTest(more=more):
+                self.backend.more, self.backend.calls = more, []
+                output = io.StringIO()
+                with patch('cmw.nodes.jobs_cli.connect', return_value=self.backend), redirect_stdout(output):
+                    self.assertEqual(main(['jobs', '--node', 'cluster', 'progress', 'J3']), 0)
+                self.assertEqual(self.backend.calls.count('progress'), asked)
+                self.assertIn('6.9071e-07 eV', output.getvalue())
+        output = io.StringIO()
+        with patch('cmw.nodes.jobs_cli.connect', return_value=self.backend), redirect_stdout(output):
+            self.assertEqual(main(['jobs', '--node', 'cluster', 'files', 'J3']), 0)
+        self.assertIn('/cluster/USER/cmw-pbs-jobs/native', output.getvalue())
 
 
 @unittest.skipIf(NodesApp is None, 'Jobs UI extra unavailable')
@@ -1051,6 +1172,7 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.query_one('#progress').display)
             self.assertEqual([app.check_action(action, ()) for action in ('hold', 'cancel', 'dispatch', 'order', 'suspension')],
                              [True, True, False, False, False])
+            self.assertFalse(app.check_action('files', ()))  # This node does not offer them.
             for action in (app.action_dispatch, app.action_order, app.action_suspension):
                 app.message('')
                 action()
@@ -1076,6 +1198,39 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cluster.previews, [('release', cluster.jobs[0]['target']),
                                             ('cancel', cluster.jobs[2]['target'])])
         self.assertFalse({'progress', 'observe', 'history'} & set(cluster.calls), cluster.calls)
+
+    async def test_a_started_vasp_job_shows_its_progress_and_files(self):
+        from textual.widgets import Button
+        from cmw.jobs.history_ui import ProgressHistory
+        from cmw.nodes.portal_views import NodeFiles
+        cluster = FakeSchedulerBackend(scheduler_report()).submitting(*SUBMITTED).observing(2)
+        app = NodesApp({'cluster': cluster})
+        text = lambda selector: str(app.query_one(selector, Static).render())
+        async with app.run_test(size=(140, 40)) as pilot:
+            own = [row_key(job['target']) for job in cluster.jobs]
+            await self.until(pilot, lambda: all(key in app.rows for key in own))
+            app.select(own[2])
+            await self.until(pilot, lambda: 'SCF' in text('#progress'))
+            self.assertTrue(app.query_one('#progress').display)
+            self.assertIn('Scheduler: 7.server1 · state R', text('#selected'))
+            self.assertIn('Scheduler-reported use: walltime=00:20:00', text('#execution'))
+            self.assertTrue(app.check_action('files', ()))
+            app.action_files()
+            await self.until(pilot, lambda: isinstance(app.screen, NodeFiles) and app.screen.query('#node-files-fetch'))
+            await pilot.pause()
+            button = app.screen.query_one('#node-files-fetch', Button)
+            self.assertEqual((button.disabled, str(button.label)), (True, 'No fetch yet'))
+            await app.pop_screen()
+            app.action_history()
+            await self.until(pilot, lambda: isinstance(app.screen, ProgressHistory) and app.screen.page is not None)
+            self.assertEqual([entry.native_label for entry in app.screen.page.entries], ['invented evaluation'])
+            await app.pop_screen()
+            app.select(own[0])  # Held: it has written nothing, so nothing is shown or asked.
+            app.render_state()
+            self.assertFalse(app.query_one('#progress').display)
+            app.action_history()
+            self.assertIn('No progress to show', text('#message'))
+        self.assertNotIn('observe', cluster.calls)
 
     async def test_watch_lane_through_the_session_transport(self):
         temporary = tempfile.TemporaryDirectory()

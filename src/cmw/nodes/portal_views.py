@@ -86,10 +86,10 @@ class NodeFiles(ModalScreen):
     NodeFiles Button { min-width: 10; margin-right: 1; }
     '''
 
-    def __init__(self, owner, target, label, result, *, local=False):
+    def __init__(self, owner, target, label, result, *, local=False, fetch=True):
         super().__init__()
         self.owner, self.target, self.label = owner, dict(target), label
-        self.result, self.local = result, local
+        self.result, self.local, self.fetch = result, local, fetch
         self.locations = {item['location_id']: item for item in result['locations']}
 
     def compose(self):
@@ -101,7 +101,8 @@ class NodeFiles(ModalScreen):
             with Horizontal():
                 yield Button('Open folder' if self.local else 'Open share', id='node-files-open')
                 yield Button('Copy location', id='node-files-copy')
-                yield Button('Fetch…', id='node-files-fetch', variant='primary')
+                yield Button('Fetch…' if self.fetch else 'No fetch yet', id='node-files-fetch',
+                             variant='primary', disabled=not self.fetch)
                 yield Button('Back', id='node-files-back')
 
     def on_mount(self):
@@ -138,7 +139,7 @@ class NodeFiles(ModalScreen):
         if (not self.query('#node-files-fetch')
                 or (self.local and not self.query('#node-files-open'))):
             return
-        self.query_one('#node-files-fetch', Button).disabled = not allowed
+        self.query_one('#node-files-fetch', Button).disabled = not (allowed and self.fetch)
         if self.local:
             self.query_one('#node-files-open', Button).disabled = not allowed
 

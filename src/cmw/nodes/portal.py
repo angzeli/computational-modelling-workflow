@@ -33,6 +33,7 @@ from cmw.jobs.tui import JobsApp, ScientificProgress, detail, literal, table_nam
 from cmw.jobs.telemetry import MAX_AGE as TELEMETRY_MAX_AGE
 from cmw.progress.formatting import compact_frame, fit_text, progress_text
 from cmw.progress.models import HistoryPage, ProgressSnapshot
+from cmw.progress.registry import get_registration
 from .codec import decode_typed, encode_typed
 from .connections import observed_machine_usage, observed_status_usage
 from .contracts import (Reachability, NodeEvent, NodeState, transition, estimate_clock_skew,
@@ -127,6 +128,7 @@ class NodeLane:
     poll_interval: float = POLL_INTERVAL_SECONDS
     # S03 AUTH_REQUIRED: the one command that opens the session this lane attaches to.
     session_command: str | None = None
+    operations: frozenset = frozenset()  # What the last handshake said this endpoint answers.
 
     @property
     def stale_after(self):
@@ -250,7 +252,8 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
                 return False
             if self.scheduler_lane(selected[0]):
                 status = selected[1]['status']
-                return (action in {'files', 'logs'} or (action == 'hold' and status == 'Hold')
+                return (action == 'logs' or (action == 'files' and self.offers(selected[0], 'locations'))
+                        or (action == 'hold' and status == 'Hold')
                         or (action == 'cancel' and status not in TERMINAL))
             return True
         return True
@@ -258,6 +261,23 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
     def scheduler_lane(self, owner):
         """A lane whose node's jobs a scheduler, not a CMW controller, runs (#81 S07, S15)."""
         return 'scheduler_report' in (self.lanes[owner].state or {})
+
+    def offers(self, owner, operation):
+        """Whether this lane's node answers an operation. Only a scheduler-backed node may lack some."""
+        return not self.scheduler_lane(owner) or operation in self.lanes[owner].operations
+
+    def observable(self, owner, job):
+        """Whether progress may be read for a row. A scheduler's job has written nothing before it started."""
+        return not self.scheduler_lane(owner) or (self.offers(owner, 'progress') and job.get('started_at') is not None
+                                                  and get_registration(str(job.get('engine'))) is not None)
+
+    def progress_final(self, owner, job):
+        """A finished job of a scheduler-backed node, read to its end: reading it again only costs the login node."""
+        cache = self.lanes[owner].cache.get(target_key(job['target']), {})
+        view = self.history_view
+        return (self.scheduler_lane(owner) and cache.get('progress.final') is True and not cache.get('progress.error')
+                and self.receipt_current(owner, cache.get('progress.receipt'))
+                and (view is None or view.closed or view.selection != target_key(job['target'])))
 
     def navigation_context(self, screen):
         if screen is self.screen_stack[0]:
@@ -307,14 +327,16 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         for owner, lane in self.lanes.items():
             self.expire_receipts(lane, now)
             selected = self.selected()
-            # A scheduler-backed node has no CMW worker to observe and no automatic progress reads (#81 Phase 2).
-            if (selected and selected[0] == owner and lane.fresh(now) and not self.scheduler_lane(owner)
-                    and now >= lane.next_progress
+            if (selected and selected[0] == owner and lane.fresh(now) and now >= lane.next_progress
+                    and self.observable(owner, selected[1]) and not self.progress_final(owner, selected[1])
                     and (not lane.pending or 'progress' not in
                          lane.cache.get(target_key(selected[1]['target']), {}))):
-                lane.next_progress = now + 4
+                # A scheduler-backed node is read at its own interval (S05) and has no CMW worker to observe.
+                scheduled = self.scheduler_lane(owner)
+                lane.next_progress = now + (lane.poll_interval if scheduled else 4)
                 self.collect_progress(automatic=True)
-                self.queue(owner, 'observe', target=selected[1]['target'], automatic=True)
+                if not scheduled:
+                    self.queue(owner, 'observe', target=selected[1]['target'], automatic=True)
             # A slow status reply must not monopolize every idle tick. Queue it
             # after selected reads so both remain serviced by the bounded lane.
             if not lane.busy and now >= lane.next_poll:
@@ -447,6 +469,7 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
                 lane.error = lane.refusal = lane.session_command = None
                 lane.handshake_required = False
                 lane.status_confirmed = False
+                lane.operations = frozenset(envelope['result']['operations'])
                 lane.next_poll = 0
             elif changed or lane.handshake_required:
                 # An old in-flight reply cannot clear a refusal or establish a
@@ -756,7 +779,7 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         self.query_one('#shortcuts', Static).update('Scheduler-reported row · read-only, no CMW controls · Q Detach')
 
     def render_managed(self, owner, job, now):
-        """A CMW row on a scheduler-backed node: scheduler facts replace host usage and progress (S15)."""
+        """A CMW row on a scheduler-backed node: scheduler facts replace host usage (S15)."""
         lane = self.lanes[owner]
         status = managed_status(job)
         identity = 'SELECTED · ' + self.label(owner, job)
@@ -771,7 +794,10 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         self.query_one('#selected', Static).update(literal('\n'.join(
             fit_text(line, width) for line in (identity, connection, facts))))
         self.query_one('#execution', Static).update(literal(fit_text(used, width)))
-        self.query_one('#progress', Static).display = False
+        if self.observable(owner, job):
+            self.render_progress(owner, job, lane.cache.get(target_key(job['target']), {}))
+        else:
+            self.query_one('#progress', Static).display = False
         keys = (['H Release'] if job['status'] == 'Hold' else []) + (
             ['X Cancel'] if job['status'] not in TERMINAL else [])
         self.query_one('#shortcuts', Static).update(' · '.join([*keys, 'Q Detach']) if lane.fresh(now)
@@ -797,7 +823,9 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
             if view and view.is_mounted:
                 view.invalidate()
         selected = self.selected()
-        if selected:
+        # A row without evidence is read at once. On a scheduler-backed node others wait for the interval.
+        if selected and not (self.scheduler_lane(selected[0]) and 'progress' in
+                             self.lanes[selected[0]].cache.get(target_key(selected[1]['target']), {})):
             self.lanes[selected[0]].next_progress = 0
 
     def on_data_table_row_highlighted(self, event):
@@ -886,7 +914,15 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
                 self.view_received(view, owner, self.view_receipt(owner, 'history', target))
             self.queue(owner, 'history', view.parameters(), target, history_result, automatic=automatic)
         else:
-            self.queue(owner, 'progress', target=target, automatic=True)
+            finished = job['status'] in TERMINAL
+            def progress_result(envelope, error):
+                cache = self.lanes[owner].cache.get(target_key(target))
+                if error is None and cache is not None:
+                    # Files that could not be read are asked for again: a shared filesystem may show them later.
+                    snapshot = self.selected_snapshot(owner, job)
+                    cache['progress.final'] = (finished and not envelope['result'].get('more', False)
+                                               and snapshot is not None and snapshot.read_health in {'OK', 'DEGRADED'})
+            self.queue(owner, 'progress', target=target, callback=progress_result, automatic=True)
 
     def release_history(self, context):
         owner, target = context
@@ -900,6 +936,10 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         selected = self.selected()
         if selected:
             owner, job = selected
+            if not self.observable(owner, job):
+                self.message('No progress to show: this node does not offer it, the job has not started, '
+                             'or its engine has no progress reader.')
+                return
             view = ProgressHistory(target_key(job['target']), self.label(owner, job))
             self.push_screen(self.bind_node_view(view, owner))
 
@@ -1003,7 +1043,8 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
     def action_files(self):
         def show(owner, job, result):
             view = NodeFiles(owner, job['target'], self.label(owner, job), result,
-                            local=self.lanes[owner].backend.connection['transport'] == 'local')
+                            local=self.lanes[owner].backend.connection['transport'] == 'local',
+                            fetch=self.offers(owner, 'fetch.prepare'))
             self.push_screen(self.bind_node_view(view, owner,
                 received=self.view_receipt(owner, 'locations', job['target'])))
         self.selected_request('locations', {}, show)
