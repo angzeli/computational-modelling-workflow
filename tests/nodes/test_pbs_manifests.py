@@ -1,6 +1,8 @@
 """Native manifests of cluster VASP jobs (#81 Phase 3): registration, `state.json` and `scf_result` on the fake PBS."""
 import hashlib
 import json
+from pathlib import Path
+import shutil
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -21,9 +23,9 @@ PROJECT = 'demo'
 
 
 class Frontend:
-    """The Mac's side of one connection: replies are validated, and a mutation carries the endpoint guard."""
+    """The Mac's side of one SSH connection: replies are validated, and a mutation carries the endpoint guard."""
 
-    connection = {'transport': 'local'}
+    connection = {'transport': 'ssh'}
 
     def __init__(self, case):
         self.case, self.node_id, self.queue_id = case, case.config['node_id'], case.queue_id
@@ -40,9 +42,18 @@ class Frontend:
         return reply
 
 
+def uploaded(connection, spool, transfer):
+    """What SFTP leaves on the cluster."""
+    for path in spool.glob('*.bin'):
+        shutil.copy(path, Path(transfer['incoming_path']) / path.name)
+
+
 class ManifestJobsCase(VaspJobsCase):
     def setUp(self):
         super().setUp()
+        sftp = patch('cmw.nodes.client.upload_sftp', uploaded)
+        sftp.start()
+        self.addCleanup(sftp.stop)
         self.owner = Store(self.root / 'owner-state')
         self.owner_node = self.owner.enroll_queue(uuid4().hex, 'linux:synthetic-only')['node_id']
         self.project = self.root / 'project'
