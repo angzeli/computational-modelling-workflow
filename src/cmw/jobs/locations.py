@@ -221,7 +221,10 @@ def discover(store, job_id, *, expected_attempt_id=None, descriptors=(), resolve
     declared = [LocationDescriptor('working-directory', job['cwd'], origin='jobs-record',
                                   qualification='recorded-working-directory',
                                   detail='Working directory; no output association is inferred')]
-    pending = job['status'] in {'Queue', 'Hold'} and job.get('started_at') is None
+    # A job released to PBS waits there as Starting; its record learns the start before the job does.
+    pbs = job.get('pbs')
+    pending = job.get('started_at') is None and (job['status'] in {'Queue', 'Hold'} or (
+        pbs is not None and job['status'] in {'Starting', 'Run'} and pbs.get('started_at') is None))
     for stream, path in job.get('logs', {}).items():
         if stream in {'stdout', 'stderr'}:
             declared.append(LocationDescriptor('operational-logs', path, kind='file',

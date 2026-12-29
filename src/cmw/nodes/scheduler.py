@@ -40,7 +40,9 @@ OPERATIONS = ('capabilities', 'status')
 SUBMISSION = ('request', 'submit.check', 'submit.preview', 'submit',
               'transfer.begin', 'transfer.publish', 'transfer.lookup')
 CONTROLS = ('control.preview', 'control')
-SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *SUBMISSION, *CONTROLS)
+# Read from the job's own files on the shared filesystem; PBS is not asked (#81 Phase 3).
+OBSERVED = ('progress', 'history', 'history.release', 'locations')
+SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *OBSERVED, *SUBMISSION, *CONTROLS)
 # Reads that first bring released jobs up to date with PBS, at most once per poll interval (S13).
 RECONCILED = frozenset({'capabilities', 'status', 'lookup', 'show'})
 DEFAULT_POLL_INTERVAL = SCHEDULER_POLL_BOUNDS[0]
@@ -285,6 +287,10 @@ def page(rows, offset, limit, *, budget=None):
 class SchedulerBackend(JobReads):
     """One scheduler-backed queue per session: identity checks around each bounded request."""
 
+    # A lane asks at most once per poll interval, so one reply must cover far more than a single
+    # look of 64 KiB per file. Real OUTCARs of up to 10 MB need about 4 s of reading.
+    CATCH_UP_SECONDS = 5
+
     def __init__(self, config_root, queue_alias, *, clock=time.time, identity_loader=None,
                  identity_checker=None, boot_provider=None, run=run_helper, user=None, defer_check=False):
         from .identity import load_node, check_node
@@ -310,6 +316,8 @@ class SchedulerBackend(JobReads):
         self._closed = False
         self._lock = threading.Lock()
         self.store = None
+        self._sessions = {}  # Source selection is not offered here, so there is never one.
+        self._observer = None
         self._reconciled_at = None  # Monotonic time of this session's last pass; the first is its handshake.
         self._reconcile_now = False
         self.reconciliation = {'at': None, 'problems': []}
@@ -399,6 +407,21 @@ class SchedulerBackend(JobReads):
         jobs.sort(key=lambda job: (job['status'] in TERMINAL, -job['id']))
         return jobs, queue_revision(control)
 
+    @property
+    def observer(self):
+        """The bounded file readers of this session, loaded with the first request that needs them."""
+        if self._observer is None:
+            from cmw.progress.service import ObservationService
+            self._observer = ObservationService(clock=self.clock, max_contexts=4, max_inflight=1)
+        return self._observer
+
+    def _retain(self, context):
+        """Keep the last few attempts' readers, so that one selected again is not read from its start again."""
+
+    def _storage_ready(self, alias, storage):
+        from .storage import check_storage
+        return check_storage(storage, network=True)['ready']
+
     def _status(self, params):
         _params(params, ('offset', 'limit'))
         offset, limit = params.get('offset', 0), params.get('limit', MAX_JOBS)
@@ -452,6 +475,10 @@ class SchedulerBackend(JobReads):
                 _params(params)
                 return {'job': self._row(job)}
             return self._logs(params, job)
+        if operation in OBSERVED:
+            result = self._observed(operation, params, self._job(target))
+            self._job(target)
+            return result
         if operation in CONTROLS:
             from . import pbs_jobs
             if operation == 'control.preview':
@@ -513,3 +540,5 @@ class SchedulerBackend(JobReads):
 
     def close(self):
         self._closed = True
+        if self._observer is not None:
+            self._observer.close()

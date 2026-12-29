@@ -272,9 +272,17 @@ what the filesystem reports for the enrolled storage. Below 20 GiB the text star
 directory's total equals the whole filesystem's, no limit of your own is visible, and CMW
 says `quota unknown`; writing can then fail long before the space shown is used up.
 
-The endpoint does not offer progress, review or fetch of these jobs yet. Their files
-are in the job's `native` directory on the cluster, and `logs` shows the runner's own
-messages. No VASP job has run on a real cluster through this route.
+**Progress and files.** `progress`, `progress --history` and `files` work as on other
+nodes, and so do Files (F) and Progress (G) in the portal. The login node reads the job's
+own files on the shared filesystem, without asking PBS. One request reads each output up
+to its end or for about five seconds; if more is left, a command asks again, up to nine
+times, and the portal goes on at its next interval. The portal reads the selected job
+when it is first selected and then once per poll interval of the lane. It reads nothing
+before the job has started, and stops once a finished job has been read to its end.
+
+The endpoint does not offer review or fetch of these jobs yet. Their files are in the
+job's `native` directory on the cluster, and `logs` shows the runner's own messages. No
+VASP job has run on a real cluster through this route.
 
 The job is registered on Hold in the PBS-owned queue and PBS is not contacted.
 The job's `attempt_directory` and `logs` name paths on the enrolled storage,
@@ -405,9 +413,9 @@ cmw jobs --nodes-config FRONTEND_CONFIG watch --all-nodes
 `connect` saves the registration only after a successful handshake through the
 master. `status` prints the scheduler report; `--json` prints the envelope. A
 refusal prints `{"code", "message"}` and, for `AUTH_REQUIRED`, `command`. In
-`watch`, the node is one more lane: its rows are scheduler-reported and
-read-only, with no Files, Progress, Logs or controls, and the lane summary shows
-the queued, running and finished counts instead of machine usage. CMW never
+`watch`, the node is one more lane: jobs that CMW did not submit are
+scheduler-reported and read-only, with no Files, Progress, Logs or controls, and the
+lane summary shows the queued, running and finished counts instead of machine usage. CMW never
 signals or adopts a PBS job that it did not submit. The
 [scheduler-nodes design](architecture/scheduler-nodes.md) records the decisions
 and the probed cluster facts they rest on.

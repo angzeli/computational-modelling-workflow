@@ -658,7 +658,8 @@ class HeldSubmissionTests(HeldSubmissionCase):
         validate_envelope(capabilities, 'capabilities')
         compatible_capabilities(capabilities)
         result = capabilities['result']
-        self.assertEqual(result['operations'], ['capabilities', 'status', 'lookup', 'show', 'logs', 'request',
+        self.assertEqual(result['operations'], ['capabilities', 'status', 'lookup', 'show', 'logs',
+            'progress', 'history', 'history.release', 'locations', 'request',
             'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish', 'transfer.lookup',
             'control.preview', 'control'])
         self.assertTrue(result['mutations_supported'])
@@ -667,8 +668,8 @@ class HeldSubmissionTests(HeldSubmissionCase):
             'controls': ['cancel', 'release']})
         self.assertEqual(result['reconciliation'], {'at': 100., 'problems': []})
         self.assertIsInstance(default_backend(self.config_root, 'main'), SchedulerBackend)
-        for operation in ('observe', 'progress', 'locations', 'fetch.prepare',
-                          'review.start', 'successor.plan', 'doctor.inspect'):
+        for operation in ('observe', 'sources.inspect', 'fetch.prepare', 'review.start',
+                          'successor.plan', 'doctor.inspect'):
             with self.subTest(operation=operation):
                 self.refused(lambda: self.backend.call(operation), 'UNSUPPORTED_OPERATION')
 

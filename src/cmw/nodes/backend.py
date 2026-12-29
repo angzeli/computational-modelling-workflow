@@ -14,8 +14,7 @@ import time
 from uuid import uuid4
 
 from cmw.jobs.store import JobsError, Store
-from cmw.jobs.locations import _read_job, discover
-from cmw.jobs.progress import resolve_context
+from cmw.jobs.locations import _read_job
 from cmw.jobs.source_selection import inspect_selection, validate_selection, activate_selection
 from cmw.progress.models import SourceDescriptor
 from cmw.progress.service import ObservationService
@@ -156,22 +155,11 @@ class LocalBackend(JobReads):
         self.config, self.readiness, self.store, self.queue = config, readiness, store, actual
         return readiness
 
-    def _key(self, job):
-        return self.config['node_id'], self.queue['queue_id'], job['id'], job['attempt_id']
-
-    def _context(self, job):
-        key = self._key(job)
-        session = self._sessions.get(key)
-        try:
-            context = resolve_context(self.store, job['id'], expected_attempt_id=job['attempt_id'],
-                                      session_selection=session)
-        except JobsError:
-            if session is not None:
-                self._sessions.pop(key, None)
-                raise BackendError('SOURCE_SESSION_INVALID', 'Session sources changed; validate again on the execution node') from None
-            raise
-        self.observer.retain((context,))
-        return context
+    def _storage_ready(self, alias, storage):
+        if self._custom_identity_checker:
+            return self.readiness.get('storages', {}).get(alias, {}).get('ready')
+        from .storage import check_storage
+        return check_storage(storage).get('ready')
 
     def _status(self, params):
         _params(params, ('offset', 'limit'))
@@ -200,40 +188,6 @@ class LocalBackend(JobReads):
         state['jobs'] = [self._row(job) for job in jobs[offset:offset + limit]]
         return {'state': state, 'queue_revision': queue_revision(state['controller']),
                 'job_count': total, 'status_counts': counts, 'offset': offset, 'has_more': offset + limit < total}
-
-    def _locations(self, job):
-        found = discover(self.store, job['id'], expected_attempt_id=job['attempt_id'])
-        result = []
-        storage_observations = {}
-        for location in found.locations:
-            candidates = []
-            if location.path:
-                for alias, storage in self.config.get('storages', {}).items():
-                    try:
-                        relative = Path(location.path).relative_to(storage['root']).as_posix()
-                    except ValueError:
-                        continue
-                    candidates.append((len(storage['root']), alias, storage, relative))
-            _, alias, storage, relative = max(candidates, key=lambda value: value[0]) if candidates else (0, None, {}, None)
-            if alias and alias not in storage_observations:
-                if self._custom_identity_checker:
-                    storage_observations[alias] = self.readiness.get('storages', {}).get(alias, {})
-                else:
-                    from .storage import check_storage
-                    storage_observations[alias] = check_storage(storage)
-            storage_ready = storage_observations.get(alias, {}).get('ready') if alias else None
-            result.append({'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
-                'job_id': job['id'], 'attempt_id': job['attempt_id'], 'location_id': location.key,
-                'storage_alias': alias, 'storage_id': storage.get('storage_id'), 'registered_root': storage.get('root'),
-                'relative_path': relative, 'node_path': location.path, 'declared_path': location.declared_path,
-                'target_identity': location.target_identity, 'directory_identity': location.directory_identity,
-                'role': location.role, 'kind': location.kind, 'stage': location.stage,
-                'origin': location.origin, 'accessibility': ('STORAGE_UNAVAILABLE' if alias and storage_ready is not True else location.accessibility),
-                'storage_ready': storage_ready,
-                'qualification': location.qualification, 'detail': location.detail,
-                'scientific_validation': 'not-assessed', 'local_open_permitted': False})
-        return {'target': self.target(job), 'status': found.status, 'locations': result,
-                'preferred_id': found.preferred_key, 'diagnostics': list(found.diagnostics)}
 
     def _sources(self, operation, params, job):
         key = self._key(job)
@@ -314,32 +268,11 @@ class LocalBackend(JobReads):
             _params(params)
             from cmw.jobs.lifecycle import observe_execution
             return {'execution': observe_execution(self.store, job, now=self.clock()).to_dict(now=self.clock())}
-        if operation == 'locations':
-            _params(params)
-            return self._locations(job)
         if operation == 'logs':
             return self._logs(params, job)
         if operation.startswith('sources.'):
             return self._sources(operation, params, job)
-        context = self._context(job)
-        if operation == 'history.release':
-            _params(params)
-            self.observer.release_history(context)
-            return {'released': True}
-        if operation == 'progress':
-            _params(params)
-            return {'snapshot': encode_typed(self.observer.poll(context))}
-        _params(params, ('cursor', 'limit', 'parent_id', 'stage', 'segment'))
-        options = dict(params)
-        options['limit'] = _integer(options.get('limit', 50), 'limit', 1, 200)
-        for name in ('cursor', 'parent_id', 'stage'):
-            if options.get(name) is not None and (type(options[name]) is not str or len(options[name]) > 16384):
-                raise BackendError('INVALID_PARAMS', f'History {name} must be bounded text or null')
-        if options.get('segment') is not None:
-            _integer(options['segment'], 'segment', 1, 1000000000)
-        page = self.observer.history_page(context, **options)
-        snapshot = self.observer.snapshot(context)
-        return {'page': encode_typed(page), 'snapshot': encode_typed(snapshot) if snapshot is not None else None}
+        return self._observed(operation, params, job)
 
     def call(self, operation, params=None, target=None, *, request_id=None):
         """Execute a negotiated operation against the owning node-local services."""

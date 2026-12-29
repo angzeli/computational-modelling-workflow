@@ -9,7 +9,9 @@ from copy import deepcopy
 import hashlib
 import json
 import os
+from pathlib import Path
 import stat
+import time
 
 from cmw.jobs.locations import _read_job
 from cmw.jobs.store import JobsError
@@ -80,7 +82,14 @@ def _log_tail(path, limit):
 
 
 class JobReads:
-    """Lookup, target checks and operational logs of the jobs in a backend's own queue."""
+    """Lookup, target checks, logs and scientific observation of the jobs in a backend's own queue.
+
+    Observation also needs ``observer`` (an ``ObservationService``), ``_sessions``
+    (validated source selections per attempt) and ``_storage_ready(alias, storage)``.
+    """
+
+    # How long one progress or history request may go on reading; zero is a single bounded look.
+    CATCH_UP_SECONDS = 0
 
     def target(self, job):
         return {'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
@@ -122,6 +131,100 @@ class JobReads:
         if not path:
             raise BackendError('LOG_UNAVAILABLE', 'No declared log for this attempt')
         return {'target': self.target(job), 'stream': stream, 'node_path': path, **_log_tail(path, limit)}
+
+    def _key(self, job):
+        return self.config['node_id'], self.queue['queue_id'], job['id'], job['attempt_id']
+
+    def _context(self, job):
+        from cmw.jobs.progress import resolve_context
+        key = self._key(job)
+        session = self._sessions.get(key)
+        try:
+            context = resolve_context(self.store, job['id'], expected_attempt_id=job['attempt_id'],
+                                      session_selection=session)
+        except JobsError:
+            if session is not None:
+                self._sessions.pop(key, None)
+                raise BackendError('SOURCE_SESSION_INVALID', 'Session sources changed; validate again on the execution node') from None
+            raise
+        self._retain(context)
+        return context
+
+    def _locations(self, job):
+        from cmw.jobs.locations import discover
+        found = discover(self.store, job['id'], expected_attempt_id=job['attempt_id'])
+        result = []
+        storage_observations = {}
+        for location in found.locations:
+            candidates = []
+            if location.path:
+                for alias, storage in self.config.get('storages', {}).items():
+                    try:
+                        relative = Path(location.path).relative_to(storage['root']).as_posix()
+                    except ValueError:
+                        continue
+                    candidates.append((len(storage['root']), alias, storage, relative))
+            _, alias, storage, relative = max(candidates, key=lambda value: value[0]) if candidates else (0, None, {}, None)
+            if alias and alias not in storage_observations:
+                storage_observations[alias] = self._storage_ready(alias, storage)
+            storage_ready = storage_observations.get(alias) if alias else None
+            result.append({'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
+                'job_id': job['id'], 'attempt_id': job['attempt_id'], 'location_id': location.key,
+                'storage_alias': alias, 'storage_id': storage.get('storage_id'), 'registered_root': storage.get('root'),
+                'relative_path': relative, 'node_path': location.path, 'declared_path': location.declared_path,
+                'target_identity': location.target_identity, 'directory_identity': location.directory_identity,
+                'role': location.role, 'kind': location.kind, 'stage': location.stage,
+                'origin': location.origin, 'accessibility': ('STORAGE_UNAVAILABLE' if alias and storage_ready is not True else location.accessibility),
+                'storage_ready': storage_ready,
+                'qualification': location.qualification, 'detail': location.detail,
+                'scientific_validation': 'not-assessed', 'local_open_permitted': False})
+        return {'target': self.target(job), 'status': found.status, 'locations': result,
+                'preferred_id': found.preferred_key, 'diagnostics': list(found.diagnostics)}
+
+    def _retain(self, context):
+        """Release every other attempt's readers; only the selected one is observed."""
+        self.observer.retain((context,))
+
+    def _caught_up(self, read, unfinished):
+        """Repeat one bounded read until nothing is left or this backend's time for it is used.
+
+        Returns the last result, and whether it was the time that ended the reading.
+        """
+        deadline = time.monotonic() + self.CATCH_UP_SECONDS
+        value = read()
+        while unfinished(value) and time.monotonic() < deadline:
+            value = read()
+        return value, bool(self.CATCH_UP_SECONDS) and unfinished(value)
+
+    def _observed(self, operation, params, job):
+        """Scientific progress, history and declared file locations of one attempt; nothing is written."""
+        from .codec import encode_typed
+        if operation == 'locations':
+            _params(params)
+            return self._locations(job)
+        context = self._context(job)
+        if operation == 'history.release':
+            _params(params)
+            self.observer.release_history(context)
+            return {'released': True}
+        if operation == 'progress':
+            _params(params)
+            snapshot, more = self._caught_up(lambda: self.observer.poll(context),
+                                             lambda value: value.completeness == 'CATCHING_UP')
+            return {'snapshot': encode_typed(snapshot), **({'more': True} if more else {})}
+        _params(params, ('cursor', 'limit', 'parent_id', 'stage', 'segment'))
+        options = dict(params)
+        options['limit'] = _integer(options.get('limit', 50), 'limit', 1, 200)
+        for name in ('cursor', 'parent_id', 'stage'):
+            if options.get(name) is not None and (type(options[name]) is not str or len(options[name]) > 16384):
+                raise BackendError('INVALID_PARAMS', f'History {name} must be bounded text or null')
+        if options.get('segment') is not None:
+            _integer(options['segment'], 'segment', 1, 1000000000)
+        page, more = self._caught_up(lambda: self.observer.history_page(context, **options),
+                                     lambda value: value.status == 'LOADING')
+        snapshot = self.observer.snapshot(context)
+        return {'page': encode_typed(page), 'snapshot': encode_typed(snapshot) if snapshot is not None else None,
+                **({'more': True} if more else {})}
 
     def _guarded(self, params, request_id):
         """A mutation's parameters once its request ID and exact endpoint/boot guard are verified."""
