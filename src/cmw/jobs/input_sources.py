@@ -12,7 +12,7 @@ import time
 
 from cmw.core.fs_identity import DEVICE, STATFS, filesystem_id, pin
 from cmw.periodic.vasp.result_runner import (
-    _CLUSTER_KEYS, _CONTROLLED_KEYS, _DIGEST, _INPUTS, _KEYS, _STAGED, CLUSTER_DIALECT, RESTART_FILES,
+    _CLUSTER_KEYS, _CONTROLLED_KEYS, _DIGEST, _INPUTS, _KEYS, _OUTPUT, _STAGED, CLUSTER_DIALECT, RESTART_FILES,
     _parse_record, _timestamp,
 )
 from cmw.periodic.vasp.result_sources import SnapshotReader
@@ -165,7 +165,7 @@ def _staging_evidence(content, binding, job, options, now):
 
 
 def _verified_staging(job, engine, now):
-    """The registration binding, output directory identity and runner-staged identities of this attempt."""
+    """The registration binding, output directory identity, staged identities and record of this attempt."""
     binding = job['progress_sources']['vasp_input']
     _require(isinstance(binding, dict) and type(binding.get('schema')) is int and binding['schema'] == 1
              and binding.get('attempt_id') == job['attempt_id']
@@ -190,7 +190,7 @@ def _verified_staging(job, engine, now):
     directory_identity = (directory.st_dev, directory.st_ino)
     content, _ = _snapshot(output / 'RUN_METADATA.txt', 'runner staging record', 64 * 1024, text=True)
     staged = _staging_evidence(content, binding, job, options, time.time() if now is None else now)
-    return binding, output, directory_identity, staged
+    return binding, output, directory_identity, staged, content
 
 
 def _parent_identity(binding, output):
@@ -205,24 +205,48 @@ def _unchanged(binding, output, directory_identity):
              and output == output.resolve(), 'Staging directory identity changed during verification')
 
 
+def _verified_record(job, now=None):
+    """The staged identities and the text of this attempt's own runner record; raises ValueError otherwise."""
+    try:
+        binding, output, directory_identity, staged, content = _verified_staging(job, 'VASP', now)
+        _unchanged(binding, output, directory_identity)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, StopIteration, AttributeError) as exc:
+        raise ValueError(str(exc)) from exc
+    return staged, content
+
+
 def staged_identities(job, *, now=None):
     """The runner-recorded ``{name: {'sha256', 'bytes'}}`` of a VASP attempt's verified staging.
 
     Accepted only when the staging record matches the registration binding; nothing
     is hashed or re-read. Raises ValueError otherwise.
     """
+    return _verified_record(job, now)[0]
+
+
+def cluster_outputs(job):
+    """``(outputs, hashing)`` of a finished cluster attempt, from its verified runner record (#81).
+
+    ``outputs`` is ``{name: {'sha256', 'bytes'}}`` for each file hashed on the compute node after
+    VASP had ended. ``hashing`` is what the runner said about it, or None if it never got that
+    far. No output is read here. Raises ValueError unless the record is this attempt's own.
+    """
+    content, outputs = _verified_record(job)[1], {}
     try:
-        binding, output, directory_identity, staged = _verified_staging(job, 'VASP', now)
-        _unchanged(binding, output, directory_identity)
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, StopIteration, AttributeError) as exc:
-        raise ValueError(str(exc)) from exc
-    return staged
+        values, _, _ = _parse_record(content, _KEYS | _CLUSTER_KEYS)
+        for line in values.get('output_file', ()):
+            match = _OUTPUT.fullmatch(line)
+            _require(match is not None and match[1] not in outputs, 'Malformed or repeated output identity')
+            outputs[match[1]] = {'sha256': match[3], 'bytes': int(match[2])}
+    except ValueError as exc:  # The job may have been killed while it wrote; its staging is still proven.
+        return {}, f'unreadable, {exc}'
+    return outputs, values.get('output_hashing', [None])[0]
 
 
 def resolve_vasp_input(job, engine, *, now=None):
     """Return a pinned staged source or a qualified absence, never a substitute."""
     try:
-        binding, output, directory_identity, _ = _verified_staging(job, engine, now)
+        binding, output, directory_identity, *_ = _verified_staging(job, engine, now)
         # Digest verification happens again over the exact bytes consumed by the
         # bounded reader, closing the resolve/read gap without reading outputs.
         _, observed = _snapshot(output / 'POSCAR', 'staged POSCAR', MAX_POSCAR_BYTES)

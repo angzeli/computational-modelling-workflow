@@ -241,7 +241,8 @@ submission](#reviewed-held-submission) every node uses, with these differences:
 - `memory_gib` must be a whole number of MiB, because PBS requests are exact.
 - The engine must be the profile's typed engine. `Probe` takes no arguments;
   selected files are staged and verified, but the probe does not read them.
-- Native job manifests are refused.
+- `submit --manifest-project` gives a `VASP` job a permanent ID and manifest, as on other
+  nodes ([Native job manifests](cmw-jobs.md#native-job-manifests)). The probe takes none.
 
 A VASP job takes the four input files and these settings:
 

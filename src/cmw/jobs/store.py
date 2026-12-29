@@ -277,7 +277,8 @@ class Store:
         from .manifest_state import publish
         for job_id in sorted(job_ids):
             try:
-                publish(self, job_id)
+                # A PBS node's reconciliation publishes a finished job, because that reads its output (#81).
+                publish(self, job_id, classify=self.scheduler is None)
             except Exception as exc:  # noqa: BLE001 - the queue already committed; record and continue.
                 try:
                     with self.transaction() as con:
@@ -703,7 +704,7 @@ class Store:
         """
         scheduled = self.scheduler is not None
         if scheduled and (node_submission is None or walltime_seconds is None or attempts_root is None
-                          or manifest is not None or molecular_submission is not None or suspension_backend is not None):
+                          or molecular_submission is not None or suspension_backend is not None):
             raise JobsError('A PBS node queue takes only typed submissions through its endpoint, each with a walltime')
         if not scheduled and any(value is not None for value in (walltime_seconds, nodes, attempts_root)):
             raise JobsError('A walltime, several nodes and an attempt directory apply only to a PBS node queue')

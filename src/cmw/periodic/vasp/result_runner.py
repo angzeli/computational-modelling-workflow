@@ -37,6 +37,8 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _STAGED = re.compile(
     r"(INCAR|POSCAR|POTCAR|KPOINTS|WAVECAR|CHGCAR); bytes=([0-9]+); "
     r"source_stat=\(([0-9]+), ([0-9]+), ([0-9]+), ([0-9]+)\); SHA256=([0-9a-f]{64})\Z")
+# What the cluster runner hashed on the compute node after VASP had ended.
+_OUTPUT = re.compile(r"(CONTCAR|CHGCAR|WAVECAR); bytes=([1-9][0-9]*); SHA256=([0-9a-f]{64})\Z")
 _KEYS = frozenset({
     "state", "child_status", "staging_start_utc", "source", "output", "donor", "binary", "sha",
     "toolchain", "parallel", "origins", "active_opt", "istart", "icharg", "variant", "requested_version",

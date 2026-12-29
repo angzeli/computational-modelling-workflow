@@ -8,6 +8,12 @@ every status transition is covered from one place. Writes are serialized by a
 per-job lock, fenced to the registered attempt, revisioned, and atomic inside
 ``.cmw-manifest/``. The SCF classifier runs once, when the attempt first
 reaches a terminal status; it is diagnostic only.
+
+A PBS node's endpoint (#81) runs on a shared login node and leaves nothing
+running there. Its Store publishes every status but the finished ones, whose
+output must be read; ``cmw.nodes.pbs_jobs`` publishes those one at a time. No
+output is hashed there either: the digests are the runner's own, taken on the
+compute node.
 """
 from __future__ import annotations
 
@@ -26,6 +32,8 @@ STATUS = {'Queue': 'queued', 'Hold': 'queued', 'Starting': 'queued', 'Run': 'run
           'Done': 'done', 'Fail': 'failed', 'Cancelled': 'cancelled', 'Unknown': None}
 TERMINAL = {'Done', 'Fail', 'Cancelled'}
 RESTART_ROLES = ('WAVECAR', 'CHGCAR')
+# A login node reads no larger OUTCAR or stdout for a classification, which takes about 0.1 s per MB on a Mac.
+LOGIN_NODE_MAX_BYTES = 32 * 1024**2
 SCF_FIELDS = ('scf_result', 'last_step', 'ionic_step', 'energy_ev', 'delta_energy_ev',
               'total_magnetisation_mu_b', 'restart_outputs', 'hashes_pending', 'evidence')
 
@@ -57,7 +65,16 @@ def _locked(sidecar, name='state.lock'):
         os.close(fd)
 
 
-def _scf(job):
+def _recorded_digest(role, size, outputs, hashing):
+    """``(digest, reason)`` for one restart file, from what the cluster runner recorded about it."""
+    if role not in outputs:
+        return None, f'has no digest, the runner recorded its hashing as: {hashing or "not reached"}'
+    if outputs[role]['bytes'] != size:
+        return None, f'has {size} bytes, but the runner hashed {outputs[role]["bytes"]}; digest left null'
+    return outputs[role]['sha256'], None
+
+
+def _scf(job, *, scheduled=False):
     """Classify the managed VASP run directory once the attempt has terminated."""
     from cmw.periodic.vasp.scf_classifier import classify_run
     from .location_resolvers import vasp_runner_arguments
@@ -82,24 +99,45 @@ def _scf(job):
         fields['evidence'].append({'source': 'queue', 'marker': 'run output is not bound to a started attempt '
                                    'with registration staging evidence', 'line': None})
         return fields
+    recorded = None
+    if scheduled:
+        from .input_sources import cluster_outputs
+        try:
+            recorded = cluster_outputs(job)
+        except ValueError as exc:
+            fields['evidence'].append({'source': 'queue', 'line': None, 'marker':
+                                       f'run output is not attributed to this attempt: {exc}'[:512]})
+            return fields
     for role in RESTART_ROLES:
         try:
             info = (output / role).lstat()
         except FileNotFoundError:
             continue
-        if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+            continue
+        if recorded is None:
             # Evidenced output: its digest is computed later, never on the completion path.
             fields['restart_outputs'][role] = None
             fields['hashes_pending'] = True
+        else:
+            fields['restart_outputs'][role], reason = _recorded_digest(role, info.st_size, *recorded)
+            if reason:
+                fields['evidence'].append({'source': 'queue', 'marker': f'{role} {reason}'[:512], 'line': None})
     if not outcar.is_file():
         fields['evidence'].append({'source': 'OUTCAR', 'marker': 'OUTCAR is absent', 'line': None})
         return fields
+    for source, path in (('OUTCAR', outcar), ('stdout', stdout)) if scheduled else ():
+        size = path.stat().st_size if path.is_file() else 0
+        if size > LOGIN_NODE_MAX_BYTES:
+            fields['evidence'].append({'source': source, 'line': None, 'marker':
+                f'not classified: {path.name} has {size} bytes, over the {LOGIN_NODE_MAX_BYTES} read on a login node'})
+            return fields
     try:
         result = classify_run(outcar, stdout if stdout.is_file() else None, invocation_bound=True)
     except (OSError, ValueError) as exc:
         fields['evidence'].append({'source': 'OUTCAR', 'marker': f'unreadable: {str(exc)[:400]}', 'line': None})
         return fields
-    return {**fields, **result}
+    return {**fields, **result, 'evidence': [*fields['evidence'], *result['evidence']]}
 
 
 def project(job, identity, previous=None):
@@ -108,7 +146,7 @@ def project(job, identity, previous=None):
     if previous is not None and previous['native_status'] in TERMINAL and native == previous['native_status']:
         scf = {key: previous[key] for key in SCF_FIELDS}  # Classified once per terminal status.
     elif native in TERMINAL:
-        scf = _scf(job)
+        scf = _scf(job, scheduled=identity.get('scheduler') is not None)
     else:
         scf = {'scf_result': 'unknown', 'last_step': None, 'ionic_step': None, 'energy_ev': None,
                'delta_energy_ev': None, 'total_magnetisation_mu_b': None, 'restart_outputs': {},
@@ -159,12 +197,26 @@ def _current(store, job_id):
         yield job, identity, path, previous
 
 
-def publish(store, job_id, *, launch_hashing=True):
-    """Project the committed queue record into state.json; unchanged projections are not rewritten."""
+def is_current(job):
+    """Whether the published file already names this attempt's status; only that small file is read."""
+    try:
+        state = json.loads((Path(job['cwd']) / MANIFEST_DIR / 'state.json').read_text(encoding='utf-8'))
+        return state['native_status'] == job['status'] and state['binding']['attempt_id'] == job['attempt_id']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def publish(store, job_id, *, launch_hashing=True, classify=True):
+    """Project the committed queue record into state.json; unchanged projections are not rewritten.
+
+    Without ``classify`` a newly finished job is left as it is, for a later call that may read its output.
+    """
     with _current(store, job_id) as current:
         if current is None:
             return None
         job, identity, path, previous = current
+        if not classify and job['status'] in TERMINAL and (previous or {}).get('native_status') != job['status']:
+            return previous
         state = project(job, identity, previous)
         if previous is not None:
             if {**previous, 'revision': 0} == state:

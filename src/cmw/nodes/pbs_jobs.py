@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 import time
 
-from cmw.jobs import anchor, guardian
+from cmw.jobs import anchor, guardian, manifest_state
 from cmw.jobs.freshness import age_seconds, clock_stamp
 from cmw.jobs.ownership import OwnershipContradiction, OwnershipStatus, identity, observe_owner
 from cmw.jobs.store import JobsError, TERMINAL
@@ -43,6 +43,8 @@ LOCK_WAIT = 30
 # Reconciliation delays the handshake or read it runs in, so it gives a PBS client less time than
 # an explicit status does. A server that does not answer is reported; its jobs wait for the next pass.
 RECONCILE_TIMEOUT = 10
+# Looking for state.json files that are missing or behind the queue ends after this many seconds.
+STATE_SECONDS = 2
 RELEASED = frozenset({'Starting', 'Run', 'Cancelling'})
 _UNKNOWN_ID = re.compile(r'Unknown Job Id (\S+)\n')
 
@@ -555,14 +557,49 @@ def reconcile(backend, *, handshake=False):
     It never raises for an unavailable server, queue or storage: the reads that
     trigger it must still answer from what was last committed.
     """
+    problems = []
     try:
-        with backend.store.read_transaction() as con:
-            jobs = [job for job in backend.store.rows(con) if _due(job, handshake)]
-        if not jobs:
-            return []
-        return _pass(backend, jobs)
+        jobs = _rows(backend)
+        due = [job for job in jobs if _due(job, handshake)]
+        if due:
+            problems += _pass(backend, due)
+            jobs = _rows(backend)
+        problems += _publish_state(backend, jobs)
     except Exception as exc:  # noqa: BLE001 - reported with the reply; nothing was inferred from it.
-        return [_text(f'{type(exc).__name__}: {exc}', 512)]
+        problems.append(_text(f'{type(exc).__name__}: {exc}', 512))
+    return problems
+
+
+def _rows(backend):
+    with backend.store.read_transaction() as con:
+        return backend.store.rows(con)
+
+
+def _publish_state(backend, jobs):
+    """Bring one manifest job's `state.json` up to date, the newest first; returns what prevented it.
+
+    Every commit publishes a job's state, except that a finished one is left to this step: its
+    result is read from OUTCAR, and one such read is enough for one reply. A publication that
+    failed or was interrupted is found here as well, because the file then lags behind the queue.
+    """
+    problems, deadline = [], time.monotonic() + STATE_SECONDS
+    for job in reversed(jobs):
+        entry = job['id'], job['status']
+        if not job.get('manifest') or entry in backend.published:
+            continue
+        if time.monotonic() > deadline:
+            break
+        behind = not manifest_state.is_current(job)
+        if behind:
+            try:
+                manifest_state.publish(backend.store, job['id'])
+            except Exception as exc:  # noqa: BLE001 - never a queue outcome; every pass tries again.
+                problems.append(_text(f"{job['display_id']}: state.json was not updated: {exc}", 512))
+                continue
+        backend.published.add(entry)
+        if behind:
+            break
+    return problems
 
 
 def _pass(backend, jobs):

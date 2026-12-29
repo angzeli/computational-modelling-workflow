@@ -320,6 +320,7 @@ class SchedulerBackend(JobReads):
         self._observer = None
         self._reconciled_at = None  # Monotonic time of this session's last pass; the first is its handshake.
         self._reconcile_now = False
+        self.published = set()  # (job, status) pairs whose state.json this session found or made current.
         self.reconciliation = {'at': None, 'problems': []}
         if not defer_check:
             self._check()
@@ -463,10 +464,14 @@ class SchedulerBackend(JobReads):
             from .pbs_jobs import ACTIONS
             capability['max_walltime_seconds'] = scheduler['max_walltime_seconds']
             capability['controls'] = sorted(ACTIONS)
+            from cmw.jobs.manifests import NATIVE_CAPABILITY
+            typed = {profile['engine'] for profile in self.config['profiles'].values()}
+            native = {**NATIVE_CAPABILITY, 'engines': sorted(typed.intersection(NATIVE_CAPABILITY['engines']))}
         return {'queue': deepcopy(self.queue), 'readiness': deepcopy(self.readiness),
                 'operations': list(SUBMIT_OPERATIONS if self.submitting else OPERATIONS), 'scheduler': capability,
                 'mutations_supported': self.submitting, 'observer_session': self.session_id,
-                **({'reconciliation': deepcopy(self.reconciliation)} if self.submitting else {})}
+                **({'reconciliation': deepcopy(self.reconciliation), 'native_manifests': native}
+                   if self.submitting else {})}
 
     def _dispatch(self, operation, params, target, request_id):
         if operation in ('show', 'logs'):
