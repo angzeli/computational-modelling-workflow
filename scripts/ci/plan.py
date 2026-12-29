@@ -15,8 +15,11 @@ PLATFORMS = [{'os': 'ubuntu-24.04', 'python': '3.11'},
              {'os': 'macos-15', 'python': '3.14'}]
 
 
-def plan(event_name, event, paths, policy):
-    """Fail broad on an empty diff; only explicit prose/site paths are docs-only."""
+def plan(event_name, event, paths, policy, already_qualified=False):
+    """Fail broad on an empty diff; only explicit prose/site paths are docs-only.
+
+    already_qualified affects only a nightly whose commit has a green full run.
+    """
     def matches(group):
         return any(fnmatchcase(path, pattern) for path in paths for pattern in policy[group])
     docs_only = bool(paths) and all(any(fnmatchcase(path, p) for p in policy['documentation'])
@@ -29,8 +32,9 @@ def plan(event_name, event, paths, policy):
     ready_event = action == 'ready_for_review' or (action == 'labeled' and label == policy['merge_label'])
     forced = (action == 'labeled' and label == policy['full_label']) or (
         code_event and policy['full_label'] in labels)
-    full = event_name in {'push', 'schedule'} or forced or (code_event and matches('full'))
-    active = event_name in {'push', 'schedule'} or code_event or ready_event or forced
+    main_run = event_name == 'push' or (event_name == 'schedule' and not already_qualified)
+    full = main_run or forced or (code_event and matches('full'))
+    active = main_run or code_event or ready_event or forced
     fast = full or (code_event and not docs_only)
     merge = full or (not docs_only and (ready_event or
                     (code_event and (not pr.get('draft', True) or policy['merge_label'] in labels))))
@@ -64,7 +68,8 @@ def main():
     args = parser.parse_args()
     event = json.loads(Path(args.event).read_text())
     result = plan(args.event_name, event, changed_paths(args.event_name, event),
-                  json.loads(POLICY.read_text()))
+                  json.loads(POLICY.read_text()),
+                  already_qualified=os.environ.get('CMW_ALREADY_QUALIFIED') == 'true')
     print(json.dumps(result, indent=2))
     if output := os.environ.get('GITHUB_OUTPUT'):
         with open(output, 'a') as handle:

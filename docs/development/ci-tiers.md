@@ -14,7 +14,7 @@ nodes are never used by these jobs.
 | Ownership/process addition | A PR code event whose complete diff matches `fault_matrix` | Full unchanged fault matrix on **both** platforms, including the exact-union check. |
 | Packaging addition | A PR code event matching `packaging` | Core wheel (no extras), Jobs wheel, sdist and editable smoke (with the `jobs` and `structure` extras) on **both** platforms, built from fresh installations outside the checkout. |
 | Prose/site-only | Every changed path matches `documentation` | Lint, publication hygiene and offline docs checks only; no Python suites, matrices or install jobs. Machine-readable JSON contracts are not prose and do not receive this exemption. |
-| Full | Every push to main, nightly at 02:23 UTC, CI-policy changes on a PR, or the `ci:full` label | Both full suites and representative slices, both full matrices, all four install modes on both platforms, required SFTP checks, lint/publication and docs checks. No docs-only exemption on main/nightly. |
+| Full | Every push to main, nightly at 02:23 UTC unless that commit already [qualified](#qualification-of-one-commit), CI-policy changes on a PR, or the `ci:full` label | Both full suites and representative slices, both full matrices, all four install modes on both platforms, required SFTP checks, lint/publication and docs checks. No docs-only exemption on main/nightly. |
 
 **Deployment candidates must have passed a full nightly (or main) run at the
 exact candidate commit.** A green fast or merge tier is not deployment
@@ -36,6 +36,25 @@ history, NUL-delimited names and renames expanded to old/new paths. It has no
 the plan; an empty diff does not grant the docs exemption. The job summary lists
 the paths and selected matrices. Tests run on GitHub's checked-out PR merge ref.
 No `pull_request_target`, elevated token or execution of PR text as shell is used.
+
+### Qualification of one commit
+
+[`scripts/ci/qualification.py COMMIT`](../../scripts/ci/qualification.py) answers
+whether a commit meets that rule. It reads every job of the commit's push and
+nightly runs on main, because a run's own colour can mislead in both directions:
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `QUALIFIED` | 0 | One run passed every full-tier job. Partial runs are never combined. |
+| `FAILED` | 1 | No run qualified, and a job failed or hit its time limit. |
+| `NO_RUNNER` | 75 | GitHub never assigned a runner to a job. This is not a test result and not a pass. |
+| `PENDING`, `NOT_RUN` | 75 | A full run is unfinished, or none exists. |
+
+Exit 2 is a lookup error. The nightly asks the same question first and runs no
+suites when its commit is already `QUALIFIED`. GitHub shows that skipped nightly
+as green, but it is not evidence; the run page links the run that is. If earlier
+runs cannot be read, the full nightly runs. An unchanged commit is therefore not
+re-tested against later runner images; a `ci:full` PR run can do that.
 
 ## One path-policy source
 
