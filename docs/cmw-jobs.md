@@ -658,6 +658,20 @@ cmw jobs --state OWNER_STATE --node mini submit --spec SPEC.json --manifest-proj
   frontends, `jobs --node … add --manifest-project`, and plain adds inside a replica's
   `jobs/` tree are refused.
 
+**PBS nodes (#81).** A `VASP` job on a [PBS node](cmw-dual-node.md#submitting-to-a-pbs-node)
+takes a manifest the same way. Its `state.json` differs in three points, because nothing of
+CMW's stays on a login node:
+
+- A finished job is published when a frontend next asks for a status, one job per reply and
+  the newest first. The same step repairs a file that is missing or behind the queue. A
+  publication that fails is listed under `reconciliation.problems` in the status.
+- The digests in `restart_outputs` are the ones the runner recorded on the compute node,
+  and count only while the file still has the recorded size. The detached hasher is never
+  started and `hashes_pending` is always false: a missing digest is null, and `evidence`
+  says why, for example that too little walltime was left.
+- Output is used only if the runner's record names this attempt's own PBS job. An OUTCAR or
+  `stdout.log` over 32 MiB is not read; `scf_result` is then `unknown`, with a note.
+
 **Annotations (Phase 3a).** Human judgement on a native job is an append-only event
 history in the owner's `ROOT/jobs/J<n>/.cmw-manifest/annotations.json`, for local and
 remote jobs alike:

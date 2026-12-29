@@ -210,7 +210,6 @@ def _require_walltime(config, spec):
         for name in ('walltime_seconds', 'nodes'):
             _require(name not in resources, f'{name} applies only to a PBS node')
         return
-    _require('native' not in spec, 'Native job manifests are not supported on a PBS node')
     _require('walltime_seconds' in resources, 'A PBS node requires walltime_seconds; it has no default')
     limit = config['scheduler']['max_walltime_seconds']
     _require(resources['walltime_seconds'] <= limit,

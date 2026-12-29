@@ -138,7 +138,7 @@ Each phase is one PR, separately authorized, and updates
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
 | 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). The live probe ran on 2026-12-26 with two authorized one-core, two-minute jobs in a sandbox namespace, one run to Done and one cancelled while it ran ([§11](#11-phase-2-live-probe)). | Two authorized jobs. |
-| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, and progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
+| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), and their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
 ## 5. Fact probe checklist
@@ -557,3 +557,29 @@ the shared filesystem. No request to PBS is made for them.
   reads only what is new. They end with the endpoint.
 - **Storage** is checked by its `statfs` identity, as everywhere on these nodes. A
   released job that waits in PBS has files that are "not created yet", not missing.
+
+## 14. Manifests of cluster jobs
+
+A submitting endpoint advertises `native_manifests` for the typed engines it has enrolled
+that can carry one, which is `VASP`. Reservation, `job.json` and its receipts are those of
+every remote node ([Native job manifests](../cmw-jobs.md#native-job-manifests)); the ID
+ledger stays on the owner's Mac (§2). The site's modules and paths are not copied into
+`job.json`. They stay in the job's queue record and in the runner's own record.
+
+- **Who writes `state.json`.** The Store publishes it after a commit, as on other nodes,
+  except when the job has just finished. That projection needs OUTCAR, and one pass can
+  finish many jobs. Reconciliation
+  ([`pbs_jobs.py`](../../src/cmw/nodes/pbs_jobs.py)) therefore looks, for at most 2 s and
+  after PBS has answered, for manifest jobs whose file is missing or names another status
+  than the queue, and publishes one. It remembers what it found current for the rest of
+  the session. An endpoint that ends between commit and publication loses nothing: the
+  next handshake finds the job again.
+- **What is read.** OUTCAR and `stdout.log`, each up to 32 MiB. The classifier took about
+  0.1 s per MB on the development Mac, and the largest local OUTCAR had 21 MB; the login
+  node's time is not known yet. It adds to the reply that triggers it, which the connection
+  `timeout` must cover (§9 used 60 s).
+- **Whose output it is.** The runner's record must pass the same check as the staged
+  structure (§12): dialect, version, PBS job ID, and times within the job. Otherwise
+  `scf_result` is `unknown` and no output file is listed.
+- **Digests.** Only the runner's, from the compute node. The login node compares the file's
+  size with the recorded one and hashes nothing (S05).

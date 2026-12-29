@@ -667,6 +667,7 @@ class HeldSubmissionTests(HeldSubmissionCase):
             'poll_interval_seconds': 30, 'idle_exit_seconds': 120, 'max_walltime_seconds': 3600,
             'controls': ['cancel', 'release']})
         self.assertEqual(result['reconciliation'], {'at': 100., 'problems': []})
+        self.assertEqual(result['native_manifests']['engines'], [])  # The probe takes none.
         self.assertIsInstance(default_backend(self.config_root, 'main'), SchedulerBackend)
         for operation in ('observe', 'sources.inspect', 'fetch.prepare', 'review.start',
                           'successor.plan', 'doctor.inspect'):
