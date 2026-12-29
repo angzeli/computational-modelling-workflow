@@ -138,7 +138,7 @@ Each phase is one PR, separately authorized, and updates
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
 | 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). The live probe ran on 2026-12-26 with two authorized one-core, two-minute jobs in a sandbox namespace, one run to Done and one cancelled while it ran ([§11](#11-phase-2-live-probe)). | Two authorized jobs. |
-| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), and their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
+| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)), and fetch ([§15](#15-fetch-from-the-cluster)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
 ## 5. Fact probe checklist
@@ -583,3 +583,30 @@ ledger stays on the owner's Mac (§2). The site's modules and paths are not copi
   `scf_result` is `unknown` and no output file is listed.
 - **Digests.** Only the runner's, from the compute node. The login node compares the file's
   size with the recorded one and hashes nothing (S05).
+
+## 15. Fetch from the cluster
+
+A submitting endpoint offers `fetch.prepare` and `fetch.complete`
+([`fetch.py`](../../src/cmw/nodes/fetch.py)). The selection document, capture, receipt and
+local publication are those of every node
+([Files and fetch](../cmw-dual-node.md#files-and-fetch)). These points differ:
+
+- **What never leaves.** Files whose names begin with POTCAR or WAVECAR are refused, whatever
+  the selection says. POTCAR is licensed, and WAVECAR is only needed where the next job
+  runs (S16).
+- **Work on the login node (S05).** One capture takes at most 2 GiB and copies for at most
+  120 s, the longest that any connection waits for a reply. The limits are checked on the
+  node, before and while it copies. The login node's copying speed is not known yet.
+- **The copy does not stay.** Elsewhere the export is kept as evidence. Here it would use
+  up the user's quota. `fetch.complete` arrives only after the frontend has verified and
+  published its own files; the record then becomes `ACKNOWLEDGED` and the copy is removed,
+  without being read again. A failed capture removes its own copy. The same request
+  repeats a capture that an earlier endpoint left unfinished, and finishes an interrupted
+  removal. Only the recorded directory is removed, and only if it holds nothing but the
+  copied files. The small record stays in the private node directory.
+- **What CMW does not remove.** A copy whose download never succeeded and was never
+  repeated. The failure names the fetch ID, which is also the directory's name under
+  `exports`.
+- **Paths kept between sessions** are pinned by `statfs` identity (S09).
+- **A long download outlives the endpoint,** which exits when it is idle (S05). If the
+  handshake before the acknowledgment finds it gone, the frontend opens a new one, once.

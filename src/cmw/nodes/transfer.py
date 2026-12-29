@@ -143,6 +143,11 @@ def _identity_kind(config):
     return config.get('filesystem_identity', DEVICE)
 
 
+def _identity_form(kind):
+    """Schema 2 names its identity kind, so a runtime that compares devices refuses the record."""
+    return {'schema': 1} if kind == DEVICE else {'schema': 2, 'filesystem_identity': kind}
+
+
 def _read_json(path):
     path = _private(path)
     with path.open('rb') as handle:
@@ -305,8 +310,7 @@ def _layout(config, storage_alias, *, create=False):
     ready = check_storage(storage) if kind == DEVICE else check_storage(storage, network=True)
     if not ready['ready']:
         _error('STORAGE_UNAVAILABLE', ready['error'])
-    # Schema 2 names its identity kind, so a runtime that compares devices refuses the namespace.
-    form = {'schema': 1} if kind == DEVICE else {'schema': 2, 'filesystem_identity': kind}
+    form = _identity_form(kind)
     root = Path(storage['root']) / ('cmw-' + config['node_id'])
     if not root.exists():
         if not create:

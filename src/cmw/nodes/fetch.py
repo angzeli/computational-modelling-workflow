@@ -1,6 +1,7 @@
 """Explicit declared-file captures and verified replicas, never relocated originals."""
 from __future__ import annotations
 
+from contextlib import suppress
 import hashlib
 import json
 import math
@@ -9,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import time
 import unicodedata
 from uuid import uuid4
 
@@ -17,9 +19,10 @@ from cmw.core.provenance import stable_hash
 from cmw.core.storage import BYTES_PER_GIB, check_storage_capacity
 from cmw.jobs.locations import discover
 from cmw.jobs.store import TERMINAL
+from .job_reads import _params
 from .protocol import NodeError, identifier, target_identity
 from .storage import check_storage
-from .transfer import (_direct, _private, _directory_id, _identity, _read_json,
+from .transfer import (_direct, _private, _directory_id, _identity, _identity_form, _identity_kind, _read_json,
                        _write_json, _layout, _lock, run_sftp, sftp_batch, sftp_quote)
 
 MAX_FILES = 128
@@ -29,6 +32,13 @@ _MARGIN = 16 * 1024**2
 # Download deadline: never below the former 120 s, and long enough for the whole
 # capture at an 8 MiB/s floor (4 GiB -> 512 s), within run_sftp's cap.
 _MIN_DOWNLOAD_SECONDS, _FLOOR_BYTES_PER_SECOND = 120, 8 * 1024**2
+# The user's own session may cross a VPN from outside the site (2 GiB -> 2048 s).
+_SESSION_BYTES_PER_SECOND = 1024**2
+# A PBS node copies on a shared login node (#81 S05), so one capture is bounded in size and time
+# as well. No connection waits longer than this for a reply.
+CLUSTER_TOTAL_BYTES, CLUSTER_SECONDS = 2 * 1024**3, 120
+# Licensed data, and restart data that the next job reads on the cluster itself (S16).
+_CLUSTER_KEPT = ('potcar', 'wavecar')
 _MANIFEST_NAME = 'fetch-manifest.json'
 _PROHIBITED = {'vasp_std', 'vasp_gam', 'vasp_ncl', 'orca', 'multiwfn',
                'id_rsa', 'id_ed25519', 'authorized_keys', 'known_hosts'}
@@ -100,8 +110,15 @@ def normalize_fetch_spec(spec):
     return result
 
 
-def _limits(spec):
-    return (LARGE_FILE_BYTES, LARGE_TOTAL_BYTES) if spec['large_files'] else (NORMAL_FILE_BYTES, NORMAL_TOTAL_BYTES)
+def _limits(spec, *, cluster=False):
+    single, total = ((LARGE_FILE_BYTES, LARGE_TOTAL_BYTES) if spec['large_files']
+                     else (NORMAL_FILE_BYTES, NORMAL_TOTAL_BYTES))
+    return single, min(total, CLUSTER_TOTAL_BYTES) if cluster else total
+
+
+def _on_cluster(backend):
+    """Whether PBS owns this node's queue: its files are then read and copied on a shared login node."""
+    return backend.store.scheduler is not None
 
 
 def _space(root, count):
@@ -118,17 +135,16 @@ def _records(backend, *, create=False):
 def _exports(backend, storage, *, create=False):
     namespace = _layout(backend.config, storage, create=create)
     _require(namespace is not None, 'No export namespace exists', 'FETCH_NOT_FOUND')
-    exports = namespace / 'exports'
+    exports, kind = namespace / 'exports', _identity_kind(backend.config)
     identity = backend.config['storages'][storage]['storage_id']
+    form = {**_identity_form(kind), 'storage_id': identity, 'path': str(exports)}
     record = _records(backend, create=create) / ('storage-' + identity + '.json')
     if not record.exists() and create:
         # Existing unregistered directories are never silently adopted.
         exports.mkdir(mode=0o700)
-        _write_json(record, {'schema': 1, 'storage_id': identity, 'path': str(exports),
-                             'identity': _directory_id(exports)})
+        _write_json(record, {**form, 'identity': _directory_id(exports, kind)})
     owner = _read_json(record)
-    _require(owner == {'schema': 1, 'storage_id': identity, 'path': str(exports),
-                       'identity': _directory_id(_private(exports, directory=True))},
+    _require(owner == {**form, 'identity': _directory_id(_private(exports, directory=True), kind)},
              'Export directory identity changed', 'STORAGE_CHANGED')
     return namespace, exports
 
@@ -144,8 +160,10 @@ def _load(backend, fetch_id):
     _require(stable_hash({'target': record['target'], 'spec': spec}) == record['spec_digest'],
              'Fetch record contradicts its original selection')
     _, exports = _exports(backend, spec['storage'])
-    _require(record['export_path'] == str(exports / fetch_id)
-             and _directory_id(_private(Path(record['export_path']), directory=True)) == record['export_identity'],
+    # Only a finished capture is used again; the others are refused, or removed with their own check.
+    _require(record['export_path'] == str(exports / fetch_id) and (record['status'] != 'CAPTURED' or
+             _directory_id(_private(Path(record['export_path']), directory=True),
+                           _identity_kind(backend.config)) == record['export_identity']),
              'Captured export directory was replaced', 'STORAGE_CHANGED')
     return record
 
@@ -158,8 +176,8 @@ def _receipt(record):
 def _sources(backend, job, spec):
     found = discover(backend.store, job['id'], expected_attempt_id=job['attempt_id'])
     locations = {item.key: item for item in found.locations}
-    selected, total = [], 0
-    maximum, total_maximum = _limits(spec)
+    selected, total, cluster = [], 0, _on_cluster(backend)
+    maximum, total_maximum = _limits(spec, cluster=cluster)
     for item in spec['files']:
         location = locations.get(item['location_id'])
         _require(location is not None and location.accessibility == 'AVAILABLE' and not location.ambiguity,
@@ -175,6 +193,8 @@ def _sources(backend, job, spec):
             path = _direct(base / item['relative'])
             _require(path.is_relative_to(base), 'Selected file escaped the declared directory')
         _relative(path.name)
+        _require(not cluster or not path.name.casefold().startswith(_CLUSTER_KEPT),
+                 'POTCAR and WAVECAR files stay on the cluster and are never fetched')
         if path.name.casefold().startswith(('wavecar', 'chgcar')):
             _require(spec['purpose'] == 'restart' and spec['large_files'] and spec['capture'] == 'stable',
                      'Restart artifacts require stable explicit large-file opt-in')
@@ -184,7 +204,7 @@ def _sources(backend, job, spec):
         _require(not path.is_relative_to(Path(backend.config_root)), 'Private node configuration cannot be fetched')
         for storage in backend.config['storages'].values():
             if path.is_relative_to(Path(storage['root'])):
-                observed = check_storage(storage)
+                observed = check_storage(storage, network=True) if cluster else check_storage(storage)
                 _require(observed['ready'], 'Source storage is unavailable: ' + str(observed.get('error')), 'STORAGE_UNAVAILABLE')
         info = path.stat()
         _require(info.st_size <= maximum, f'Selected file exceeds the {maximum // 1024**2} MiB bound', 'FETCH_LIMIT')
@@ -194,7 +214,7 @@ def _sources(backend, job, spec):
     return selected, total
 
 
-def _capture(path, destination, before, *, stable, maximum):
+def _capture(path, destination, before, *, stable, maximum, deadline=None):
     descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
     digest, count = hashlib.sha256(), 0
     with os.fdopen(descriptor, 'rb') as source:
@@ -206,6 +226,8 @@ def _capture(path, destination, before, *, stable, maximum):
             # Observation is a bounded prefix of the opened version, even if a
             # running writer keeps appending. It is never a coherent archive.
             while count < before[2]:
+                _require(deadline is None or time.monotonic() < deadline,
+                         f'Copying took longer than {CLUSTER_SECONDS} s; select fewer or smaller files', 'FETCH_LIMIT')
                 data = source.read(min(1024 * 1024, before[2] - count))
                 if not data:
                     break
@@ -227,8 +249,58 @@ def _capture(path, destination, before, *, stable, maximum):
             'source_after': after, 'path_after': current, 'changed': before != after or after != current or count != before[2]}
 
 
+def _discard_export(record, kind):
+    """Remove the copy one fetch made on a cluster, and nothing else; the job's own files stay."""
+    root = Path(record['export_path'])
+    if not os.path.lexists(root):
+        return
+    _require(_directory_id(_private(root, directory=True), kind) == record['export_identity'],
+             'Export directory was replaced; it was not removed', 'STORAGE_CHANGED')
+    for path in root.rglob('*'):
+        copied = path.parent == root / 'files' and re.fullmatch(r'[0-9]{4}\.bin', path.name) is not None
+        _require(copied or path == root / 'files', 'Unexpected files in the export; it was not removed', 'STORAGE_CHANGED')
+        _private(path, directory=not copied)
+    shutil.rmtree(root)
+    _sync_directory(root.parent)
+
+
+def _capture_selected(backend, job, spec, record, selected, *, _fault=None):
+    """Copy the selected sources into the recorded export; returns the manifest of what was copied."""
+    export, stable, target = Path(record['export_path']), spec['capture'] == 'stable', record['target']
+    deadline = time.monotonic() + CLUSTER_SECONDS if _on_cluster(backend) else None
+    files = []
+    for index, (item, location, path, before) in enumerate(selected):
+        observed = _capture(path, export / 'files' / f'{index:04d}.bin', before,
+                            stable=stable, maximum=_limits(spec)[0], deadline=deadline)
+        files.append({'path': item['path'], 'bytes': observed.pop('bytes'), 'sha256': observed.pop('sha256'),
+                      'source': {'location_id': location.key, 'role': location.role,
+                                 'node_path': str(path), 'relative': item['relative'], **observed}})
+    if _fault:
+        _fault('after_capture')
+    latest = backend._job(target)
+    if stable:
+        _require(latest['status'] == job['status'] and latest['status'] in TERMINAL,
+                 'Job lifecycle changed during stable capture', 'SOURCE_CHANGED')
+        for _, _, path, before in selected:
+            _require(_identity(_direct(path).stat()) == before,
+                     'A source changed before the complete set was captured', 'SOURCE_CHANGED')
+    _exports(backend, spec['storage'])
+    _sync_directory(export / 'files')
+    return {'schema': 1, 'fetch_id': record['fetch_id'], 'target': target,
+            'storage_id': backend.config['storages'][spec['storage']]['storage_id'],
+            'purpose': spec['purpose'], 'capture': spec['capture'], 'large_files': spec['large_files'],
+            'job_status': job['status'], 'qualification': 'STABLE_REPLICA' if stable else 'INCOMPLETE_OBSERVATIONAL',
+            'scientific_validation': 'not-assessed', 'original_location_authority': False,
+            'files': files}
+
+
 def prepare_fetch(backend, job, spec, request_id, *, _fault=None):
-    """Capture explicitly selected declared files on their owning execution node."""
+    """Capture explicitly selected declared files on their owning execution node.
+
+    A cluster keeps no unfinished copy, because it would use up the user's quota: a failed
+    capture removes its own, and the same request removes one that an earlier endpoint left.
+    """
+    cluster, kind = _on_cluster(backend), _identity_kind(backend.config)
     spec = normalize_fetch_spec(spec)
     fetch_id = identifier(request_id, 'fetch ID')
     target = target_identity(backend.target(job))
@@ -240,11 +312,14 @@ def prepare_fetch(backend, job, spec, request_id, *, _fault=None):
         if record_path.exists():
             record = _load(backend, fetch_id)
             _require(record['spec_digest'] == digest, 'Fetch ID already belongs to a different selection', 'REQUEST_CONFLICT')
-            _require(record['status'] == 'CAPTURED', 'Interrupted capture retained; inspect it and use a new fetch ID', 'FETCH_INCOMPLETE')
-            _verify_export(record)
-            return _receipt(record)
-        stable = spec['capture'] == 'stable'
-        _require(not stable or job['status'] in TERMINAL,
+            _require(record['status'] != 'ACKNOWLEDGED', 'This fetch is complete and its copy on the cluster was removed; '
+                     'use a new fetch ID', 'FETCH_COMPLETE')
+            if not cluster or record['status'] == 'CAPTURED':
+                _require(record['status'] == 'CAPTURED', 'Interrupted capture retained; inspect it and use a new fetch ID', 'FETCH_INCOMPLETE')
+                _verify_export(record, kind)
+                return _receipt(record)
+            _discard_export(record, kind)
+        _require(spec['capture'] != 'stable' or job['status'] in TERMINAL,
                  'Stable archive/restart capture requires a terminal job; use an incomplete observation for active work')
         selected, total = _sources(backend, job, spec)
         _space(exports, total)
@@ -252,39 +327,24 @@ def prepare_fetch(backend, job, spec, request_id, *, _fault=None):
         export.mkdir(mode=0o700)
         (export / 'files').mkdir(mode=0o700)
         record = {'schema': 1, 'fetch_id': fetch_id, 'target': target, 'spec': spec, 'spec_digest': digest,
-                  'status': 'CAPTURING', 'export_path': str(export), 'export_identity': _directory_id(export),
+                  'status': 'CAPTURING', 'export_path': str(export), 'export_identity': _directory_id(export, kind),
                   'manifest': None, 'manifest_digest': None}
         _write_json(record_path, record)
-        files = []
-        for index, (item, location, path, before) in enumerate(selected):
-            observed = _capture(path, export / 'files' / f'{index:04d}.bin', before,
-                                stable=stable, maximum=_limits(spec)[0])
-            files.append({'path': item['path'], 'bytes': observed.pop('bytes'), 'sha256': observed.pop('sha256'),
-                          'source': {'location_id': location.key, 'role': location.role,
-                                     'node_path': str(path), 'relative': item['relative'], **observed}})
-        if _fault:
-            _fault('after_capture')
-        latest = backend._job(target)
-        if stable:
-            _require(latest['status'] == job['status'] and latest['status'] in TERMINAL,
-                     'Job lifecycle changed during stable capture', 'SOURCE_CHANGED')
-            for _, _, path, before in selected:
-                _require(_identity(_direct(path).stat()) == before,
-                         'A source changed before the complete set was captured', 'SOURCE_CHANGED')
-        _exports(backend, spec['storage'])
-        manifest = {'schema': 1, 'fetch_id': fetch_id, 'target': target, 'storage_id': backend.config['storages'][spec['storage']]['storage_id'],
-                    'purpose': spec['purpose'], 'capture': spec['capture'], 'large_files': spec['large_files'],
-                    'job_status': job['status'], 'qualification': 'STABLE_REPLICA' if stable else 'INCOMPLETE_OBSERVATIONAL',
-                    'scientific_validation': 'not-assessed', 'original_location_authority': False,
-                    'files': files}
-        record.update(status='CAPTURED', manifest=manifest, manifest_digest=stable_hash(manifest))
-        _sync_directory(export / 'files')
-        _require(len(json.dumps(record, indent=2, sort_keys=True, ensure_ascii=True).encode()) <= 192 * 1024 - 1,
-                 'Captured source evidence exceeds 192 KiB; narrow the explicit file set', 'FETCH_LIMIT')
-        _write_json(record_path, record)
+        try:
+            manifest = _capture_selected(backend, job, spec, record, selected, _fault=_fault)
+            captured = {**record, 'status': 'CAPTURED', 'manifest': manifest, 'manifest_digest': stable_hash(manifest)}
+            _require(len(json.dumps(captured, indent=2, sort_keys=True, ensure_ascii=True).encode()) <= 192 * 1024 - 1,
+                     'Captured source evidence exceeds 192 KiB; narrow the explicit file set', 'FETCH_LIMIT')
+            _write_json(record_path, captured)
+        except BaseException:
+            if cluster:
+                with suppress(OSError, NodeError):  # What cannot be removed now is tried again with the same request.
+                    _discard_export(record, kind)
+                    record_path.unlink()
+            raise
         if _fault:
             _fault('after_record')
-        return _receipt(record)
+        return _receipt(captured)
 
 
 def _validated_receipt(receipt):
@@ -368,11 +428,11 @@ def _verify_bytes(path, expected):
              'Captured bytes differ from the manifest', 'DIGEST_MISMATCH')
 
 
-def _verify_export(record):
+def _verify_export(record, kind):
     _require(record['status'] == 'CAPTURED', 'Export capture is incomplete', 'FETCH_INCOMPLETE')
     manifest = _validated_receipt(_receipt(record))
     root = _private(Path(record['export_path']), directory=True)
-    _require(_directory_id(root) == record['export_identity'], 'Export directory was replaced', 'STORAGE_CHANGED')
+    _require(_directory_id(root, kind) == record['export_identity'], 'Export directory was replaced', 'STORAGE_CHANGED')
     files = _private(root / 'files', directory=True)
     _require({p.name for p in root.iterdir()} == {'files'} and
              {p.name for p in files.iterdir()} == {f'{i:04d}.bin' for i in range(len(manifest['files']))},
@@ -382,13 +442,37 @@ def _verify_export(record):
 
 
 def complete_fetch(backend, job, fetch_id, manifest_digest):
-    """Acknowledge a verified capture; retained origin records remain on this node."""
+    """Acknowledge a verified capture; retained origin records remain on this node.
+
+    The frontend acknowledges only once it has verified and published its own replica. A cluster
+    then removes its copy without reading it again. The record goes first, so that a repeated
+    acknowledgment finishes an interrupted removal.
+    """
     record = _load(backend, fetch_id)
     _require(record['target'] == backend.target(job) and record['manifest_digest'] == manifest_digest,
              'Fetch acknowledgment belongs to another target or manifest', 'WRONG_TARGET')
-    _verify_export(record)
+    cluster, kind = _on_cluster(backend), _identity_kind(backend.config)
+    if cluster:
+        with _lock(_exports(backend, record['spec']['storage'])[0], fetch_id):
+            record = _load(backend, fetch_id)
+            _require(record['status'] in {'CAPTURED', 'ACKNOWLEDGED'}, 'Export capture is incomplete', 'FETCH_INCOMPLETE')
+            if record['status'] == 'CAPTURED':
+                record['status'] = 'ACKNOWLEDGED'
+                _write_json(_records(backend) / (fetch_id + '.json'), record)
+            _discard_export(record, kind)
+    else:
+        _verify_export(record, kind)
     return {'status': 'ACKNOWLEDGED', 'fetch_id': fetch_id, 'manifest_digest': manifest_digest,
-            'qualification': record['manifest']['qualification'], 'source_retained': True}
+            'qualification': record['manifest']['qualification'], 'source_retained': True, 'export_removed': cluster}
+
+
+def dispatch(backend, operation, params, job, request_id):
+    """The two fetch operations of any node backend, for one verified target."""
+    if operation == 'fetch.prepare':
+        _params(params, ('spec',), ('spec',))
+        return prepare_fetch(backend, job, params['spec'], request_id)
+    _params(params, ('fetch_id', 'manifest_digest'), ('fetch_id', 'manifest_digest'))
+    return complete_fetch(backend, job, params['fetch_id'], params['manifest_digest'])
 
 
 def _destination(receipt, destination):
@@ -470,10 +554,11 @@ def _publish_download(receipt, manifest, destination, incoming, parent_identity,
             'qualification': manifest['qualification']}
 
 
-def download_deadline(manifest):
+def download_deadline(manifest, *, session=False):
     """Whole-transfer SFTP deadline in seconds for a validated capture manifest."""
     total = sum(item['bytes'] for item in manifest['files'])
-    return max(_MIN_DOWNLOAD_SECONDS, math.ceil(total / _FLOOR_BYTES_PER_SECOND))
+    floor = _SESSION_BYTES_PER_SECOND if session else _FLOOR_BYTES_PER_SECOND
+    return max(_MIN_DOWNLOAD_SECONDS, math.ceil(total / floor))
 
 
 def _discard_incoming(incoming, identity):
@@ -504,7 +589,8 @@ def download_fetch(connection, receipt, destination, *, _argv=None, _host_key=No
         commands = [f'get {sftp_quote(str(PurePosixPath(receipt["export_path"]) / "files" / f"{i:04d}.bin"))} {i:04d}.bin'
                     for i in range(len(manifest['files']))]
         batch, cwd = ('\n'.join(commands) + '\nbye\n').encode(), incoming / 'data'
-        timeout = download_deadline(manifest) if timeout is None else timeout
+        if timeout is None:
+            timeout = download_deadline(manifest, session=connection.get('auth') == 'session')
         if _argv is None:
             sftp_batch(connection, batch, cwd=cwd, timeout=timeout)
         else:

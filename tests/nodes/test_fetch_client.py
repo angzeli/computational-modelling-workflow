@@ -31,10 +31,13 @@ class FetchClientTests(unittest.TestCase):
             calls = []
             lost_prepares = 0
             lost_acks = 0
+            exited = None
             ack_io_error = False
             rewrite = None
             def call(self, operation, params=None, target=None, *, request_id=None):
                 self.calls.append(operation)
+                if operation == 'fetch.complete' and self.exited:
+                    raise NodeError(self.exited, 'synthetic endpoint that has exited')
                 if operation == 'fetch.prepare':
                     intent = owner.frontend / 'requests' / request_id / 'request.json'
                     owner.assertTrue(intent.is_file(), 'Durable client intent must precede mutation')
@@ -60,6 +63,9 @@ class FetchClientTests(unittest.TestCase):
                     result = {}
                 self.last_envelope = {'schema': 1, 'node_id': self.node_id, 'queue_id': self.queue_id, 'result': result}
                 return self.last_envelope
+            def reconnect(self):
+                self.calls.append('reconnect')
+                self.exited = None
         self.client = LocalClient()
 
     def run_fetch(self, **options):
@@ -136,6 +142,14 @@ class FetchClientTests(unittest.TestCase):
         self.client.calls.clear()
         self.assertFalse(self.run_fetch()['result']['acknowledgment_pending'])
         self.assertEqual(self.client.calls, [])
+
+    def test_an_endpoint_that_exited_during_the_download_is_opened_again(self):
+        for code in ('DISCONNECTED', 'UNREACHABLE'):
+            self.fetch_id, self.destination = uuid4().hex, self.root / code
+            self.client.exited, self.client.calls = code, []
+            with self.subTest(code):
+                self.assertFalse(self.run_fetch()['result']['acknowledgment_pending'])
+                self.assertEqual(self.client.calls, ['fetch.prepare', 'fetch.complete', 'reconnect', 'fetch.complete'])
 
     def test_acknowledgment_io_failure_still_reports_published_replica(self):
         self.client.ack_io_error = True

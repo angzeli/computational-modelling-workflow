@@ -323,14 +323,8 @@ class LocalBackend(JobReads):
                 from .control import dispatch
                 result = dispatch(self, operation, params, target=target, request_id=request_id)
             elif operation in {'fetch.prepare', 'fetch.complete'}:
-                from .fetch import prepare_fetch, complete_fetch
-                job = self._job(target)
-                if operation == 'fetch.prepare':
-                    _params(params, ('spec',), ('spec',))
-                    result = prepare_fetch(self, job, params['spec'], request_id)
-                else:
-                    _params(params, ('fetch_id', 'manifest_digest'), ('fetch_id', 'manifest_digest'))
-                    result = complete_fetch(self, job, params['fetch_id'], params['manifest_digest'])
+                from .fetch import dispatch
+                result = dispatch(self, operation, params, self._job(target), request_id)
                 self._job(target)
             elif operation.startswith('study.'):
                 from .study import dispatch

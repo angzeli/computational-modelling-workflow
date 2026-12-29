@@ -659,7 +659,7 @@ class HeldSubmissionTests(HeldSubmissionCase):
         compatible_capabilities(capabilities)
         result = capabilities['result']
         self.assertEqual(result['operations'], ['capabilities', 'status', 'lookup', 'show', 'logs',
-            'progress', 'history', 'history.release', 'locations', 'request',
+            'progress', 'history', 'history.release', 'locations', 'fetch.prepare', 'fetch.complete', 'request',
             'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish', 'transfer.lookup',
             'control.preview', 'control'])
         self.assertTrue(result['mutations_supported'])
@@ -669,7 +669,7 @@ class HeldSubmissionTests(HeldSubmissionCase):
         self.assertEqual(result['reconciliation'], {'at': 100., 'problems': []})
         self.assertEqual(result['native_manifests']['engines'], [])  # The probe takes none.
         self.assertIsInstance(default_backend(self.config_root, 'main'), SchedulerBackend)
-        for operation in ('observe', 'sources.inspect', 'fetch.prepare', 'review.start',
+        for operation in ('observe', 'sources.inspect', 'review.start',
                           'successor.plan', 'doctor.inspect'):
             with self.subTest(operation=operation):
                 self.refused(lambda: self.backend.call(operation), 'UNSUPPORTED_OPERATION')
