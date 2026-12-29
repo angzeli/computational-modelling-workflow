@@ -219,10 +219,10 @@ needs. No value has a default except `max_ranks` (`max_cpus`), `max_nodes` (1) a
 
 ### Submitting to a PBS node
 
-A submitting node's endpoint also answers `lookup`, `show`, `logs`, `request`,
-`submit.check`, `submit.preview`, `submit`, the `transfer` operations, and
-`control.preview` and `control` for release and cancel. All others stay
-`UNSUPPORTED_OPERATION`. Submission is the [reviewed held
+A submitting node's endpoint also answers `lookup`, `show`, `logs`, `progress`,
+`history`, `locations`, `request`, `submit.check`, `submit.preview`, `submit`, the
+`transfer` and `fetch` operations, and `control.preview` and `control` for release and
+cancel. All others stay `UNSUPPORTED_OPERATION`. Submission is the [reviewed held
 submission](#reviewed-held-submission) every node uses, with these differences:
 
 ```json
@@ -281,9 +281,21 @@ times, and the portal goes on at its next interval. The portal reads the selecte
 when it is first selected and then once per poll interval of the lane. It reads nothing
 before the job has started, and stops once a finished job has been read to its end.
 
-The endpoint does not offer review or fetch of these jobs yet. Their files are in the
-job's `native` directory on the cluster, and `logs` shows the runner's own messages. No
-VASP job has run on a real cluster through this route.
+**Fetch.** `fetch` and the portal's Files dialog copy selected files to the Mac as on
+[other nodes](#files-and-fetch), through the SSH session you opened. On a cluster:
+
+- POTCAR and WAVECAR files are refused. CHGCAR needs `purpose: restart`,
+  `capture: stable` and `large_files: true`, as everywhere.
+- One fetch may select 2 GiB in total. The login node copies the files first, for at
+  most 120 s. The connection's `timeout` must cover that copy. If it does not, repeat the
+  command with the same `--request-id`.
+- That copy is on the enrolled storage and counts towards your quota. CMW removes it as
+  soon as the Mac has verified its own files, and also when copying fails. If the
+  download fails, or the reply says `acknowledgment_pending: true`, the copy stays until
+  the same `--request-id`, specification and destination have been repeated successfully.
+
+The endpoint does not offer review of these jobs yet. `logs` shows the runner's own
+messages. No VASP job has run on a real cluster through this route.
 
 The job is registered on Hold in the PBS-owned queue and PBS is not contacted.
 The job's `attempt_directory` and `logs` name paths on the enrolled storage,
@@ -711,6 +723,8 @@ There is no thermal service, remote monitoring server, database migration or
 thermal admission/control policy. Isolated endpoint/loopback SSH acceptance does
 not qualify physical dual-Mac sensors.
 
+### Files and fetch
+
 Files displays owning-node declarations, Copy Location and explicit Fetch. An
 ordinary local folder opens only through a local connection and revalidated
 location identity. A remote path never invokes the frontend folder opener by
@@ -759,13 +773,16 @@ original-location finalization authority. Adoption and finalizer relocation are
 outside this MVP. Export evidence is retained for inspection and recovery.
 
 The SFTP download has a whole-transfer deadline: the larger of 120 s and the
-capture's total bytes at an 8 MiB/s floor (4 GiB allows 512 s). No SFTP transfer
+capture's total bytes at an 8 MiB/s floor (4 GiB allows 512 s), or at 1 MiB/s through a
+user-opened session, which may cross a VPN (2 GiB allows 2048 s). No SFTP transfer
 may set a deadline above 3600 s. A dead link is still detected within seconds by
-the SSH keep-alive options. If a download fails, the frontend removes its own
+the SSH keep-alive options; through a user-opened session, those of your own SSH
+master apply. If a download fails, the frontend removes its own
 `.cmw-fetch-*` staging directory beside the destination, but only when that
 directory is the one this download created and holds only this user's regular
 files and directories. Anything else is left for inspection. The destination
-and the node-side export are never removed.
+is never removed, and neither is the node-side export, except on a
+[PBS node](#submitting-to-a-pbs-node).
 
 The frontend records capture and local promotion identity before publication.
 A lost completion acknowledgment reports `FETCHED` with

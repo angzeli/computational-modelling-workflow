@@ -737,6 +737,18 @@ exec {shlex.join(local_sftp_command(self))}
         found = answer('request', request_id)['result']
         self.assertEqual((found['request']['result']['launch_status'], found['current']['status']), ('UNCONFIRMED', 'Cancelled'))
         self.assertEqual(len(cluster.jobs()), 1)
+        # Its log comes back through the same session, and the copy made for that is gone again.
+        log = Path(row['logs']['stdout'])
+        location, = (item['location_id'] for item in answer('files', job, '--json')['result']['locations']
+                     if item['node_path'] == str(log))
+        selection = self.root / 'fetch.json'
+        selection.write_text(json.dumps({
+            'schema': 1, 'storage': 'home', 'purpose': 'summaries', 'capture': 'stable', 'large_files': False,
+            'files': [{'location_id': location, 'relative': '', 'path': 'stdout.log'}]}))
+        fetched = answer('fetch', job, '--spec', str(selection), '--destination', str(self.root / 'replica'))['result']
+        self.assertEqual((fetched['status'], fetched['acknowledgment_pending']), ('FETCHED', False), fetched)
+        self.assertEqual((self.root / 'replica' / 'stdout.log').read_bytes(), log.read_bytes())
+        self.assertEqual(list(self.node.storage.glob('cmw-*/exports/*')), [])
 
     def test_upload_failure_is_auth_required_only_when_the_master_is_gone(self):
         for master_dies, expected in ((False, 'TRANSFER_INTERRUPTED'), (True, 'AUTH_REQUIRED')):
@@ -1219,7 +1231,14 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
             await self.until(pilot, lambda: isinstance(app.screen, NodeFiles) and app.screen.query('#node-files-fetch'))
             await pilot.pause()
             button = app.screen.query_one('#node-files-fetch', Button)
-            self.assertEqual((button.disabled, str(button.label)), (True, 'No fetch yet'))
+            self.assertEqual((button.disabled, str(button.label)), (True, 'No fetch yet'))  # An older endpoint.
+            await app.pop_screen()
+            app.lanes['cluster'].operations |= {'fetch.prepare', 'fetch.complete'}
+            app.action_files()
+            await self.until(pilot, lambda: isinstance(app.screen, NodeFiles) and app.screen.query('#node-files-fetch'))
+            await pilot.pause()
+            button = app.screen.query_one('#node-files-fetch', Button)
+            self.assertEqual((button.disabled, str(button.label)), (False, 'Fetch…'))
             await app.pop_screen()
             app.action_history()
             await self.until(pilot, lambda: isinstance(app.screen, ProgressHistory) and app.screen.page is not None)

@@ -16,7 +16,7 @@ from cmw.jobs.locations import _read_job, discover
 from cmw.jobs.store import Store
 from cmw.core.preparation_publication import _rename_exclusive
 from cmw.nodes.fetch import (prepare_fetch, complete_fetch, download_deadline, download_fetch, download_local_fetch,
-                             normalize_fetch_spec, NORMAL_FILE_BYTES, LARGE_FILE_BYTES, LARGE_TOTAL_BYTES, _capture)
+                             normalize_fetch_spec, CLUSTER_TOTAL_BYTES, NORMAL_FILE_BYTES, LARGE_FILE_BYTES, LARGE_TOTAL_BYTES, _capture)
 from cmw.nodes.protocol import NodeError
 from cmw.nodes.storage import identify_storage, check_storage
 from tests.nodes.sftp_case import local_sftp_command
@@ -322,6 +322,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(download_deadline(manifest(10)), 120)
         self.assertEqual(download_deadline(manifest(120 * 8 * 1024**2 + 1)), 121)
         self.assertEqual(download_deadline(manifest(LARGE_TOTAL_BYTES // 2, LARGE_TOTAL_BYTES // 2)), 512)
+        self.assertEqual(download_deadline(manifest(CLUSTER_TOTAL_BYTES), session=True), 2048)
 
     def test_actual_separate_sftp_download_and_literal_source_quoting(self):
         argv = local_sftp_command(self)

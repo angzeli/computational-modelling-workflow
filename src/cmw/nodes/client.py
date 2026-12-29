@@ -328,9 +328,17 @@ def fetch(backend, target, spec, destination, *, root=None, request_id=None):
             _write_json(state_path, state)
         if state['acknowledged']:
             return _fetch_response(backend, result, target, request_id, pending=False, envelope=envelope)
+        acknowledgment = {'fetch_id': request_id, 'manifest_digest': state['receipt']['manifest_digest']}
         try:
-            acknowledged = backend.call('fetch.complete', {'fetch_id': request_id,
-                'manifest_digest': state['receipt']['manifest_digest']}, target)
+            try:
+                acknowledged = backend.call('fetch.complete', acknowledgment, target)
+            except NodeError as exc:
+                # A cluster's endpoint exits when it is idle, as it is during a long download. These two
+                # codes come from the handshake before the acknowledgment, so nothing was sent yet.
+                if exc.code not in {'DISCONNECTED', 'UNREACHABLE'}:
+                    raise
+                backend.reconnect()
+                acknowledged = backend.call('fetch.complete', acknowledgment, target)
             reply = acknowledged['result']
             if (reply.get('status') != 'ACKNOWLEDGED' or reply.get('fetch_id') != request_id
                     or reply.get('manifest_digest') != state['receipt']['manifest_digest']):

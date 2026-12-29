@@ -42,7 +42,8 @@ SUBMISSION = ('request', 'submit.check', 'submit.preview', 'submit',
 CONTROLS = ('control.preview', 'control')
 # Read from the job's own files on the shared filesystem; PBS is not asked (#81 Phase 3).
 OBSERVED = ('progress', 'history', 'history.release', 'locations')
-SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *OBSERVED, *SUBMISSION, *CONTROLS)
+FETCH = ('fetch.prepare', 'fetch.complete')
+SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *OBSERVED, *FETCH, *SUBMISSION, *CONTROLS)
 # Reads that first bring released jobs up to date with PBS, at most once per poll interval (S13).
 RECONCILED = frozenset({'capabilities', 'status', 'lookup', 'show'})
 DEFAULT_POLL_INTERVAL = SCHEDULER_POLL_BOUNDS[0]
@@ -482,6 +483,11 @@ class SchedulerBackend(JobReads):
             return self._logs(params, job)
         if operation in OBSERVED:
             result = self._observed(operation, params, self._job(target))
+            self._job(target)
+            return result
+        if operation in FETCH:
+            from .fetch import dispatch
+            result = dispatch(self, operation, params, self._job(target), request_id)
             self._job(target)
             return result
         if operation in CONTROLS:
