@@ -4,20 +4,25 @@ For current task routing, use the root [capability map](../../CAPABILITY_MAP.md)
 The target architecture below also includes explicitly future work.
 
 The [multi-host nodes delta specification](multi-host-nodes.md) records the
-existing `cmw nodes` baseline, approved decisions and phased changes. Its new
-pure helpers are Phase 0 contracts and are not wired into runtime commands.
+existing `cmw nodes` baseline, approved decisions and phased changes. Its P1
+observation code is used by `cmw nodes` and the portal; its cancellation rules are
+not wired into runtime commands.
 
-The [scheduler-backed nodes design](scheduler-nodes.md) extends it with a
-proposed `pbs` node kind for a PBS Pro cluster (issue #81). It is Phase 0 design
-only: no code or deployment.
+The [scheduler-backed nodes design](scheduler-nodes.md) extends it with a `pbs`
+node kind for a PBS Pro cluster (issue #81). Phases 1 and 2 are implemented and
+were checked live in a sandbox; later phases are in progress. The design's status
+line and phase table are the current record.
 
 The [cutover runbook](../operations/cutover-runbook.md) consolidates deployment
-ordering, qualification, rollback and the MacBook sandbox rehearsal. Production
-cutover remains gated on the supported retirement operation and Mini checks.
+ordering, qualification, rollback and the MacBook sandbox rehearsal. The Mini
+cutover took place on 15 November 2026, as the closing note of
+[issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23) records.
 
-Deferred worker-death recovery (durable completion) is tracked in
-[issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23); the proposal is [archived at a281651](https://github.com/angzeli/computational-modelling-workflow/blob/a281651/docs/architecture/durable-completion-proposal.md). It is post-cutover work to reassess after the slimming
-audit, not an implemented queue schema or runtime protocol.
+Worker-death recovery (durable completion) is not implemented. Its
+[archived proposal](https://github.com/angzeli/computational-modelling-workflow/blob/a281651/docs/architecture/durable-completion-proposal.md)
+was closed as not planned in [issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23) after the cutover. The supported
+route for an attempt whose recorded execution is gone is
+[`cmw jobs retire`](../cmw-jobs-retirement.md).
 
 This document describes the architecture the repository implements
 progressively. The first reusable molecular foundation now exists; other

@@ -971,7 +971,8 @@ The separate pending-class sweep checks this outcome explicitly. There is no
 positive minimum affected duration: the worker polls at 150 ms and one retry
 adds 250 ms initially, but the runner has no first-census acknowledgement.
 See the [manual operator procedure](../cmw-jobs.md#operator-procedure-for-the-never-observed-domain-hold)
-and [post-cutover handshake issue #24](https://github.com/angzeli/computational-modelling-workflow/issues/24).
+and the handshake proposal, [issue #24](https://github.com/angzeli/computational-modelling-workflow/issues/24)
+(closed as not planned).
 The [read-site manifest and fault-sweep contract](ownership-fault-sweep.md)
 separate terminal rows, accepted pending rows and reads outside the worker
 lifecycle fixtures; unittest counts are reported independently from injected rows.
@@ -986,10 +987,9 @@ boot/birth mismatches remain UNVERIFIABLE and refuse, including after reboot.
 The guide contains the separately authorized J4.1 cutover step and a proposal
 for independently attested earlier-boot v1 evidence, which is not implemented.
 
-Recovery of completion evidence after worker death is a distinct post-cutover
-proposal, to be reassessed after the slimming audit.
-It is tracked by [issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23)
-and linked to #24 because both change the release protocol.
+Recovery of completion evidence after worker death was a distinct post-cutover
+proposal, linked to #24 because both change the release protocol. Both were
+closed as not planned; see [issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23).
 The proposed schema 5, runtime protocol 4, anchor acknowledgement and controller
 finisher are not implemented by the in-memory retry change.
 

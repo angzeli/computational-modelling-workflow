@@ -1,14 +1,20 @@
-# Job manifests: Phase 0 proposal
+# Job manifests: design
 
 Privacy: node, queue and project names below are publication placeholders; the
 private inventory retains their actual bindings. UUID fixtures are synthetic.
 
-Status: design for [issue #41](https://github.com/angzeli/computational-modelling-workflow/issues/41),
-based on main `66a372a82d5931372b324a7d23c4ff7ea72e8e86`. This PR adds schemas,
-examples and schema tests only. Commands and protocols below are proposed, not
-available interfaces. The separately requested collision inventory reads existing
-queue/configuration records only; it does not install CMW, change production
-state, access job input/output directories or installed runtimes, or restart services.
+Status: **implemented.** Every phase in the [phase table](#phases-and-safe-deployment)
+is merged and [issue #41](https://github.com/angzeli/computational-modelling-workflow/issues/41)
+is closed; parts the table marks as deferred are not built. The
+[Jobs contract](../cmw-jobs.md#native-job-manifests) describes the available
+commands and their limits.
+
+This document began as the Phase 0 proposal, based on main
+`66a372a82d5931372b324a7d23c4ff7ea72e8e86`, and is kept as the design record.
+Below, "proposed", "future" and "this PR" are words from that stage. The collision
+inventory read existing queue/configuration records only; it did not install CMW,
+change production state, access job input/output directories or installed runtimes,
+or restart services.
 
 ## Inventory before design
 
