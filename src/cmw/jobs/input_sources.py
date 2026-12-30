@@ -13,7 +13,7 @@ import time
 from cmw.core.fs_identity import DEVICE, STATFS, filesystem_id, pin
 from cmw.periodic.vasp.result_runner import (
     _CLUSTER_KEYS, _CONTROLLED_KEYS, _DIGEST, _INPUTS, _KEYS, _OUTPUT, _STAGED, CLUSTER_DIALECT, RESTART_FILES,
-    _parse_record, _timestamp,
+    _parse_record, _timestamp, completed,
 )
 from cmw.periodic.vasp.result_sources import SnapshotReader
 from cmw.progress.models import SourceDescriptor
@@ -165,7 +165,10 @@ def _staging_evidence(content, binding, job, options, now):
 
 
 def _verified_staging(job, engine, now):
-    """The registration binding, output directory identity, staged identities and record of this attempt."""
+    """The registration binding, output directory identity, staged identities and record of this attempt.
+
+    The record comes as its text and as the observation of the file it was read from.
+    """
     binding = job['progress_sources']['vasp_input']
     _require(isinstance(binding, dict) and type(binding.get('schema')) is int and binding['schema'] == 1
              and binding.get('attempt_id') == job['attempt_id']
@@ -188,9 +191,9 @@ def _verified_staging(job, engine, now):
              'Registered output parent identity changed')
     directory = output.stat()
     directory_identity = (directory.st_dev, directory.st_ino)
-    content, _ = _snapshot(output / 'RUN_METADATA.txt', 'runner staging record', 64 * 1024, text=True)
+    content, observed = _snapshot(output / 'RUN_METADATA.txt', 'runner_record', 64 * 1024, text=True)
     staged = _staging_evidence(content, binding, job, options, time.time() if now is None else now)
-    return binding, output, directory_identity, staged, content
+    return binding, output, directory_identity, staged, content, observed
 
 
 def _parent_identity(binding, output):
@@ -206,13 +209,13 @@ def _unchanged(binding, output, directory_identity):
 
 
 def _verified_record(job, now=None):
-    """The staged identities and the text of this attempt's own runner record; raises ValueError otherwise."""
+    """The staged identities, text and file observation of this attempt's own runner record; else ValueError."""
     try:
-        binding, output, directory_identity, staged, content = _verified_staging(job, 'VASP', now)
+        binding, output, directory_identity, staged, content, observed = _verified_staging(job, 'VASP', now)
         _unchanged(binding, output, directory_identity)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, StopIteration, AttributeError) as exc:
         raise ValueError(str(exc)) from exc
-    return staged, content
+    return staged, content, observed
 
 
 def staged_identities(job, *, now=None):
@@ -241,6 +244,43 @@ def cluster_outputs(job):
     except ValueError as exc:  # The job may have been killed while it wrote; its staging is still proven.
         return {}, f'unreadable, {exc}'
     return outputs, values.get('output_hashing', [None])[0]
+
+
+def finished_run(job, run_directory, receipt, native_sources=()):
+    """What this attempt's own runner record proves about the run a review reads; None for any other command.
+
+    A node's job runs in one folder and its runner writes to another, so the folders alone
+    connect nothing. The record must pass the check of the staged structure. After a successful
+    exit it must also be complete, have ended before the receipt, and name the POSCAR and INCAR
+    that the review read. A stop requested by the runner's timer and a verified restart are
+    ordinary runs here; finalization (``result_runner.inspect_runner``) refuses both.
+    Raises ValueError for anything unproven.
+    """
+    try:
+        route = vasp_runner_arguments(job)
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f'Unresolved runner command: {exc}') from exc
+    if route is None or '--managed-foreground' not in route[0]:
+        return None
+    options, source, output = route
+    _require(output == Path(run_directory), 'The reviewed folder is not the output folder of this command')
+    _require((job.get('progress_sources') or {}).get('vasp_input') is not None,
+             'No staging evidence was recorded when this job was registered')
+    staged, content, observed = _verified_record(job)
+    facts = {'source': observed, 'input': str(source), 'output': str(output), 'staged_input_identities': staged,
+             'restart': options.get('--restart', 'none'), 'advance_stop': None}
+    if receipt['exit_code'] != 0:
+        return facts
+    keys = _KEYS | (_CLUSTER_KEYS if _identity_kind(options) == STATFS else _CONTROLLED_KEYS)
+    values, positions, _ = _parse_record(content, keys)
+    scalar, _ = completed(values, positions, len(content.splitlines()))
+    times = [*(_timestamp(scalar.get(key)) for key in ('staging_start_utc', 'start_utc', 'end_utc')), receipt['recorded_at']]
+    _require(times == sorted(times), 'The runner record and the receipt are not in order')
+    used = {'POSCAR': staged['POSCAR']['sha256'], 'INCAR': scalar.get('effective_incar_sha256')}
+    for item in native_sources:
+        _require(item.get('sha256') == used.get(item.get('role'), item.get('sha256')),
+                 f"{item.get('role')} changed after this run had read it")
+    return {**facts, 'advance_stop': scalar['advance_stop'][:200]}
 
 
 def resolve_vasp_input(job, engine, *, now=None):

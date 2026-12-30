@@ -18,6 +18,7 @@ from cmw.jobs.store import JobsError
 from .protocol import NodeError, identifier, target_identity
 
 MAX_LOG_BYTES = 65536
+REVIEW_CAPABILITY = {'schema': 1, 'async': True, 'model': 'ReviewRecord'}
 
 
 class BackendError(NodeError):
@@ -86,10 +87,12 @@ class JobReads:
 
     Observation also needs ``observer`` (an ``ObservationService``), ``_sessions``
     (validated source selections per attempt) and ``_storage_ready(alias, storage)``.
+    A review opens ``_review_service`` with its first request; the backend closes it.
     """
 
     # How long one progress or history request may go on reading; zero is a single bounded look.
     CATCH_UP_SECONDS = 0
+    _review_service = None
 
     def target(self, job):
         return {'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
@@ -225,6 +228,33 @@ class JobReads:
         snapshot = self.observer.snapshot(context)
         return {'page': encode_typed(page), 'snapshot': encode_typed(snapshot) if snapshot is not None else None,
                 **({'more': True} if more else {})}
+
+    def _review(self, operation, params, job, request_id):
+        """Review one attempt's result in a bounded child process, which ends with this session."""
+        from .codec import encode_typed
+        if self._review_service is None:
+            from cmw.jobs.review import ReviewService
+            self._review_service = ReviewService(self.store, origin={
+                'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
+                'host_id': self.config['host_id'], 'runtime_id': self.config['runtime']['fingerprint']})
+        options = {'expected_attempt_id': job['attempt_id']}
+        if operation == 'review.preview':
+            _params(params)
+            review = self._review_service.preview(job['id'], **options)
+        elif operation == 'review.start':
+            _params(params, ('options',), ('options',))
+            if type(params['options']) is not dict:
+                raise BackendError('INVALID_PARAMS', 'Review options must be an object')
+            identifier(request_id, 'review request ID')
+            review = self._review_service.start(job['id'], params['options'], request_id, **options)
+        else:
+            _params(params, ('review_id',), ('review_id',))
+            identifier(params['review_id'], 'review handle')
+            method = self._review_service.poll if operation == 'review.poll' else self._review_service.cancel
+            review = method(job['id'], params['review_id'], **options)
+        if (review.node_id, review.queue_id, review.job_id, review.attempt_id) != self._key(job):
+            raise BackendError('WRONG_TARGET', 'Review result belongs to another selected attempt')
+        return {'review': encode_typed(review)}
 
     def _guarded(self, params, request_id):
         """A mutation's parameters once its request ID and exact endpoint/boot guard are verified."""

@@ -221,8 +221,8 @@ needs. No value has a default except `max_ranks` (`max_cpus`), `max_nodes` (1) a
 
 A submitting node's endpoint also answers `lookup`, `show`, `logs`, `progress`,
 `history`, `locations`, `request`, `submit.check`, `submit.preview`, `submit`, the
-`transfer` and `fetch` operations, and `control.preview` and `control` for release and
-cancel. All others stay `UNSUPPORTED_OPERATION`. Submission is the [reviewed held
+`transfer`, `fetch` and `review` operations, and `control.preview` and `control` for
+release and cancel. All others stay `UNSUPPORTED_OPERATION`. Submission is the [reviewed held
 submission](#reviewed-held-submission) every node uses, with these differences:
 
 ```json
@@ -294,8 +294,12 @@ before the job has started, and stops once a finished job has been read to its e
   download fails, or the reply says `acknowledgment_pending: true`, the copy stays until
   the same `--request-id`, specification and destination have been repeated successfully.
 
-The endpoint does not offer review of these jobs yet. `logs` shows the runner's own
-messages. No VASP job has run on a real cluster through this route.
+**Review.** `review` and the portal's R key work as on other nodes, on the login node and
+within the same limits: 64 MiB per file and 30 s unless you set others. The review is one
+process that ends with your session. See
+[cluster jobs](cmw-jobs-result-review.md#cluster-jobs) for what differs.
+
+`logs` shows the runner's own messages. No VASP job has run on a real cluster through this route.
 
 The job is registered on Hold in the PBS-owned queue and PBS is not contacted.
 The job's `attempt_directory` and `logs` name paths on the enrolled storage,

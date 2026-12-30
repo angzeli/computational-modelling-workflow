@@ -1,11 +1,16 @@
 """Owner-node review observations: strict identity, bounded work and compatibility."""
+from contextlib import redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
+from io import StringIO
+import json
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from cmw.jobs import review_cli
 from cmw.jobs.review import ReviewService
 from cmw.jobs.review_models import ReviewRecord
 from cmw.jobs.store import JobsError
@@ -123,6 +128,29 @@ class ReviewNodeTests(OwnerNodeTestCase):
             ('review.cancel', {'review_id':uuid4().hex,'kill_job':True})):
             with self.subTest(operation=operation,params=params), self.assertRaises((JobsError,NodeError)):
                 self.call(operation, params, request_id=uuid4().hex)
+
+    def test_the_command_spares_a_slow_node_and_still_collects_a_late_answer(self):
+        now, slept, asked = [0.], [], []
+        pending = replace(self.call('review.preview'), status='PENDING', review_id=uuid4().hex)
+
+        class SlowNode:
+            def call(self, operation, params, target=None, **kwargs):
+                asked.append(operation)
+                now[0] += 8.
+                if operation == 'lookup':
+                    return {'result': {'target': {}}}
+                done = operation == 'review.poll' and asked.count(operation) == 4  # Asked after the deadline.
+                return {'result': {'review': encode_typed(replace(pending, status='COMPLETE') if done else pending)}}
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+        args = SimpleNamespace(job_id='J1', json=True, inspect=True, max_bytes=None, timeout_seconds=30)
+        with patch.object(review_cli, 'time', SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)), \
+                redirect_stdout(StringIO()) as output:
+            code = review_cli.remote(SlowNode(), args)
+        self.assertEqual((code, json.loads(output.getvalue())['status']), (0, 'COMPLETE'))
+        self.assertEqual((slept, asked.count('review.poll')), ([1., 8., 8., 8.], 4))
 
     def test_old_or_incompatible_endpoint_is_refused_before_review_request(self):
         for capability in (None, {}, {'schema':2,'async':True,'model':'ReviewRecord'},

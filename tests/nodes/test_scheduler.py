@@ -659,7 +659,8 @@ class HeldSubmissionTests(HeldSubmissionCase):
         compatible_capabilities(capabilities)
         result = capabilities['result']
         self.assertEqual(result['operations'], ['capabilities', 'status', 'lookup', 'show', 'logs',
-            'progress', 'history', 'history.release', 'locations', 'fetch.prepare', 'fetch.complete', 'request',
+            'progress', 'history', 'history.release', 'locations', 'review.preview', 'review.start', 'review.poll',
+            'review.cancel', 'fetch.prepare', 'fetch.complete', 'request',
             'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish', 'transfer.lookup',
             'control.preview', 'control'])
         self.assertTrue(result['mutations_supported'])
@@ -668,9 +669,9 @@ class HeldSubmissionTests(HeldSubmissionCase):
             'controls': ['cancel', 'release']})
         self.assertEqual(result['reconciliation'], {'at': 100., 'problems': []})
         self.assertEqual(result['native_manifests']['engines'], [])  # The probe takes none.
+        self.assertEqual(result['result_review'], {'schema': 1, 'async': True, 'model': 'ReviewRecord'})
         self.assertIsInstance(default_backend(self.config_root, 'main'), SchedulerBackend)
-        for operation in ('observe', 'sources.inspect', 'review.start',
-                          'successor.plan', 'doctor.inspect'):
+        for operation in ('observe', 'sources.inspect', 'successor.plan', 'doctor.inspect'):
             with self.subTest(operation=operation):
                 self.refused(lambda: self.backend.call(operation), 'UNSUPPORTED_OPERATION')
 

@@ -138,7 +138,7 @@ Each phase is one PR, separately authorized, and updates
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
 | 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). The live probe ran on 2026-12-26 with two authorized one-core, two-minute jobs in a sandbox namespace, one run to Done and one cancelled while it ran ([§11](#11-phase-2-live-probe)). | Two authorized jobs. |
-| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)), and fetch ([§15](#15-fetch-from-the-cluster)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
+| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)), fetch ([§15](#15-fetch-from-the-cluster)), and review ([§16](#16-review-on-the-cluster)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
 ## 5. Fact probe checklist
@@ -534,7 +534,7 @@ number, and so does the POSCAR identity recorded when the job is registered.
 [`input_sources.py`](../../src/cmw/jobs/input_sources.py) accepts the staged POSCAR as
 the registered one only if the record names this dialect, the enrolled VASP version and
 the attempt's own PBS job, and was opened between the start and end that the same
-compute node recorded. The endpoint does not offer review of these jobs yet.
+compute node recorded.
 
 ## 13. Progress on the login node
 
@@ -610,3 +610,27 @@ local publication are those of every node
 - **Paths kept between sessions** are pinned by `statfs` identity (S09).
 - **A long download outlives the endpoint,** which exits when it is idle (S05). If the
   handshake before the acknowledgment finds it gone, the frontend opens a new one, once.
+
+## 16. Review on the cluster
+
+A submitting endpoint offers the four `review` operations and advertises `result_review`.
+The service, the review process and the domains are those of every node
+([result review](../cmw-jobs-result-review.md)). These points differ:
+
+- **The queue** is opened read-only by the review process, as the owner that the queue
+  itself records. A plain local reader still refuses it (S01).
+- **Receipt and logs** are looked for in the folder of the job's PBS submission, `pbs-<number>`
+  below the attempt's directory. The queue record names that folder too, and both must agree.
+- **Times.** Start, receipt and finish were written on the compute node and are compared
+  with each other. The login node's own clock decides nothing.
+- **Which run it is.** The runner's record ties the output folder to the job (§12). The
+  same rule now serves jobs on a Mac node, whose folders are laid out the same way. Before,
+  no such job could pass a review without a binding specification.
+- **Finalization is not offered.** Its rules for a runner record are unchanged and do not
+  accept the cluster runner's.
+- **Work on the login node (S05).** One process per review, one review at a time, at most
+  120 s. Its input pipe stays open for as long as the endpoint lives, so it ends when the
+  endpoint does, even if that was killed. A frontend spends at most half its time on polls,
+  since every reply repeats the runtime checks.
+- **Not known yet:** how long a review takes on a real login node, and whether the cluster
+  runtime has `ase`. The live check (Phase 3) answers both.

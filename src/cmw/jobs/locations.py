@@ -133,6 +133,21 @@ def _read_job(store, job_id):
     return job, (after.st_dev, after.st_ino)
 
 
+def evidence_directory(state_root, job):
+    """Where an attempt's exit receipt and logs belong.
+
+    That is the queue's own root, except for a job that was released to PBS: compute nodes never
+    open the queue root, so each submission has a folder of its own on the node's storage (#81 S08).
+    """
+    record = job.get('pbs')
+    if record is None:
+        return Path(state_root) / 'attempts' / job['attempt_id']
+    directory = Path(job['attempt_directory']) / f"pbs-{record['number']}"
+    if directory.parent.name != job['attempt_id'] or str(directory) != record['directory']:
+        raise JobsError('The recorded PBS submission folder does not belong to this attempt')
+    return directory
+
+
 def _absolute_path(path, cwd):
     value = os.fspath(path)
     if not isinstance(value, str) or not value or '\0' in value or '://' in value:

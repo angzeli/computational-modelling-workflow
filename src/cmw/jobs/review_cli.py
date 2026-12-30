@@ -72,10 +72,14 @@ def remote(backend,args):
             settings = _settings(args)
             record = decode_typed(backend.call('review.start',{'options':settings},target,
                 request_id=uuid4().hex)['result']['review'],ReviewRecord)
-            deadline = time.monotonic()+settings['timeout_seconds']+10
-            while record.status == 'PENDING' and time.monotonic()<deadline:
-                time.sleep(REMOTE_POLL_SECONDS)
+            deadline, took, late = time.monotonic()+settings['timeout_seconds']+10, 0, False
+            while record.status == 'PENDING' and not late:
+                # A slow node spends at most half its time on polls, and one poll always follows the deadline.
+                time.sleep(max(REMOTE_POLL_SECONDS,took))
+                asked = time.monotonic()
+                late = asked >= deadline
                 record = decode_typed(backend.call('review.poll',{'review_id':record.review_id},target)['result']['review'],ReviewRecord)
+                took = time.monotonic()-asked
         return _print(record,args)
     except NodeError as exc:
         # A broken observation connection supplies no remote execution outcome.

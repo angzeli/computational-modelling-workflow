@@ -353,6 +353,30 @@ class ReviewUiTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(frame.border_title)
             self.assertFalse(app.view_commands_allowed(copy))
 
+    async def test_a_slow_node_is_asked_again_only_after_as_long_as_it_took(self):
+        now, asked = [100.], []
+        def request(operation, params, callback):
+            asked.append(operation)
+            if operation == 'review.poll':
+                now[0] += 4  # This node needs four seconds for each reply.
+            app.call_later(callback, replace(review(self.job), review_id='a'*32, status='PENDING'), None)
+        app = JobsApp(self.store)
+        async with app.run_test(size=(80,24)) as pilot:
+            view = ReviewScreen('slow node', request)
+            with patch('cmw.jobs.review_ui.time') as clock:
+                clock.monotonic.side_effect = lambda: now[0]
+                await app.push_screen(view)
+                await self.until(pilot, lambda: 'review.poll' in asked and not view.busy)
+                view.refresh_timer.stop()
+                count = len(asked)
+                now[0] += 3.9
+                view.poll()
+                self.assertEqual(len(asked), count)
+                now[0] += .1
+                view.poll()
+                self.assertEqual(asked[count:], ['review.poll'])
+            await pilot.press('escape','q')
+
     async def test_background_failure_before_pending_review_poll(self):
         await self.background_failure_before_review_poll(False)
 

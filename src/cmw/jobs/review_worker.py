@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
+from .locations import evidence_directory
 from .review import ReviewService, options, source_changed
 from .review_models import DOMAIN_NAMES, ReviewDomain
 from .lifecycle import read_job
@@ -61,7 +63,7 @@ def inspect(request):
     from cmw.nodes.identity import runtime_identity
     from .review_engines import inspect_engine
     settings = options(request['settings'])
-    store = Store(request['state'])
+    store = Store(request['state'], scheduler=request.get('scheduler'))
     service = ReviewService(store,origin=request['origin'])
     job,owner = service._job(request['job_id'],request['attempt_id'])
     record = replace(service._preview(job,owner),review_id=request['review_id'],
@@ -74,7 +76,7 @@ def inspect(request):
     snapshot = {'schema': controller['schema'], 'state_directory': str(store.root),
                 'controller': controller, 'observed_at': time.time(), 'jobs': [selected],
                 'scope': 'selected-attempt', **({'queue_identity': owner} if owner else {})}
-    receipt = str(store.root/'attempts'/job['attempt_id']/'payload-exit.json')
+    receipt = str(evidence_directory(store.root,job)/'payload-exit.json')
     expected = None
     if owner:
         expected = {**{key: owner[key] for key in ('node_id', 'queue_id', 'host_id')},
@@ -114,12 +116,15 @@ def inspect(request):
         execution = bound_execution
     else:
         execution = inspect_execution_snapshot(snapshot,receipt,job_id=job['id'],attempt_id=job['attempt_id'],
-            run_directory=directory,expected_target=expected)
+            run_directory=directory,expected_target=expected,reviewing=True,native_sources=adapter['sources'])
         execution['snapshot_scope'] = 'selected-attempt'
     domain_values = adapter['domains']
     operation_status = 'PASS' if execution['operational_success'] is True else 'FAIL' if execution['operational_success'] is False else 'UNKNOWN'
+    stop = (execution.get('runner') or {}).get('advance_stop')
     domain_values['operational'] = {'status':operation_status,
-        'summary':'Original native foreground completion evidence; not scientific convergence' if operation_status == 'PASS'
+        'summary':'Original native foreground completion evidence; not scientific convergence' + (
+            '' if stop in {None,'disabled','not reached'} else
+            f'. The runner asked VASP to stop before the time limit ({stop})') if operation_status == 'PASS'
         else '; '.join(f['message'] for f in execution['findings'])[:4096]}
     if domain_values['policy']['status'] == 'PASS' and operation_status != 'PASS':
         domain_values['policy'] = {'status':'UNKNOWN','summary':'Policy cannot establish selected producer validity: native operational evidence is not eligible'}
@@ -151,7 +156,8 @@ def inspect(request):
     if settings.get('export_path'):
         if record.status == 'STALE':
             raise JobsError('Stale review cannot be exported for reuse')
-        forbidden = [directory,job['cwd'],str(store.root)]
+        forbidden = [directory,job['cwd'],str(store.root),job.get('attempt_directory'),
+                     (execution.get('runner') or {}).get('input')]
         review_metadata = {'policy','acceptance_policy','review_policy','finalization_spec','review_spec','jobs_snapshot','jobs_receipt'}
         for source in sources:
             role = source.get('role','')
@@ -165,9 +171,21 @@ def inspect(request):
     return record
 
 
+def _end_with_parent():
+    """Stop as soon as the parent has gone: it holds the other end of stdin and sends nothing more."""
+    os.read(0,1)
+    os._exit(1)
+
+
 def main():
-    request = json.loads(sys.stdin.buffer.read(1024*1024))
-    print(json.dumps(inspect(request).to_dict(),allow_nan=False))
+    request = json.loads(sys.stdin.buffer.readline(1024*1024))
+    threading.Thread(target=_end_with_parent,daemon=True).start()
+    try:
+        record = inspect(request)
+    except ModuleNotFoundError as exc:
+        package = (exc.name or 'unknown').partition('.')[0]
+        sys.exit(f"This node's CMW runtime cannot review a result: the Python package {package} is not installed")
+    print(json.dumps(record.to_dict(),allow_nan=False),flush=True)
 
 if __name__ == '__main__':
     main()

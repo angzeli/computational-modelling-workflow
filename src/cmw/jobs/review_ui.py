@@ -1,6 +1,8 @@
 """Selected-attempt result review; inspection and export require explicit actions."""
 from __future__ import annotations
 
+import time
+
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -38,6 +40,7 @@ class ReviewScreen(ModalScreen):
         self.busy = False
         self.unavailable = False
         self.commands_allowed = True
+        self.next_poll = 0
 
     def compose(self):
         with Vertical():
@@ -103,7 +106,11 @@ class ReviewScreen(ModalScreen):
             return
         self.busy = True
         self.render_record()
+        sent = time.monotonic()
         def accepted(record, error):
+            # A slow node, such as a shared login node, then spends at most half its time on these polls.
+            now = time.monotonic()
+            self.next_poll = 2 * now - sent
             if not self.is_mounted or self not in self.app.screen_stack:
                 return
             self.busy = False
@@ -120,7 +127,7 @@ class ReviewScreen(ModalScreen):
         self.request(operation, params, accepted)
 
     def poll(self):
-        if (self.is_mounted and not self.busy and not self.unavailable
+        if (self.is_mounted and not self.busy and not self.unavailable and time.monotonic() >= self.next_poll
                 and self.record is not None and self.record.status == 'PENDING'):
             self.send('review.poll', {'review_id':self.record.review_id})
 

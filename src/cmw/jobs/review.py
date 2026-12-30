@@ -5,6 +5,7 @@ hash scientific files. Cancellation targets the observer subprocess we created.
 """
 from __future__ import annotations
 from collections import OrderedDict
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
@@ -125,6 +126,8 @@ class ReviewService:
 
     def start(self, job_id, supplied, request_id, expected_attempt_id=None):
         settings = options(supplied)
+        if settings.get('spec_path') and self.store.scheduler is not None:
+            raise JobsError('A binding specification prepares finalization, which is not supported for cluster jobs')
         if not isinstance(request_id,str) or not 1 <= len(request_id) <= 128:
             raise JobsError('Review requires a bounded request identity')
         with self._lock:
@@ -160,15 +163,17 @@ class ReviewService:
     def _run(self, task):
         record = task['record']
         try:
-            request = {'state':str(self.store.root),'job_id':record.job_id,'attempt_id':record.attempt_id,
-                       'origin':self.origin,'settings':task['settings'],'review_id':record.review_id}
+            request = {'state':str(self.store.root),'scheduler':self.store.scheduler,
+                       'job_id':record.job_id,'attempt_id':record.attempt_id,'origin':self.origin,
+                       'settings':task['settings'],'review_id':record.review_id}
             # Source development honors its explicit PYTHONPATH; installed -I
             # callers keep isolation in the child. No shell or engine is invoked.
             command = [sys.executable, *(['-I'] if sys.flags.isolated else []), '-B', '-m','cmw.jobs.review_worker']
             with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
                 process = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=output,stderr=errors)
                 task['process'] = process
-                process.stdin.write(json.dumps(request).encode()); process.stdin.close()
+                # Stdin stays open: the observer ends when this process does, however that happens.
+                process.stdin.write(json.dumps(request).encode()+b'\n'); process.stdin.flush()
                 deadline = time.monotonic() + record.timeout_seconds
                 stopped = None
                 while process.poll() is None:
@@ -199,6 +204,10 @@ class ReviewService:
                 process.kill(); process.wait(timeout=5)
             with self._lock:
                 task['record'] = replace(record,status='ERROR',message=str(exc)[:2048])
+        finally:
+            if task['process'] is not None:
+                with suppress(OSError):  # A request the observer never read cannot be flushed.
+                    task['process'].stdin.close()
 
     def _task(self,job_id,handle,expected_attempt_id):
         job,_ = self._job(job_id,expected_attempt_id)

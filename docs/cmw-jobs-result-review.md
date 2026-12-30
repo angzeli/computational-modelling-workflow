@@ -33,6 +33,42 @@ precision, input/runner, policy and finalizer rules are reused unchanged.
 [Engine policies and validator scope](#engine-policies-and-validator-scope)
 describe ORCA and Multiwfn. Review does not run an engine, normalize outputs or call a finalizer.
 
+## Which run belongs to the job
+
+A review reads the output of one attempt, so it must first establish that the output is
+that attempt's own. For most commands the job's working directory must be the inspected
+folder. A job of the managed VASP runner (`run-vasp.sh … --managed-foreground`) works in
+one folder and writes to another. That is how every submission through a node is laid
+out. For such a job the review reads the runner's own `RUN_METADATA.txt` and requires that
+
+- the inspected folder is the command's `--output`, and the record passes the check of the
+  staged structure: it names the POSCAR that was registered, and a time within the
+  attempt. Restart files that this check verified are accepted;
+- after a successful exit, the record is complete and ended before the receipt, and the
+  POSCAR and INCAR that the review read are the ones VASP was given.
+
+If any of this is missing or differs, operational completion is **UNKNOWN** and the
+reason is shown. It is not FAIL, because nothing is known about the run itself. If the
+runner asked VASP to stop before the time limit, a successful run still passes, and the
+summary says so. Whether the calculation had converged by then is a question for the
+electronic and ionic domains.
+
+A run with a backend manifest (`--binary-manifest`) is not covered: without a binding
+specification its operational completion stays UNKNOWN.
+
+This is a rule for reviews only. [Finalization](periodic/vasp-result-evidence.md) still
+needs a declared runner record, no restart and no timer stop.
+
+## Cluster jobs
+
+Jobs of a submitting [PBS node](cmw-dual-node.md#submitting-to-a-pbs-node) are reviewed in
+the same way, on the login node, from the job's own files. Two things differ. The exit
+receipt comes from the job's own PBS submission folder. A binding specification (`--spec`)
+is refused, because it prepares finalization, which does not cover cluster jobs.
+
+A review needs the packages of the `structure` extra, such as `ase`, in the runtime of the
+node. If one is missing, the review ends with an error that names it.
+
 ## Bounded observer and UI
 
 The selected-job **R Review** modal opens cached/metadata evidence first. **I
@@ -48,7 +84,9 @@ explicit limits are 1 byte–1 GiB and 1–120 seconds. Molecular closures are l
 to 512 declared files. Native parsers retain partial coverage; incomplete reads
 cannot establish complete-history acceptance. The observer subprocess is owned
 by the frontend/endpoint session. Cancellation, deadline and session close stop
-that process, never a calculation process. Reports are bounded for the wire.
+that process, never a calculation process. The observer also ends by itself when the
+process that started it has gone. The frontend of a node waits between two polls for at
+least as long as the last reply took. Reports are bounded for the wire.
 No observer is started for every completed job on dashboard refresh.
 
 Node operations `review.preview`, `review.start`, `review.poll`, `review.cancel`
