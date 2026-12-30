@@ -108,9 +108,10 @@ class ReviewScreen(ModalScreen):
         self.render_record()
         sent = time.monotonic()
         def accepted(record, error):
-            # A slow node, such as a shared login node, then spends at most half its time on these polls.
-            now = time.monotonic()
-            self.next_poll = 2 * now - sent
+            if operation == 'review.poll':
+                # A slow node, such as a shared login node, spends at most half its time on these polls.
+                now = time.monotonic()
+                self.next_poll = 2 * now - sent
             if not self.is_mounted or self not in self.app.screen_stack:
                 return
             self.busy = False
