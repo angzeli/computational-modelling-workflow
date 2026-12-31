@@ -447,6 +447,44 @@ class PoscarRegistrationTests(unittest.TestCase):
                     self.assertEqual((case['input'] / checkpoint).read_bytes(),
                                      b'invented checkpoint bytes ' + checkpoint.encode())
 
+    def finish(self, metadata, job, *, advance_stop='not reached', status=0):
+        """The terminal block of the documented runner, and the receipt that Jobs writes after it."""
+        now = timestamp(time.time())
+        reason = 'completed' if status == 0 else 'child failure'
+        with metadata.open('a') as out:
+            out.write(f'status: {status}\nchild_status: {status}\nreason: {reason}\nstart_utc: {now}\nend_utc: {now}\n'
+                      f'advance_stop: {advance_stop}\nlauncher_status: {status}\nstate: FINISHED\n')
+        return self.read_job(job), {'exit_code': status, 'recorded_at': time.time()}
+
+    def test_a_finished_run_is_recognised_by_its_own_record_only(self):
+        case, argv = self.restart_case('finished', 'both')
+        metadata = self.stage(case, self.add(case, argv=argv), restart='both')
+        job, receipt = self.finish(metadata, self.store.snapshot()['jobs'][0], advance_stop='LSTOP written')
+        native = [{'role': name, 'sha256': digest(case['output'] / name)} for name in ('POSCAR', 'INCAR', 'OUTCAR')]
+        facts = input_sources.finished_run(job, case['output'], receipt, native)
+        self.assertEqual((facts['restart'], facts['advance_stop'], facts['output'], facts['source']['sha256']),
+                         ('both', 'LSTOP written', str(case['output']), digest(metadata)))
+        self.assertTrue(set(RESTART_FILES['both']) <= set(facts['staged_input_identities']))
+        failed = input_sources.finished_run(job, case['output'], {**receipt, 'exit_code': 1}, native)
+        self.assertIsNone(failed['advance_stop'])  # Nothing is claimed about how a failed run ended.
+        self.assertIsNone(input_sources.finished_run({**job, 'argv': job['argv'][:-1]}, case['output'], receipt, native))
+        self.assertIsNone(input_sources.finished_run({**job, 'argv': ['/bin/true']}, case['output'], receipt, native))
+        early = {**receipt, 'recorded_at': receipt['recorded_at'] - 3600}
+        for reason, arguments in {
+                'not the output folder': (job, case['input'], receipt, native), 'not in order': (job, case['output'], early, native),
+                'POSCAR changed': (job, case['output'], receipt, [{'role': 'POSCAR', 'sha256': '0' * 64}]),
+                'INCAR changed': (job, case['output'], receipt, [{'role': 'INCAR', 'sha256': '0' * 64}]),
+                'No staging evidence': ({**job, 'progress_sources': {}}, case['output'], receipt, native)}.items():
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                input_sources.finished_run(*arguments)
+        text = metadata.read_text()
+        for reason, old, new in (('lifecycle', 'state: FINISHED\n', ''), ('must complete successfully', 'reason: completed', 'reason: timeout'),
+                                 ('child status', 'child_status: 0', 'child_status: 1')):
+            self.assertIn(old, text)
+            metadata.write_text(text.replace(old, new))
+            with self.subTest(new), self.assertRaisesRegex(ValueError, reason):
+                input_sources.finished_run(job, case['output'], receipt, native)
+
     def test_restart_staging_mismatches_and_separate_donor_fail_closed(self):
         variants = (('missing staged checkpoint', 'both', ('WAVECAR',)),
                     ('extra staged checkpoint', 'wavecar', ('WAVECAR', 'CHGCAR')),

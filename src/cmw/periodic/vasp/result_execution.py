@@ -102,6 +102,7 @@ def _inspect_execution(
     expected_target: dict | None = None,
     snapshot_document: dict | None = None,
     require_live_queue: bool = False,
+    reviewing: bool = False,
 ) -> dict:
     """Check a selected Jobs invocation and its native receipt, read-only.
 
@@ -111,6 +112,9 @@ def _inspect_execution(
     recorded ``state_directory/attempts/UUID/payload-exit.json`` location.
     An explicit supported runner record can bind a wrapper input cwd to its
     original payload output cwd. No queue discovery or state mutation occurs.
+
+    ``reviewing`` is for a review, which finalizes nothing. It reads the managed runner's own
+    record without a declaration, and finds a PBS job's receipt and logs in its submission's folder.
     """
     result = {
         "schema_version": 1,
@@ -224,7 +228,12 @@ def _inspect_execution(
     result["signal"] = job.get("signal")
     root = _recorded_path(snapshot.get("state_directory"))
     actual_receipt = _recorded_path(str(Path(receipt_path).absolute()))
-    expected_receipt = None if root is None else root / "attempts" / attempt_id / "payload-exit.json"
+    evidence = None if root is None else root / "attempts" / attempt_id
+    scheduled = reviewing and job.get("pbs") is not None
+    if scheduled:
+        from cmw.jobs.locations import evidence_directory
+        evidence = evidence_directory(root, job)
+    expected_receipt = None if evidence is None else evidence / "payload-exit.json"
     check("receipt_attempt_location", root is not None and actual_receipt == expected_receipt,
           "Receipt must occupy the selected Jobs attempt's recorded native location")
     result["binding"] = {
@@ -254,7 +263,21 @@ def _inspect_execution(
         check("not_terminated", job["termination_requested"] is None or job["termination_requested"] is False,
               "A terminated producer is not successful execution evidence")
     actual_run = _recorded_path(str(Path(run_directory).absolute()))
-    if runner_record is None:
+    run, unproven = None, None
+    if reviewing and runner_record is None:
+        from cmw.jobs.input_sources import finished_run
+        try:
+            run = finished_run(job, run_directory, receipt, native_sources)
+        except ValueError as exc:
+            unproven = f"The runner's own record does not prove that this run belongs to the job: {exc}"
+    if run is not None or unproven is not None:
+        # Unproven is not failed: the exit code below says how the command itself ended.
+        check("runner_association", None if run is None else True, unproven)
+        if run is not None:
+            result["sources"].append(run.pop("source"))
+            result["runner"] = run
+            result["binding"].update(wrapper_cwd=job.get("cwd"), payload_cwd=run["output"])
+    elif runner_record is None:
         check("working_directory", actual_run is not None and _recorded_path(job.get("cwd")) == actual_run,
               "The recorded working directory must match the inspected run directory")
     else:
@@ -271,7 +294,7 @@ def _inspect_execution(
           "The snapshot must retain the explicit nonempty foreground command")
     logs = job.get("logs")
     check("attempt_logs", root is not None and isinstance(logs, dict)
-          and all(_recorded_path(logs.get(stream)) == root / "attempts" / attempt_id / f"{stream}.log"
+          and all(_recorded_path(logs.get(stream)) == evidence / f"{stream}.log"
                   for stream in ("stdout", "stderr")),
           "The snapshot's log paths must belong to the selected Jobs attempt")
 
@@ -291,6 +314,8 @@ def _inspect_execution(
     check("not_cancelled", job.get("cancel_requested") is False if "cancel_requested" in job else None,
           "The selected invocation must explicitly record no cancellation request")
     times = [job.get("started_at"), receipt["recorded_at"], job.get("finished_at"), snapshot.get("observed_at")]
+    if scheduled:
+        times.pop()  # The compute node recorded the others; this one comes from another host's clock.
     valid_times = all(_timestamp(value) for value in times)
     check("timestamps", valid_times if all(value is not None for value in times) else None,
           "Start, receipt, finish and snapshot observations require finite numeric timestamps")
@@ -345,7 +370,9 @@ def _inspect_queue(snapshot, job, root, expected_target, result, check, require_
         differences = []
         live = result["live_queue"] = {"status": "MATCH", "differences": differences}
         try:
-            current, control, actual = read_job_with_identity_retry(Store(root), job["id"])
+            # The owner that the snapshot names must be the one the queue itself records.
+            owner = declared.get("scheduler") if isinstance(declared, dict) else None
+            current, control, actual = read_job_with_identity_retry(Store(root, scheduler=owner), job["id"])
         except JobObservationUnavailable as exc:
             unavailable = True
             live.update(status="UNAVAILABLE", reason=str(exc))
@@ -439,7 +466,7 @@ def inspect_execution(snapshot_path, receipt_path, *, job_id, attempt_id, run_di
 
 
 def inspect_execution_snapshot(snapshot, receipt_path, *, job_id, attempt_id, run_directory,
-                               runner_record=None, native_sources=(), expected_target=None):
+                               runner_record=None, native_sources=(), expected_target=None, reviewing=False):
     """Inspect a captured native snapshot without writing an export or queue file.
 
     Its canonical digest is an in-memory observation identity, never a fabricated
@@ -448,7 +475,7 @@ def inspect_execution_snapshot(snapshot, receipt_path, *, job_id, attempt_id, ru
     return _inspect_execution(None, receipt_path, job_id=job_id, attempt_id=attempt_id,
                               run_directory=run_directory, runner_record=runner_record,
                               native_sources=native_sources, expected_target=expected_target,
-                              snapshot_document=snapshot)
+                              snapshot_document=snapshot, reviewing=reviewing)
 
 
 ARTIFACT_ROLES = frozenset({"energy:free_energy", "energy:without_entropy",

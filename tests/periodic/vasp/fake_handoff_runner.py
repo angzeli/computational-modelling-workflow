@@ -50,7 +50,7 @@ def main():
     lines += [f"status: {code}", f"child_status: {code}",
               "reason: " + ("completed" if code == 0 else "child failure"),
               "start_utc: " + started, "end_utc: " + now(),
-              "advance_stop: not reached", f"launcher_status: {code}", "state: FINISHED"]
+              "advance_stop: " + payload.get("advance_stop", "not reached"), f"launcher_status: {code}", "state: FINISHED"]
     (output / "RUN_METADATA.txt").write_text("\n".join(lines) + "\n")
     return code
 

@@ -799,7 +799,8 @@ class NodesApp(NodeViews, NodeCatalogue, NavigationApp):
         else:
             self.query_one('#progress', Static).display = False
         keys = (['H Release'] if job['status'] == 'Hold' else []) + (
-            ['X Cancel'] if job['status'] not in TERMINAL else [])
+            ['X Cancel'] if job['status'] not in TERMINAL else []) + (
+            ['R Review'] if self.offers(owner, 'review.preview') else [])
         self.query_one('#shortcuts', Static).update(' · '.join([*keys, 'Q Detach']) if lane.fresh(now)
                                                     else 'Owner commands disabled until fresh status · Q Detach')
 

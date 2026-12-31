@@ -737,6 +737,11 @@ exec {shlex.join(local_sftp_command(self))}
         found = answer('request', request_id)['result']
         self.assertEqual((found['request']['result']['launch_status'], found['current']['status']), ('UNCONFIRMED', 'Cancelled'))
         self.assertEqual(len(cluster.jobs()), 1)
+        # A review runs on the node and answers through the same session.
+        code, output = self.jobs('review', job, '--inspect', '--json')
+        self.assertEqual((code, json.loads(output)['status']), (0, 'COMPLETE'), output)
+        operational = next(item for item in json.loads(output)['domains'] if item['name'] == 'operational')
+        self.assertNotIn(operational['status'], ('PASS', 'NOT ASSESSED'), output)
         # Its log comes back through the same session, and the copy made for that is gone again.
         log = Path(row['logs']['stdout'])
         location, = (item['location_id'] for item in answer('files', job, '--json')['result']['locations']
@@ -827,6 +832,10 @@ class FakeSchedulerBackend:
                 'kind': 'directory', 'accessibility': 'AVAILABLE', 'storage_id': 'home-storage', 'detail': ''}]}
         if operation == 'history.release':
             return {'released': True}
+        if operation == 'review.preview':
+            job = next(job for job in self.jobs if job['target'] == target)
+            from tests.jobs.test_review_ui import review
+            return {'review': encode_typed(review({**job, **target}, self.node_id, self.queue_id))}
         snapshot = electronic_example()
         context = replace(snapshot.context, job_id=target['job_id'], attempt_id=target['attempt_id'])
         result = {'snapshot': encode_typed(replace(snapshot, context=context))}
@@ -1214,6 +1223,7 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_started_vasp_job_shows_its_progress_and_files(self):
         from textual.widgets import Button
         from cmw.jobs.history_ui import ProgressHistory
+        from cmw.jobs.review_ui import ReviewScreen
         from cmw.nodes.portal_views import NodeFiles
         cluster = FakeSchedulerBackend(scheduler_report()).submitting(*SUBMITTED).observing(2)
         app = NodesApp({'cluster': cluster})
@@ -1243,6 +1253,14 @@ class SchedulerPortalRenderTests(unittest.IsolatedAsyncioTestCase):
             app.action_history()
             await self.until(pilot, lambda: isinstance(app.screen, ProgressHistory) and app.screen.page is not None)
             self.assertEqual([entry.native_label for entry in app.screen.page.entries], ['invented evaluation'])
+            await app.pop_screen()
+            cluster.operations.append('review.preview')  # As a current endpoint does.
+            app.lanes['cluster'].operations |= {'review.preview'}
+            app.render_state()
+            self.assertEqual(text('#shortcuts'), 'X Cancel · R Review · Q Detach')
+            await pilot.press('r')
+            await self.until(pilot, lambda: isinstance(app.screen, ReviewScreen) and app.screen.record is not None)
+            self.assertEqual((app.screen.record.status, app.screen.record.job_id), ('PREVIEW', cluster.jobs[2]['id']))
             await app.pop_screen()
             app.select(own[0])  # Held: it has written nothing, so nothing is shown or asked.
             app.render_state()

@@ -19,9 +19,9 @@ from cmw.jobs.source_selection import inspect_selection, validate_selection, act
 from cmw.progress.models import SourceDescriptor
 from cmw.progress.service import ObservationService
 from .codec import encode_typed, decode_typed
-from .job_reads import (BackendError, JobReads, _digest, _integer, _params,
+from .job_reads import (REVIEW_CAPABILITY, BackendError, JobReads, _digest, _integer, _params,
                         job_revision, queue_revision)  # noqa: F401 - job_revision stays importable here
-from .protocol import is_mutation, identifier
+from .protocol import is_mutation
 
 
 OPERATIONS = frozenset({'capabilities', 'status', 'lookup', 'show', 'observe',
@@ -227,31 +227,6 @@ class LocalBackend(JobReads):
         self.observer.retain(())
         return {'cleared': True}
 
-    def _review(self, operation, params, job, request_id):
-        if self._review_service is None:
-            from cmw.jobs.review import ReviewService
-            self._review_service = ReviewService(self.store, origin={
-                'node_id': self.config['node_id'], 'queue_id': self.queue['queue_id'],
-                'host_id': self.config['host_id'], 'runtime_id': self.config['runtime']['fingerprint']})
-        options = {'expected_attempt_id': job['attempt_id']}
-        if operation == 'review.preview':
-            _params(params)
-            review = self._review_service.preview(job['id'], **options)
-        elif operation == 'review.start':
-            _params(params, ('options',), ('options',))
-            if type(params['options']) is not dict:
-                raise BackendError('INVALID_PARAMS', 'Review options must be an object')
-            identifier(request_id, 'review request ID')
-            review = self._review_service.start(job['id'], params['options'], request_id, **options)
-        else:
-            _params(params, ('review_id',), ('review_id',))
-            identifier(params['review_id'], 'review handle')
-            method = self._review_service.poll if operation == 'review.poll' else self._review_service.cancel
-            review = method(job['id'], params['review_id'], **options)
-        if (review.node_id, review.queue_id, review.job_id, review.attempt_id) != self._key(job):
-            raise BackendError('WRONG_TARGET', 'Review result belongs to another selected attempt')
-        return {'review': encode_typed(review)}
-
     def _selected(self, operation, params, job):
         if operation == 'show':
             _params(params)
@@ -353,7 +328,7 @@ class LocalBackend(JobReads):
                               'convergence_study': {'schema': 1, 'model': 'StudyResult', 'engine': 'VASP', 'max_cases': 64},
                               'successor_planner': {'schema': 1, 'model': 'SuccessorResult', 'geometry_only': True},
                               'research_catalogue': {'schema': 1, 'query': 'CatalogueQuery', 'page': 'CataloguePage', 'record': 'CatalogueRecord'},
-                              'result_review': {'schema': 1, 'async': True, 'model': 'ReviewRecord'},
+                              'result_review': dict(REVIEW_CAPABILITY),
                               'doctor': {'schema': 1, 'operation': 'doctor.inspect'},
                               'native_manifests': deepcopy(NATIVE_CAPABILITY),
                               'mutations_supported': True, 'observer_session': self.session_id}

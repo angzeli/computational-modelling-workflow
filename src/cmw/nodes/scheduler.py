@@ -30,7 +30,7 @@ from uuid import uuid4
 
 from cmw.jobs.store import JobsError, Store, TERMINAL
 from .contracts import SCHEDULER_POLL_BOUNDS, scheduler_poll_interval
-from .job_reads import JobReads, _digest, _params, queue_revision
+from .job_reads import REVIEW_CAPABILITY, JobReads, _digest, _params, queue_revision
 from .protocol import NodeError, is_mutation
 from .scheduler_report import PHASES, QUALIFICATION
 
@@ -43,7 +43,8 @@ CONTROLS = ('control.preview', 'control')
 # Read from the job's own files on the shared filesystem; PBS is not asked (#81 Phase 3).
 OBSERVED = ('progress', 'history', 'history.release', 'locations')
 FETCH = ('fetch.prepare', 'fetch.complete')
-SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *OBSERVED, *FETCH, *SUBMISSION, *CONTROLS)
+REVIEW = ('review.preview', 'review.start', 'review.poll', 'review.cancel')
+SUBMIT_OPERATIONS = (*OPERATIONS, 'lookup', 'show', 'logs', *OBSERVED, *REVIEW, *FETCH, *SUBMISSION, *CONTROLS)
 # Reads that first bring released jobs up to date with PBS, at most once per poll interval (S13).
 RECONCILED = frozenset({'capabilities', 'status', 'lookup', 'show'})
 DEFAULT_POLL_INTERVAL = SCHEDULER_POLL_BOUNDS[0]
@@ -471,8 +472,8 @@ class SchedulerBackend(JobReads):
         return {'queue': deepcopy(self.queue), 'readiness': deepcopy(self.readiness),
                 'operations': list(SUBMIT_OPERATIONS if self.submitting else OPERATIONS), 'scheduler': capability,
                 'mutations_supported': self.submitting, 'observer_session': self.session_id,
-                **({'reconciliation': deepcopy(self.reconciliation), 'native_manifests': native}
-                   if self.submitting else {})}
+                **({'reconciliation': deepcopy(self.reconciliation), 'native_manifests': native,
+                    'result_review': dict(REVIEW_CAPABILITY)} if self.submitting else {})}
 
     def _dispatch(self, operation, params, target, request_id):
         if operation in ('show', 'logs'):
@@ -483,6 +484,10 @@ class SchedulerBackend(JobReads):
             return self._logs(params, job)
         if operation in OBSERVED:
             result = self._observed(operation, params, self._job(target))
+            self._job(target)
+            return result
+        if operation in REVIEW:
+            result = self._review(operation, params, self._job(target), request_id)
             self._job(target)
             return result
         if operation in FETCH:
@@ -553,3 +558,5 @@ class SchedulerBackend(JobReads):
         self._closed = True
         if self._observer is not None:
             self._observer.close()
+        if self._review_service is not None:
+            self._review_service.close()

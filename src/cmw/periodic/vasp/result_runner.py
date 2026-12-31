@@ -11,7 +11,7 @@ same record (backend_evidence.py); they are accepted only for that argv.
 
 CMW's own cluster runner (scripts/pbs/run-vasp.sh, #81) writes the same record
 with more keys. ``--mpi-mode pbs`` marks its invocation, whose options have
-their own validator. Nothing here inspects or finalizes its results yet.
+their own validator. Its results can be reviewed, not finalized.
 """
 from __future__ import annotations
 
@@ -287,6 +287,27 @@ def _parse_record(content, allowed_keys):
     return values, positions, staged
 
 
+def completed(values, positions, line_count):
+    """``(scalar, (start, running, finished))`` of a record whose payload and launcher both ended successfully."""
+    scalar = {key: entries[0] for key, entries in values.items() if key not in _REPEATED}
+    _require(values.get("state") == ["STAGING", "RUNNING", "FINISHED"]
+             and positions["state"][0] == 0 and positions["state"][-1] == line_count - 1,
+             "Expected one complete ordered STAGING/RUNNING/FINISHED lifecycle")
+    start, running, finished = positions["state"]
+    _require(values.get("child_status") == ["NOT STARTED", "0"]
+             and start < positions["child_status"][0] < running
+             and running < positions["child_status"][1] < finished,
+             "Expected one not-started then successful child status")
+    for key in ("start_utc", "end_utc"):
+        _require(key in positions and running < positions[key][0] < finished,
+                 "Runner completion times must occur in the terminal record block")
+    for key, expected in (("status", "0"), ("launcher_status", "0"), ("reason", "completed"),
+                          ("advance_stop", scalar.get("advance_stop"))):
+        _require(key in positions and scalar[key] == expected and running < positions[key][0] < finished,
+                 "Runner must complete successfully without a stop or timeout")
+    return scalar, (start, running, finished)
+
+
 def inspect_runner(declaration, job, receipt, run_directory, native_sources=()):
     """Read metadata and four runtime input identities; never retain their text."""
     result = {"valid": False, "facts": None, "sources": [], "error": None}
@@ -323,16 +344,7 @@ def inspect_runner(declaration, job, receipt, run_directory, native_sources=()):
         content, record = consume(path, "runner_record", text=True, max_bytes=64 * 1024)
         _require(record["sha256"] == declaration["sha256"], "Runner record differs from its declared identity")
         values, positions, staged = _parse_record(content, allowed_keys)
-        lines = content.splitlines()
-        scalar = {key: entries[0] for key, entries in values.items() if key not in _REPEATED}
-        _require(values.get("state") == ["STAGING", "RUNNING", "FINISHED"]
-                 and positions["state"][0] == 0 and positions["state"][-1] == len(lines) - 1,
-                 "Expected one complete ordered STAGING/RUNNING/FINISHED lifecycle")
-        start, running, finished = positions["state"]
-        _require(values.get("child_status") == ["NOT STARTED", "0"]
-                 and start < positions["child_status"][0] < running
-                 and running < positions["child_status"][1] < finished,
-                 "Expected one not-started then successful child status")
+        scalar, (start, running, finished) = completed(values, positions, len(content.splitlines()))
         _require(set(staged) == set(_INPUTS), "Exactly four staged input identities are required")
         _require(all(start < index < running for index in positions["staged_file"]),
                  "Input staging must precede payload execution")
@@ -340,9 +352,6 @@ def inspect_runner(declaration, job, receipt, run_directory, native_sources=()):
                     "requested_version", "original_incar_sha256", "effective_incar_sha256"):
             _require(key in positions and start < positions[key][0] < running,
                      "Runner staging identities must precede payload execution")
-        for key in ("start_utc", "end_utc"):
-            _require(key in positions and running < positions[key][0] < finished,
-                     "Runner completion times must occur in the terminal record block")
         _require(scalar.get("source") == str(source) and scalar.get("output") == str(output),
                  "Metadata source/output must match the exact Jobs argv paths")
         _require(scalar.get("managed_foreground") == "True" and scalar.get("restart_requested") == "none"
@@ -351,10 +360,6 @@ def inspect_runner(declaration, job, receipt, run_directory, native_sources=()):
         advance_stop = scalar.get("advance_stop")
         _require(advance_stop == "not reached" or (advance_stop == "disabled" and stop_budget == 0),
                  "Runner advance stop must be unreached, or disabled by explicit zero budget")
-        for key, expected in (("status", "0"), ("launcher_status", "0"), ("reason", "completed"),
-                              ("advance_stop", advance_stop)):
-            _require(scalar.get(key) == expected and running < positions[key][0] < finished,
-                     "Runner must complete successfully without a stop or timeout")
         times = {key: _timestamp(scalar.get(key)) for key in ("staging_start_utc", "start_utc", "end_utc")}
         chain = [job.get("started_at"), times["staging_start_utc"], times["start_utc"],
                  times["end_utc"], receipt.get("recorded_at"), job.get("finished_at")]
