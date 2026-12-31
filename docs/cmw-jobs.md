@@ -1251,8 +1251,8 @@ cancellation path still requires confirmed reap/absence and does not invent a
 payload receipt or a RELEASE.
 
 These retries belong to the original worker. Worker death, restart recovery,
-durable completion records and release acknowledgement are not implemented by
-this change; see post-cutover [issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23).
+durable completion records and release acknowledgement are not implemented; that
+proposal was closed as not planned in [issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23).
 
 ### Process domain never observed
 
@@ -1281,9 +1281,9 @@ Fast controlled commands, smoke fixtures, quick ORCA failures and short serial
 jobs are realistic examples. Long ORCA/VASP computations are normally observed
 early, but early launch failures can still fit the window. The same constraint
 applies to any enrolled VASP controlled runner; ordinary uncoordinated/raw-shell
-workers do not use this coordinated-domain gate. The guaranteed-first-census
-handshake is [post-cutover issue #24](https://github.com/angzeli/computational-modelling-workflow/issues/24),
-linked to [durable completion, #23](https://github.com/angzeli/computational-modelling-workflow/issues/23).
+workers do not use this coordinated-domain gate. A guaranteed-first-census
+handshake was closed as not planned in [issue #24](https://github.com/angzeli/computational-modelling-workflow/issues/24),
+like [durable completion, #23](https://github.com/angzeli/computational-modelling-workflow/issues/23).
 
 #### Operator procedure for the never-observed-domain hold
 

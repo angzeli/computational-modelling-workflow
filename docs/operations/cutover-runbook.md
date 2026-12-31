@@ -751,6 +751,9 @@ do not remove its ownership evidence to make cleanup appear successful.
 
 ## 10. Deliberately deferred work
 
+Reviewed on 15 November 2026: #23, #24 and #36 were closed as not planned, and #38
+as completed.
+
 * [Issue #23](https://github.com/angzeli/computational-modelling-workflow/issues/23):
   durable completion proposal; do not infer crash recovery from in-memory retries.
 * [Issue #24](https://github.com/angzeli/computational-modelling-workflow/issues/24):
