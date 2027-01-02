@@ -36,6 +36,8 @@ MAX_MANIFEST_BYTES = 128 * 1024
 _SPACE_MARGIN = 16 * 1024**2
 _FILE_FIELDS = {'path', 'role', 'bytes', 'sha256', 'origin', 'mode'}
 _MANIFEST_FIELDS = {'schema', 'node_id', 'queue_id', 'files', 'potcar_authorized'}
+# A file the node copies from a finished job itself (#81); it is never uploaded.
+_PARENT_ORIGIN = re.compile(r'attempt:[0-9a-f]{32}/CONTCAR')
 _FORBIDDEN_NAMES = {'vasp_std', 'vasp_gam', 'vasp_ncl', 'orca', 'multiwfn',
                     'id_rsa', 'id_ed25519', 'authorized_keys', 'known_hosts'}
 
@@ -76,8 +78,10 @@ def normalize_manifest(value):
         if folded in names or any(folded.startswith(old + '/') or old.startswith(folded + '/') for old in names):
             _error('INVALID_MANIFEST', 'Duplicate, case-folded or file/directory destinations are ambiguous')
         names.add(folded)
-        if not isinstance(item['role'], str) or item['role'] not in {'input', 'support', 'potcar'}:
-            _error('INVALID_MANIFEST', 'Only input, support and explicitly authorized potcar roles are supported')
+        if not isinstance(item['role'], str) or item['role'] not in {'input', 'support', 'potcar', 'parent'}:
+            _error('INVALID_MANIFEST', 'Only input, support, parent and explicitly authorized potcar roles are supported')
+        if item['role'] == 'parent' and (item['path'] != 'inputs/POSCAR' or _PARENT_ORIGIN.fullmatch(str(item['origin'])) is None):
+            _error('INVALID_MANIFEST', 'Only the last structure of a finished job can come from that job')
         if (item['role'] == 'support') != (path.parts[0] == 'support'):
             _error('INVALID_MANIFEST', 'Supporting files must be separate from the input bundle')
         if type(item['mode']) is not int or item['mode'] not in ({0o600, 0o700} if item['role'] == 'support' else {0o600}):
@@ -105,6 +109,11 @@ def normalize_manifest(value):
     if len(canonical_json_bytes(result)) > MAX_MANIFEST_BYTES:
         _error('TRANSFER_LIMIT', 'Transfer manifest exceeds 128 KiB')
     return result
+
+
+def _uploads(files):
+    """``(flat name, file)`` of every file that the frontend sends, in manifest order."""
+    return [(f'{index:04d}.bin', file) for index, file in enumerate(files) if file['role'] != 'parent']
 
 
 def manifest_digest(manifest):
@@ -252,16 +261,23 @@ def inspect_local_bundle(selections, *, node_id, queue_id, potcar_authorized=Fal
     return normalize_manifest({**probe, 'files': files})
 
 
-def prepare_local_bundle(spool, selections, *, node_id, queue_id, potcar_authorized=False):
-    """Copy explicit stable source versions to a new private flat upload spool."""
+def prepare_local_bundle(spool, selections, *, node_id, queue_id, potcar_authorized=False, parent_files=()):
+    """Copy explicit stable source versions to a new private flat upload spool.
+
+    ``parent_files`` are complete manifest entries of files that the node copies itself.
+    """
     prepared, probe = _selected_files(selections, node_id=node_id, queue_id=queue_id, potcar_authorized=potcar_authorized)
+    normalize_manifest({**probe, 'files': [*probe['files'], *parent_files]})
     spool = Path(spool)
     if not spool.is_absolute() or spool != spool.resolve():
         _error('UNSAFE_TRANSFER_PATH', 'Spool must be a new canonical absolute directory')
     _direct(spool.parent, directory=True)
     spool.mkdir(mode=0o700)
     sources, files = [], []
-    for index, item in enumerate(sorted(prepared, key=lambda item: item['path'])):
+    for index, item in enumerate(sorted([*prepared, *parent_files], key=lambda item: item['path'])):
+        if item['role'] == 'parent':
+            files.append(dict(item))
+            continue
         flat = f'{index:04d}.bin'
         observed = _scan_file(item['source'], destination=spool / flat)
         files.append({**{key: value for key, value in item.items() if key != 'source'},
@@ -283,11 +299,11 @@ def _spool(spool):
     manifest = normalize_manifest(record['manifest'])
     if manifest_digest(manifest) != record['manifest_digest'] or _directory_id(spool) != record['spool_identity']:
         _error('SOURCE_CHANGED', 'Local spool identity changed')
-    if not isinstance(record['sources'], list) or len(record['sources']) != len(manifest['files']):
+    uploads = _uploads(manifest['files'])
+    if not isinstance(record['sources'], list) or len(record['sources']) != len(uploads):
         _error('INVALID_TRANSFER_RECORD', 'Spool source list is inconsistent')
     expected_names = {'spool.json'}
-    for index, (file, source) in enumerate(zip(manifest['files'], record['sources'])):
-        flat = f'{index:04d}.bin'
+    for (flat, file), source in zip(uploads, record['sources']):
         if set(source) != {'source', 'identity', 'flat'} or source['flat'] != flat:
             _error('INVALID_TRANSFER_RECORD', 'Malformed spool source identity')
         original = _direct(source['source'])
@@ -523,7 +539,8 @@ def _promote(candidate, target, kind):
         os.rename(candidate, target)
 
 
-def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
+def publish_transfer(config, storage_alias, request_id, digest, *, parent_source=None, _fault=None):
+    """Verify and publish one bundle. ``parent_source`` maps a parent's entry to the node's own file."""
     root, kind = _layout(config, storage_alias), _identity_kind(config)
     if root is None:
         _error('TRANSFER_NOT_FOUND', 'Begin this request before publication')
@@ -545,8 +562,13 @@ def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
             return _receipt(record)
         upload, _ = _incoming(record, kind)
         files = record['manifest']['files']
-        if {path.name for path in upload.iterdir()} != {f'{index:04d}.bin' for index in range(len(files))}:
+        uploads = {file['path']: upload / name for name, file in _uploads(files)}
+        if {path.name for path in upload.iterdir()} != {path.name for path in uploads.values()}:
             _error('INCOMPLETE_TRANSFER', 'Uploaded files are incomplete or contain unexpected entries')
+        parents = [file for file in files if file['role'] == 'parent']
+        if parents and parent_source is None:
+            _error('INVALID_MANIFEST', 'This node cannot copy files from a finished job')
+        uploads.update((file['path'], parent_source(file)) for file in parents)
         _space(root, record['manifest'])
         if len(record['candidates']) >= 8:
             _error('TRANSFER_RECOVERY_REQUIRED', 'Eight interrupted publication candidates retained; inspect owned staging before recovery')
@@ -555,10 +577,10 @@ def publish_transfer(config, storage_alias, request_id, digest, *, _fault=None):
         record['candidates'].append({'path': str(candidate), 'identity': _directory_id(candidate, kind)})
         record['status'] = 'PUBLISHING'
         _write_json(_record_path(root, request_id), record)
-        for index, file in enumerate(files):
+        for file in files:
             destination = candidate / file['path']
             destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _scan_file(upload / f'{index:04d}.bin', destination=destination, expected=file, mode=file['mode'])
+            _scan_file(uploads[file['path']], destination=destination, expected=file, mode=file['mode'])
         for directory in sorted((path for path in candidate.rglob('*') if path.is_dir()), reverse=True):
             _sync_directory(directory)
         _sync_directory(candidate)
@@ -653,8 +675,7 @@ def upload_local_bundle(spool, receipt):
     if _receipt(server) != receipt:
         _error('INVALID_RESPONSE', 'Local destination receipt changed')
     upload, _ = _incoming(server)
-    for index, file in enumerate(record['manifest']['files']):
-        name = f'{index:04d}.bin'
+    for name, file in _uploads(record['manifest']['files']):
         temporary = upload / ('.upload-' + uuid4().hex)
         try:
             _scan_file(spool / name, destination=temporary, expected=file)
@@ -811,8 +832,8 @@ def upload_sftp(connection, spool, receipt, *, _argv=None, _host_key=None, timeo
     """Upload only generated flat names through a separate installed SFTP channel."""
     spool, record = _spool(spool)
     _upload_receipt(record, receipt)
-    commands = [f'put {index:04d}.bin {sftp_quote(str(Path(receipt["incoming_path"]) / f"{index:04d}.bin"))}'
-                for index in range(len(record['manifest']['files']))]
+    commands = [f'put {name} {sftp_quote(str(Path(receipt["incoming_path"]) / name))}'
+                for name, _ in _uploads(record['manifest']['files'])]
     batch = ('\n'.join(commands) + '\nbye\n').encode()
     result = (sftp_batch(connection, batch, cwd=spool, timeout=timeout) if _argv is None
               else run_sftp(_argv, batch, cwd=spool, host_key=_host_key, timeout=timeout))

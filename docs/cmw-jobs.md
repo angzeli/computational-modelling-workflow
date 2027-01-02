@@ -654,13 +654,17 @@ cmw jobs --state OWNER_STATE --node mini submit --spec SPEC.json --manifest-proj
 - The owner then appends the `registration` receipt with the target node, queue, job and
   attempt. Retrying the same spec after a lost reply returns the same ID and attempt
   without new receipts.
-- VASP and Command only; restart files never travel (`--restart none`). Non-owner
+- VASP and Command only; restart files never travel (`--restart none`). On a PBS node they
+  can be [copied there](cmw-dual-node.md#continuing-a-finished-vasp-job). Non-owner
   frontends, `jobs --node … add --manifest-project`, and plain adds inside a replica's
   `jobs/` tree are refused.
 
 **PBS nodes (#81).** A `VASP` job on a [PBS node](cmw-dual-node.md#submitting-to-a-pbs-node)
-takes a manifest the same way. Its `state.json` differs in three points, because nothing of
-CMW's stays on a login node:
+takes a manifest the same way. If it continues a finished job with that job's WAVECAR or
+CHGCAR, `job.json` records their digests in `restart_inputs`, and as `parent` the finished
+job's manifest ID if it has one. If it takes only the structure, `parent` is null, and only
+the queue record names the finished job. Its `state.json` differs in three points, because
+nothing of CMW's stays on a login node:
 
 - A finished job is published when a frontend next asks for a status, one job per reply and
   the newest first. The same step repairs a file that is missing or behind the queue. A

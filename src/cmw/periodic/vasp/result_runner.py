@@ -120,15 +120,20 @@ def validate_cluster_argv(argv):
 
     ``--timeout`` is the job's whole walltime. ``--stop-before`` and
     ``--abort-before`` count back from its end, and zero disables either.
+    ``--restart-from`` names the folder of a finished job, and is there
+    exactly when ``--restart`` takes files from it.
     """
     _runner_command(argv)
     numbers = {"--ranks", "--ncore", "--kpar"}
     seconds = {"--timeout", "--stop-before", "--abort-before"}
     pairs = numbers | seconds | {"--input", "--output", "--binary", "--mpi-mode", "--restart"}
-    options = _runner_options(argv, pairs, {"--managed-foreground"})
-    _require(set(options) == pairs | {"--managed-foreground"}, "Runner invocation must explicitly record supported options")
-    _require(options["--mpi-mode"] == "pbs" and options["--restart"] == "none" and options["--binary"] in {"std", "gam"},
+    options = _runner_options(argv, pairs | {"--restart-from"}, {"--managed-foreground"})
+    carries = {"--restart-from"} if options.get("--restart", "none") != "none" else set()
+    _require(set(options) == pairs | carries | {"--managed-foreground"}, "Runner invocation must explicitly record supported options")
+    _require(options["--mpi-mode"] == "pbs" and options["--restart"] in RESTART_FILES and options["--binary"] in {"std", "gam"},
              "Unsupported cluster runner mode")
+    if carries:
+        options["--restart-from"] = _absolute(options["--restart-from"])
     for key in numbers:
         _require(re.fullmatch(r"[1-9][0-9]{0,5}", options[key]) is not None, "Invalid runner parallel count")
         options[key] = int(options[key])

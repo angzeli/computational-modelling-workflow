@@ -48,11 +48,12 @@ def _molecular_capability(backend, specification):
         raise NodeError('INCOMPATIBLE_ENGINE_SUBMISSION', 'The selected endpoint does not support the required molecular submission/source schema')
 
 
-def _require_cluster_inputs(specification):
+def _require_cluster_inputs(specification, structure=None):
     """Refuse VASP inputs that a PBS node would refuse, before anything is spooled or uploaded (#81).
 
     The node repeats this on the published files. A selection too malformed to
-    read here is left to the transfer's own checks.
+    read here is left to the transfer's own checks. ``structure`` describes the
+    last structure of the job this one continues, which stays on the node.
     """
     from .pbs_vasp import is_cluster_form, require_inputs
     options, resources = specification.get('vasp'), specification.get('resources')
@@ -62,7 +63,7 @@ def _require_cluster_inputs(specification):
     from .transfer import inspect_selected
     files = inspect_selected(specification['files'], 'inputs/', node_id=specification['node_id'],
                              queue_id=specification['queue_id'], potcar_authorized=specification.get('potcar_authorized', False))
-    require_inputs(files, resources, options)
+    require_inputs(files, resources, options, structure=structure)
 
 
 def check(backend, specification):
@@ -81,11 +82,12 @@ def check(backend, specification):
     return backend.call('submit.check', {'spec': normalize_spec(portable)})
 
 
-def prepare_submission(backend, specification, *, root=None):
+def prepare_submission(backend, specification, *, root=None, parent=None):
     """Persist ID, immutable local spool and semantic digest before any mutation.
 
     The frontend document selects individual source files. Only its normalized
-    manifest and portable references cross the endpoint boundary.
+    manifest and portable references cross the endpoint boundary. ``parent`` is the
+    node's description of the finished job this one continues.
     """
     if not isinstance(specification, dict) or 'manifest' in specification or 'files' not in specification:
         raise NodeError('INVALID_SUBMISSION', 'Frontend specification requires explicit files selections, not a supplied manifest')
@@ -107,11 +109,14 @@ def prepare_submission(backend, specification, *, root=None):
                 or record['spec']['request_id'] != specification['request_id']):
             raise NodeError('REQUEST_CONFLICT', 'Persisted request ID belongs to a different reviewed specification')
         return record, directory / 'spool'
-    _require_cluster_inputs(specification)
+    _require_cluster_inputs(specification, None if parent is None else parent['structure'])
+    from .continuation import structure_file
+    parent_files = () if parent is None else (structure_file(specification['continue_from']),)
     directory.mkdir(mode=0o700)
     portable = {key: value for key, value in specification.items() if key not in {'files', 'potcar_authorized'}}
     prepared = prepare_local_bundle(directory / 'spool', specification['files'], node_id=backend.node_id,
-                                    queue_id=backend.queue_id, potcar_authorized=specification.get('potcar_authorized', False))
+                                    queue_id=backend.queue_id, potcar_authorized=specification.get('potcar_authorized', False),
+                                    parent_files=parent_files)
     portable['manifest'] = prepared['manifest']
     portable = normalize_spec(portable)
     record = {'schema': 1, 'local_digest': local_digest, 'digest': submission_digest(portable), 'spec': portable}
@@ -132,15 +137,21 @@ def _native_owner(backend, specification, manifest_project, local_store):
     return begin_remote(local_store, manifest_project, identifier(specification.get('request_id'), 'request ID'))
 
 
-def submit(backend, specification, *, root=None, preview=False, manifest_project=None, local_store=None):
+def submit(backend, specification, *, root=None, preview=False, manifest_project=None, local_store=None,
+           continue_from=None, confirmed=False):
     _molecular_capability(backend, specification)
-    owner = None
+    owner, parent = None, None
+    if continue_from is not None:
+        from .continuation import resolve
+        specification, parent = resolve(backend, specification, continue_from, confirmed=confirmed or preview)
+    elif isinstance(specification, dict) and 'continue_from' in specification:
+        raise NodeError('INVALID_SUBMISSION', 'The job to continue from is added by --continue-from, not the specification')
     if manifest_project is not None:
         if preview:
             raise NodeError('INVALID_SUBMISSION', 'Native submission has no preview: it would reserve a permanent ID')
         owner = _native_owner(backend, specification, manifest_project, local_store)
         specification = {**specification, 'native': owner['native']}
-    record, spool = prepare_submission(backend, specification, root=root)
+    record, spool = prepare_submission(backend, specification, root=root, parent=parent)
     spec = record['spec']
     request_id = spec['request_id']
     if not preview:
@@ -160,13 +171,17 @@ def submit(backend, specification, *, root=None, preview=False, manifest_project
         dispatch = backend.call('status')['result']['state']['controller']['dispatch']
         planned['result']['dispatch_intent'] = dispatch
         planned['result']['client_request_record'] = str(spool.parent / 'request.json')
+        if parent is not None:
+            from .continuation import summary
+            planned['result']['continues_from'] = summary(parent, spec['vasp']['restart'])
         return planned
     params = {'spec': spec}
     if owner is not None:
         # Anchored before any destination mutation; a later refusal burns the ID.
         from cmw.jobs.manifests import anchor_remote
         params['job_manifest'], raw = anchor_remote(owner, request=request_id, spec=spec,
-                                                    plan=planned['result'], spool=spool)
+                                                    plan=planned['result'], spool=spool,
+                                                    species=None if parent is None else parent['structure']['species'])
     transfer = backend.call('transfer.begin', {'storage': spec['storage'], 'request_id': request_id,
                                               'manifest': spec['manifest']})['result']
     if transfer['status'] != 'PUBLISHED':

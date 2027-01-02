@@ -134,7 +134,8 @@ def handle(args):
                 from cmw.jobs.store import Store
                 local_store = Store(args.state)
             envelope = submit(backend, _read_spec(args.spec), root=args.nodes_config, preview=args.preview,
-                              manifest_project=args.manifest_project, local_store=local_store)
+                              manifest_project=args.manifest_project, local_store=local_store,
+                              continue_from=args.continue_from, confirmed=args.yes)
         elif operation == 'request':
             envelope = backend.call('request', {'request_id': args.request_id})
         elif operation == 'status':

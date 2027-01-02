@@ -220,7 +220,7 @@ needs. No value has a default except `max_ranks` (`max_cpus`), `max_nodes` (1) a
 ### Submitting to a PBS node
 
 A submitting node's endpoint also answers `lookup`, `show`, `logs`, `progress`,
-`history`, `locations`, `request`, `submit.check`, `submit.preview`, `submit`, the
+`history`, `locations`, `request`, `submit.parent`, `submit.check`, `submit.preview`, `submit`, the
 `transfer`, `fetch` and `review` operations, and `control.preview` and `control` for
 release and cancel. All others stay `UNSUPPORTED_OPERATION`. Submission is the [reviewed held
 submission](#reviewed-held-submission) every node uses, with these differences:
@@ -263,8 +263,8 @@ A VASP job takes the four input files and these settings:
   INCAR and never switches the binary.
 - These rules and the existing [four-file check](#reviewed-held-submission) run on the
   frontend before anything is copied or uploaded, and again on the node before the job
-  is registered. The four-file check does not accept restarts (`ISTART`, `ICHARG`), and
-  accepts relaxations with `ISIF` 2 or 3.
+  is registered. The four-file check accepts restarts (`ISTART`, `ICHARG`) only for a job
+  that [continues another](#continuing-a-finished-vasp-job), and relaxations with `ISIF` 2 or 3.
 - The preview's `scheduler_request` is exactly what release will ask PBS for.
 
 **Free space.** `submit --preview`, `release --preview`, `status` and the portal lane show
@@ -318,6 +318,47 @@ under the request's lock instead.
 
 The one frontend that submits registers its connection with `"read_only": false`.
 Any other frontend keeps `true`.
+
+### Continuing a finished VASP job
+
+A new job can start from a finished VASP job in the same queue: from its last structure,
+and if you want from its WAVECAR and CHGCAR. These files are copied on the cluster and never
+pass through the Mac.
+
+```bash
+cmw jobs --node ALIAS submit --spec next.json --manifest-project ROOT --continue-from J12
+```
+
+`J12` is the queue's number, as `status` lists it, not the manifest ID. CMW answers with the
+job's name, its manifest ID, its binary and what would be carried over, and does nothing else.
+Repeat the command with `--yes` if that is the right job. `--preview` needs no `--yes`.
+
+The specification is that of any VASP job, with two differences: `files` has no
+`inputs/POSCAR`, and `vasp.restart` says what to carry over.
+
+| `vasp.restart` | The new job starts from | `ISTART` in INCAR | `ICHARG` in INCAR |
+|---|---|---|---|
+| `none` | the last structure | 0, or left out | 2, or left out |
+| `wavecar` | structure and WAVECAR | 1 or 2, or left out | 0 or 2, or left out |
+| `chgcar` | structure and CHGCAR | 0, or left out | 1 |
+| `both` | structure, WAVECAR and CHGCAR | 1 or 2, or left out | 1 |
+
+- CMW never edits the INCAR. Other values are refused before the upload, and the message
+  names the line to change.
+- The earlier job must be `Done`. That includes a job that its own timer stopped before the
+  walltime. A failed or cancelled job does not qualify, because its files may be incomplete.
+- Its runner must have recorded a hash of each file that is carried over. The runner skips
+  this when too little walltime is left; the refusal then says so.
+- WAVECAR needs the binary that wrote it, `std` or `gam`. CHGCAR and the structure do not.
+- CONTCAR becomes the new job's POSCAR when the upload is published. WAVECAR and CHGCAR are
+  copied by the new job on its compute node, within its walltime. Each copy must have the
+  recorded hash; if one does not, the job fails before VASP starts and the copy is removed.
+- The copies count towards your quota. The earlier job's files are only read. Keep them until
+  the new job has started: release is refused if WAVECAR or CHGCAR has changed or is gone.
+- VASP replaces the copies when it writes its own files. With `LWAVE = .FALSE.` or
+  `LCHARG = .FALSE.` the copy stays, and is then recorded as the new job's file.
+- The new job's queue record always names the earlier one. Its manifest names a `parent`
+  only if WAVECAR or CHGCAR was carried over and the earlier job has a manifest.
 
 ### Releasing and cancelling PBS jobs
 

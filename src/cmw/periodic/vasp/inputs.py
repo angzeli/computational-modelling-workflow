@@ -11,7 +11,7 @@ import math
 import json
 from pathlib import Path
 import re
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from cmw.structure.xyz import ELEMENTS
 from cmw.core.preparation_publication import content_identity, inspect_publication
@@ -368,7 +368,22 @@ def parse_kpoints_path(text: str) -> dict:
             "segments": [points[index:index + 2] for index in range(0, len(points), 2)]}
 
 
-def _cross_checks(inputs: dict, findings: list) -> None:
+def restart_conflicts(settings: Mapping[str, object], carried: Sequence[str]) -> list[str]:
+    """Where ISTART and ICHARG do not fit the files a run starts from; each problem names the line to change.
+
+    Without an ISTART line VASP reads a WAVECAR that is there. Without an ICHARG line it never reads CHGCAR.
+    """
+    with_waves, with_density = "WAVECAR" in carried, "CHGCAR" in carried
+    rules = (("ISTART", "WAVECAR", with_waves, (None, 1, 2) if with_waves else (None, 0)),
+             ("ICHARG", "CHGCAR", with_density, (1,) if with_density else (None, 0, 2) if with_waves else (None, 2)))
+    return [(f"INCAR has {tag} = {settings[tag]}" if tag in settings else f"INCAR has no {tag} line")
+            + f"; {'with' if present else 'without'} a carried {name} it must be "
+            + " or ".join(str(value) for value in allowed if value is not None)
+            + (", or left out" if None in allowed else "")
+            for tag, name, present, allowed in rules if settings.get(tag) not in allowed]
+
+
+def _cross_checks(inputs: dict, findings: list, carried: Sequence[str] | None = None) -> None:
     settings = inputs.get("INCAR", {}).get("settings", {})
     structure = inputs.get("POSCAR", {})
     if settings.get("LNONCOLLINEAR") or settings.get("LSORBIT"):
@@ -395,14 +410,22 @@ def _cross_checks(inputs: dict, findings: list) -> None:
             findings.append(finding("incar.cell_relaxation_unassessed", "unassessed", "INCAR", "The cell changes: Pulay stress and whether ENCUT and the k-point mesh suit the final cell are not assessed"))
     elif "NSW" not in settings:
         findings.append(finding("incar.calculation_mode_unassessed", "unassessed", "INCAR", "Calculation mode is not explicitly established; defaults are not invented"))
-    if settings.get("ISTART", 0) != 0 or settings.get("ICHARG", 2) != 2:
+    if carried is not None:
+        findings.extend(finding("incar.restart_conflict", "error", "INCAR", message) for message in restart_conflicts(settings, carried))
+    elif settings.get("ISTART", 0) != 0 or settings.get("ICHARG", 2) != 2:
         findings.append(finding("incar.restart", "unsupported", "INCAR", "Electronic restart and frozen-density assumptions are outside this four-file checker", ISTART=settings.get("ISTART"), ICHARG=settings.get("ICHARG")))
     elif "ISTART" not in settings or "ICHARG" not in settings:
         findings.append(finding("incar.initialization_unassessed", "unassessed", "INCAR", "Fresh initialization is not fully explicit"))
 
 
-def check_input_bytes(files: Mapping[str, bytes], expected_selection: dict | None = None) -> dict:
-    """Check supplied immutable input bytes without reading or writing files."""
+def check_input_bytes(files: Mapping[str, bytes], expected_selection: dict | None = None, *,
+                      carried: Sequence[str] | None = None, poscar: dict | None = None) -> dict:
+    """Check supplied immutable input bytes without reading or writing files.
+
+    ``carried`` names the restart files of a run that continues another, and is None for any other
+    run. ``poscar`` gives the species, counts and atom count of a POSCAR that is checked elsewhere,
+    so its bytes are not needed here.
+    """
     result = {"schema_version": 1, "findings": [], "inputs": {}, "identities": {}}
     findings, inputs = result["findings"], result["inputs"]
     if expected_selection is not None and (
@@ -416,6 +439,9 @@ def check_input_bytes(files: Mapping[str, bytes], expected_selection: dict | Non
         findings.append(finding("selection.specification", "error", "POTCAR", "Expected selection must be a requirements object or structured ordered selection record"))
         expected_selection = None
     for name in INPUT_NAMES:
+        if name == "POSCAR" and poscar is not None:
+            inputs[name] = poscar
+            continue
         if name not in files:
             findings.append(finding("bundle.missing_input", "error", name, "Required input is missing"))
             continue
@@ -443,7 +469,7 @@ def check_input_bytes(files: Mapping[str, bytes], expected_selection: dict | Non
         findings.append(finding("selection.unassessed", "unassessed", "POTCAR", "No expected selection or comparability requirements supplied; element matching is not exact selection verification"))
     elif "datasets" in expected_selection:
         _check_selection(expected_selection, inputs.get("POTCAR", {}), files.get("POTCAR"), findings)
-    _cross_checks(inputs, findings)
+    _cross_checks(inputs, findings, carried)
     findings.append(finding("scientific_validity.unassessed", "unassessed", "bundle", "Physical model, convergence, runtime compatibility and scientific suitability are not assessed"))
     return _finish(result)
 
@@ -467,7 +493,7 @@ def _check_selection(expected: dict, potcar: dict, data: bytes | None, findings:
 
 
 def check_inputs(directory: str | Path, record_path: str | Path | None = None,
-                 expected_selection: dict | None = None) -> dict:
+                 expected_selection: dict | None = None, *, carried: Sequence[str] | None = None) -> dict:
     """Read exactly the requested inputs; an external record is optional."""
     directory = Path(directory).expanduser().absolute()
     files, read_findings = {}, []
@@ -497,7 +523,7 @@ def check_inputs(directory: str | Path, record_path: str | Path | None = None,
         except (OSError, ValueError, RuntimeError) as error:
             read_findings.append(finding("record.schema", "error", "record", str(error)))
             record = None
-    result = check_input_bytes(files, expected_selection)
+    result = check_input_bytes(files, expected_selection, carried=carried)
     symlink_names = {item["scope"] for item in read_findings if item["code"] == "bundle.symlink"}
     result["findings"] = [item for item in result["findings"] if not (item["code"] == "bundle.missing_input" and item["scope"] in symlink_names)]
     result["directory"] = str(directory)

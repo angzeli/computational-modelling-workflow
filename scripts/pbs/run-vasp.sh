@@ -45,7 +45,7 @@ refuse() {
 # Python, and none of CMW's reaches VASP.
 launch() {
   local name path missing version
-  unset PYTHONPATH PYTHON_BIN PYTHONDONTWRITEBYTECODE CMW_VASP_SITE
+  unset PYTHONPATH PYTHON_BIN PYTHONDONTWRITEBYTECODE CMW_VASP_SITE CMW_VASP_PARENT
   set +u # Module systems read variables that may be unset.
   . "$module_init" # Its status says little: working init files can end with a failed test.
   command -v module >/dev/null || refuse 'The module system could not be initialized'

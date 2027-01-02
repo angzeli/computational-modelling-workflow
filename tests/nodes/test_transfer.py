@@ -139,6 +139,37 @@ class TransferTests(unittest.TestCase):
         self.assertEqual({p.name for p in (Path(result['published_root']) / 'inputs').iterdir()},
                          {'INCAR', 'KPOINTS', 'POSCAR', 'POTCAR'})
 
+    def test_a_file_of_a_finished_job_is_copied_by_the_node_and_never_uploaded(self):
+        other = self.root / 'CONTCAR'
+        other.write_bytes(b'the last structure\n')
+        entry = {'path': 'inputs/POSCAR', 'role': 'parent', 'mode': 0o600, 'bytes': other.stat().st_size,
+                 'sha256': hashlib.sha256(other.read_bytes()).hexdigest(), 'origin': f'attempt:{"a" * 32}/CONTCAR'}
+        for change in ({'path': 'inputs/INCAR'}, {'origin': '/some/CONTCAR'}, {'origin': f'attempt:{"a" * 32}/WAVECAR'}):
+            with self.subTest(change), self.assertRaisesRegex(NodeError, 'last structure of a finished job'):
+                self.prepared(parent_files=({**entry, **change},))
+            self.assertFalse(self.spool.exists())
+        bundle = self.prepared(parent_files=(entry,))
+        receipt = begin_transfer(self.config, 'scratch', self.request_id, bundle['manifest'])
+        upload_local_bundle(self.spool, receipt)
+        uploaded = {path.name for path in Path(receipt['incoming_path']).iterdir()}
+        self.assertEqual(len(uploaded), 1)
+        publish = lambda **options: publish_transfer(self.config, 'scratch', self.request_id,  # noqa: E731
+                                                     bundle['manifest_digest'], **options)
+        with self.assertRaisesRegex(NodeError, 'cannot copy files from a finished job'):
+            publish()
+        content = other.read_bytes()
+        other.write_bytes(content[::-1])
+        with self.assertRaises(NodeError) as caught:
+            publish(parent_source=lambda item: other)
+        self.assertEqual(caught.exception.code, 'DIGEST_MISMATCH')
+        other.write_bytes(content)
+        published = Path(publish(parent_source=lambda item: other)['published_root'])
+        self.assertEqual({path.name: path.read_bytes() for path in (published / 'inputs').iterdir()},
+                         {'input.txt': self.source.read_bytes(), 'POSCAR': content})
+        other.write_bytes(b'later')  # The published copy no longer depends on it.
+        self.assertEqual(lookup_transfer(self.config, 'scratch', self.request_id)['status'], 'PUBLISHED')
+        self.assertEqual(cleanup_transfer(self.config, 'scratch', self.request_id)['status'], 'CLEANED')
+
     def test_original_source_change_after_manifest_refuses_upload(self):
         bundle, receipt = self.started()
         self.source.write_text('changed source version\n')

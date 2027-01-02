@@ -242,6 +242,43 @@ class ClusterStepTests(ClusterRunnerCase):
             cluster_run.stage(self.argv(), self.environment())
         self.assertEqual(self.record()[0]['state'], ['STAGING'])
 
+    def test_restart_files_are_exact_copies_of_what_the_earlier_job_recorded(self):
+        donor = self.root / 'earlier'
+        donor.mkdir()
+        contents = {'WAVECAR': b'waves' * 400_000, 'CHGCAR': b'density\n'}  # The first needs more than one read.
+        recorded = {}
+        for name, content in contents.items():
+            (donor / name).write_bytes(content)
+            recorded[name] = {'sha256': hashlib.sha256(content).hexdigest(), 'bytes': len(content)}
+        (self.inputs / 'INCAR').write_text('NCORE = 2\nNSW = 0\nISTART = 1\nICHARG = 1\n')
+        carry = self.argv(restart='both', restart_from=donor)
+
+        def stage(files=recorded, argv=carry):
+            shutil.rmtree(self.output, ignore_errors=True)
+            return cluster_run.stage(argv, {**self.environment(), cluster_run.PARENT: json.dumps({'schema': 1, 'files': files})})
+        stage()
+        values, _, staged = self.record()
+        self.assertEqual({name: (self.output / name).read_bytes() for name in contents}, contents)
+        self.assertEqual({name: staged[name] for name in contents}, recorded)
+        self.assertEqual((values['donor'], values['restart_requested'], values['state']), ([str(donor)], ['both'], ['STAGING', 'RUNNING']))
+        for message, change in (('not the file', {'sha256': '0' * 64}), ('at most 7 bytes', {'bytes': 7}), ('not the file', {'bytes': 9})):
+            with self.subTest(change), self.assertRaisesRegex(ValueError, message):
+                stage({**recorded, 'CHGCAR': {**recorded['CHGCAR'], **change}})
+            self.assertFalse((self.output / 'CHGCAR').exists())  # A copy that proves nothing takes no space.
+            self.assertEqual(self.record()[0]['state'], ['STAGING'])
+        for files in ({}, {'WAVECAR': recorded['WAVECAR']}, {**recorded, 'CHGCAR': {'bytes': 8}}):
+            with self.subTest(files=sorted(files)), self.assertRaisesRegex(ValueError, 'malformed or incomplete'):
+                stage(files)
+            self.assertFalse(self.output.exists())
+        (self.inputs / 'INCAR').write_text('NCORE = 2\nNSW = 0\nISTART = 0\nICHARG = 1\n')
+        with self.assertRaisesRegex(ValueError, 'INCAR has ISTART = 0; with a carried WAVECAR'):
+            stage()
+        self.assertEqual({name: (donor / name).read_bytes() for name in contents}, contents)
+        for changes in ({'restart': 'both'}, {'restart_from': donor}, {'restart': 'both', 'restart_from': 'relative'},
+                        {'restart': 'all', 'restart_from': donor}):
+            with self.subTest(changes), self.assertRaises(ValueError):
+                validate_cluster_argv(self.argv(**changes))
+
     def test_the_command_form_is_explicit_and_separate_from_the_mac_runners(self):
         options, source, output = validate_cluster_argv(self.argv(ranks=128, ncore=16, kpar=2, stop_before=60, abort_before=30))
         self.assertEqual((options['--ranks'], options['--stop-before'], source, output), (128, 60, self.inputs, self.output))

@@ -22,8 +22,8 @@ from .storage import check_storage
 
 _SPEC_FIELDS = {'schema', 'request_id', 'node_id', 'queue_id', 'storage', 'profile', 'engine',
                 'name', 'resources', 'manifest', 'arguments', 'vasp', 'progress_sources',
-                'intent', 'dependencies_complete', 'note', 'scientific', 'native'}
-_REQUIRED = _SPEC_FIELDS - {'arguments', 'vasp', 'progress_sources', 'note', 'scientific', 'native'}
+                'intent', 'dependencies_complete', 'note', 'scientific', 'native', 'continue_from'}
+_REQUIRED = _SPEC_FIELDS - {'arguments', 'vasp', 'progress_sources', 'note', 'scientific', 'native', 'continue_from'}
 
 
 def _require(condition, message, code='INVALID_SUBMISSION'):
@@ -107,8 +107,12 @@ def normalize_spec(value):
         _require({item['path'] for item in manifest['files'] if item['path'].startswith('inputs/')} ==
                  {'inputs/INCAR', 'inputs/POSCAR', 'inputs/KPOINTS', 'inputs/POTCAR'},
                  'VASP requires exactly the existing four-file input bundle')
+        from .continuation import normalize
+        normalize(value.get('continue_from'), manifest, value['vasp'])
     else:
         _require('vasp' not in value, 'Command specification cannot carry VASP settings')
+        _require('continue_from' not in value and not any(item['role'] == 'parent' for item in manifest['files']),
+                 'Only a VASP job can continue from a finished one')
     if 'native' in value:
         from cmw.jobs.manifests import REMOTE_ENGINES, validate_native
         validate_native(value['native'])
@@ -152,14 +156,14 @@ def _resolve_argument(argument, bundle, work, profile, manifest):
     return str(work / value)
 
 
-def _argv(spec, profile, bundle, work, native, *, input_directory=None):
+def _argv(spec, profile, bundle, work, native, *, input_directory=None, parent_run=None):
     if spec['engine'] in {'Command', 'Probe'}:
         return [profile['runner'], *[_resolve_argument(item, bundle, work, profile, spec['manifest'])
                                      for item in spec['arguments']]]
     options = spec['vasp']
     if 'vasp' in profile:  # A PBS node's profile (#81 S16).
         from .pbs_vasp import command
-        argv = command(profile['runner'], bundle / 'inputs', native, spec['resources'], options)
+        argv = command(profile['runner'], bundle / 'inputs', native, spec['resources'], options, parent_run=parent_run)
         _require(options['binary'] in profile['vasp']['binaries'], f"This profile has no {options['binary']} binary")
         return argv
     keys = {'ncore', 'kpar', 'mpi_mode', 'timeout', 'stop_before'}
@@ -221,8 +225,10 @@ def _require_walltime(config, spec):
         _require(False, str(exc))
 
 
-def preview(config, queue, spec):
+def preview(config, queue, spec, *, parent_run=None):
+    """The exact plan of one request. ``parent_run`` is the verified output folder of the job it continues from."""
     spec = normalize_spec(spec)
+    _require(('continue_from' in spec) == (parent_run is not None), 'The job to continue from was not verified')
     _require(spec['node_id'] == config['node_id'] and spec['queue_id'] == queue['queue_id'], 'Submission targets a different enrolled node or queue')
     _require(spec['storage'] in config['storages'] and spec['profile'] in config['profiles'], 'Required destination storage/runtime profile is not enrolled')
     aliases = [alias for alias, record in config['queues'].items() if record['queue_id'] == queue['queue_id']]
@@ -249,7 +255,7 @@ def preview(config, queue, spec):
         argv = None
     else:
         checked = None
-        argv = _argv(spec, profile, bundle, work, native)
+        argv = _argv(spec, profile, bundle, work, native, parent_run=parent_run)
     scheduler_request = {}
     if _scheduled(config):
         from .pbs_job import request_text
@@ -279,7 +285,8 @@ def register_held(backend, spec, request_id, job_manifest=None):
         _require(previous['operation'] == 'submit' and previous['digest'] == digest,
                  'Request ID already belongs to a different semantic request', 'REQUEST_CONFLICT')
         return {'status': 'REGISTERED', 'replayed': True, 'job': previous['result'], 'request_id': request_id}
-    plan = preview(backend.config, backend.queue, spec)
+    from .continuation import verify as verify_parent
+    plan = preview(backend.config, backend.queue, spec, parent_run=verify_parent(backend, spec))
     receipt = lookup_transfer(backend.config, spec['storage'], request_id)
     _require(receipt and receipt['status'] == 'PUBLISHED', 'Verified published bundle is required before registration')
     from .transfer import manifest_digest
@@ -288,7 +295,9 @@ def register_held(backend, spec, request_id, job_manifest=None):
     _require(Path(receipt['published_root']) == bundle, 'Transfer published path differs from the destination plan')
     if spec['engine'] == 'VASP':
         from cmw.periodic.vasp.inputs import check_inputs
-        checked = check_inputs(bundle / 'inputs')
+        from cmw.periodic.vasp.result_runner import RESTART_FILES
+        carried = RESTART_FILES[spec['vasp']['restart']] if 'continue_from' in spec else None
+        checked = check_inputs(bundle / 'inputs', carried=carried)
         _require(checked['status'] == 'valid', 'Published VASP inputs fail the existing four-file checker')
         _require(not native.exists() and not native.is_symlink(), 'VASP runner output must remain absent until its own staging')
         if _scheduled(backend.config):
@@ -357,7 +366,7 @@ def register_held(backend, spec, request_id, job_manifest=None):
                     stage=source.get('stage'), optional=source.get('optional', False)) for source in spec['progress_sources'])
         if 'vasp' in profile:
             from .pbs_vasp import environment as site_environment
-            environment = site_environment(profile)
+            environment = site_environment(profile, spec.get('continue_from'))
     metadata = {'schema': 1, 'node_id': spec['node_id'], 'queue_id': spec['queue_id'],
                 'request_id': request_id, 'digest': digest, 'config_root': str(backend.config_root),
                 'storage_alias': spec['storage'], 'storage_id': backend.config['storages'][spec['storage']]['storage_id'],
@@ -368,6 +377,8 @@ def register_held(backend, spec, request_id, job_manifest=None):
                 'working_identity': _working_identity(backend.config, actual_work)}
     if molecular:
         metadata['molecular_spec'] = spec
+    if 'continue_from' in spec:
+        metadata['continued_from'] = spec['continue_from']
     # Recheck storage after directory preparation and immediately before the sole
     # queue transaction. The worker repeats this at final admission.
     storage = backend.config['storages'][spec['storage']]
@@ -428,6 +439,10 @@ def launch_blocker(job, *, final=False):
             original = job['molecular_submission']['spec']
             resolved = resolved_spec(config, queues[0], binding['molecular_spec'], Path(binding['published_root']), Path(original['workdir']))
             _require(resolved == {key: value for key, value in original.items() if key != 'note'}, 'Destination molecular source authority changed')
+        if 'continued_from' in binding:
+            from .continuation import launch_blocker as parent_blocker
+            blocker = parent_blocker(job)
+            _require(blocker is None, blocker)
         return None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return 'Node submission preflight: ' + str(exc)
@@ -443,7 +458,9 @@ def dispatch(backend, operation, params, *, request_id):
         _require(set(params) == {'spec'} or (operation == 'submit' and set(params) == {'spec', 'job_manifest'}),
                  'Submission requires one portable specification (and, for native jobs, its job.json)')
         if operation in {'submit.check', 'submit.preview'}:
-            planned = preview(backend.config, backend.queue, params['spec'])
+            from .continuation import verify as verify_parent
+            spec = normalize_spec(params['spec'])
+            planned = preview(backend.config, backend.queue, spec, parent_run=verify_parent(backend, spec))
             if operation == 'submit.check':
                 return planned['preflight'] or {'status': 'UNASSESSED', 'findings': [{'domain': 'input', 'status': 'UNASSESSED', 'message': 'Generic command inputs have no engine-specific validator'}]}
             return planned
@@ -461,5 +478,7 @@ def dispatch(backend, operation, params, *, request_id):
     _require(receipt.get('status') == 'NOT_FOUND' or receipt['queue_id'] == backend.queue['queue_id'],
              'Transfer belongs to another enrolled queue', 'WRONG_QUEUE')
     if operation == 'transfer.publish':
-        return publish_transfer(backend.config, params['storage'], params['request_id'], params['manifest_digest'])
+        from .continuation import structure_source
+        return publish_transfer(backend.config, params['storage'], params['request_id'], params['manifest_digest'],
+                                parent_source=lambda item: structure_source(backend, item))
     return {'transfer': receipt}
