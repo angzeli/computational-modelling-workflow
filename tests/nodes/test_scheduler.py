@@ -661,8 +661,8 @@ class HeldSubmissionTests(HeldSubmissionCase):
         self.assertEqual(result['operations'], ['capabilities', 'status', 'lookup', 'show', 'logs',
             'progress', 'history', 'history.release', 'locations', 'review.preview', 'review.start', 'review.poll',
             'review.cancel', 'fetch.prepare', 'fetch.complete', 'request',
-            'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish', 'transfer.lookup',
-            'control.preview', 'control'])
+            'submit.parent', 'submit.check', 'submit.preview', 'submit', 'transfer.begin', 'transfer.publish',
+            'transfer.lookup', 'control.preview', 'control'])
         self.assertTrue(result['mutations_supported'])
         self.assertEqual(result['scheduler'], {'schema': 1, 'kind': 'pbs', 'read_only': False,
             'poll_interval_seconds': 30, 'idle_exit_seconds': 120, 'max_walltime_seconds': 3600,

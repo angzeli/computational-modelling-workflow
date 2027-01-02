@@ -37,7 +37,7 @@ from .scheduler_report import PHASES, QUALIFICATION
 OPERATIONS = ('capabilities', 'status')
 # What a submitting node adds. `control` takes only release and cancel; controller,
 # dispatch, order and suspension belong to PBS and are never offered (S07).
-SUBMISSION = ('request', 'submit.check', 'submit.preview', 'submit',
+SUBMISSION = ('request', 'submit.parent', 'submit.check', 'submit.preview', 'submit',
               'transfer.begin', 'transfer.publish', 'transfer.lookup')
 CONTROLS = ('control.preview', 'control')
 # Read from the job's own files on the shared filesystem; PBS is not asked (#81 Phase 3).
@@ -469,11 +469,13 @@ class SchedulerBackend(JobReads):
             from cmw.jobs.manifests import NATIVE_CAPABILITY
             typed = {profile['engine'] for profile in self.config['profiles'].values()}
             native = {**NATIVE_CAPABILITY, 'engines': sorted(typed.intersection(NATIVE_CAPABILITY['engines']))}
+            from .continuation import CAPABILITY as CONTINUATION
+            continuation = {**CONTINUATION, 'engines': sorted(typed.intersection(CONTINUATION['engines']))}
         return {'queue': deepcopy(self.queue), 'readiness': deepcopy(self.readiness),
                 'operations': list(SUBMIT_OPERATIONS if self.submitting else OPERATIONS), 'scheduler': capability,
                 'mutations_supported': self.submitting, 'observer_session': self.session_id,
                 **({'reconciliation': deepcopy(self.reconciliation), 'native_manifests': native,
-                    'result_review': dict(REVIEW_CAPABILITY)} if self.submitting else {})}
+                    'continuation': continuation, 'result_review': dict(REVIEW_CAPABILITY)} if self.submitting else {})}
 
     def _dispatch(self, operation, params, target, request_id):
         if operation in ('show', 'logs'):
@@ -490,6 +492,10 @@ class SchedulerBackend(JobReads):
             result = self._review(operation, params, self._job(target), request_id)
             self._job(target)
             return result
+        if operation == 'submit.parent':
+            _params(params)
+            from .continuation import describe
+            return {'parent': describe(self._job(target))}
         if operation in FETCH:
             from .fetch import dispatch
             result = dispatch(self, operation, params, self._job(target), request_id)

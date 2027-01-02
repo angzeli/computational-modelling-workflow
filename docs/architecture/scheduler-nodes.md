@@ -69,7 +69,7 @@ They are reused unchanged.
 | S13 | The endpoint maps states as in [§3](#3-state-mapping), from PBS records and receipts. It reconciles every non-terminal attempt at each handshake, because nothing observes PBS while no frontend is connected. Ingesting a receipt is an ordinary store transition, so the store then publishes `state.json` as it already does ([`manifest_state.py`](../../src/cmw/jobs/manifest_state.py)). The job script never writes `state.json`. |
 | S14 | Cancel is `qdel`, with the existing preview, confirmation and request receipt. It is the D13 `hard` mode only. STOPCAR `graceful` and `soft` modes come later. Cancelling a job still on Hold stays a store-only change. The cancel request is committed before `qdel`. A cancelled attempt never becomes `Done` (D13), even if a receipt with exit code 0 appears later. PBS's own grace between signals (fact F05) replaces the D14 10 s grace on this node, and its value is shown. |
 | S15 | Progress, file listings, log tails and review reuse the existing owner-side readers on the login node against the shared filesystem. Resource use is PBS `resources_used`, labelled as scheduler-reported. Host CPU/RAM, thermal, admission and sharing lanes do not apply; the lane shows PBS queued and running counts instead. The lane lists only the user's own jobs (`qstat -u`). The probed server let users query other users' jobs (F05), and CMW never shows them. PBS jobs not submitted by CMW appear as read-only external rows, like the existing `E…` observations. They are never adopted, signalled or cancelled. |
-| S16 | Remote submissions to a `pbs` node accept typed profiles only (D23). Password-only login leaves no `authorized_keys` entry for the D05 forced-command gate, so the endpoint enforces this itself. The first real profile is a cluster VASP profile. It pins the module and binary, verifies NCORE/KPAR against the INCAR without rewriting it (D17–D19), and keeps `potcar_authorized` (D07, D21). Restart artifacts stay on the cluster; same-queue `--restart-from` parents already avoid moving WAVECAR. |
+| S16 | Remote submissions to a `pbs` node accept typed profiles only (D23). Password-only login leaves no `authorized_keys` entry for the D05 forced-command gate, so the endpoint enforces this itself. The first real profile is a cluster VASP profile. It pins the module and binary, verifies NCORE/KPAR against the INCAR without rewriting it (D17–D19), and keeps `potcar_authorized` (D07, D21). Restart artifacts stay on the cluster: a job can continue a finished one of the same queue, and the copies are made there ([§17](#17-continuing-a-finished-job)). |
 
 ### Relation to D01–D34 for `pbs` nodes
 
@@ -138,7 +138,7 @@ Each phase is one PR, separately authorized, and updates
 | 0 | This design and the fact probe checklist. No code. | No. The probe runs in its own authorized window. |
 | 1 | In two PRs, both implemented. 1a: `pbs` enrollment without storage and the read-only endpoint backend. 1b: S02–S05 session transport and the read-only lane: `cmw nodes connect/check`, `jobs --node ALIAS status`, and the cluster's lane in `watch --all-nodes` listing the user's PBS jobs (§8). Tests use synthetic `ssh`, `qselect` and `qstat` fixtures on both CI platforms. | Only for qualification, in an authorized window. |
 | 2 | In six PRs. 2a, implemented: the S08/S09 store, storage on the home filesystem (F09, open question 2) and typed profiles, and the runtime switch ([`runtime_switch.py`](../../src/cmw/nodes/runtime_switch.py)) extended to `pbs` nodes, so that a runtime upgrade keeps the node's job records instead of needing a new enrollment. 2b, implemented: the lane and `cmw jobs --node` status list CMW's own jobs beside the scheduler report, each once, with scheduler facts, and offer only release (H) and cancel (X) on them (S15). 2c, implemented: held submission (S10, S16) with a required walltime, SFTP through the user's master (S02) and staging pinned as in S09. 2d, implemented: the payload-anchor primitives the local worker and the guardian share ([`anchor.py`](../../src/cmw/jobs/anchor.py), S12). 2e, implemented: S10–S14, that is release through `qsub`, the job-side guardian, receipts, lost-reply recovery, `qdel` cancel and walltime classification ([§10](#10-phase-2e-release-reconciliation-and-cancel)). The live probe ran on 2026-12-26 with two authorized one-core, two-minute jobs in a sandbox namespace, one run to Done and one cancelled while it ran ([§11](#11-phase-2-live-probe)). | Two authorized jobs. |
-| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)), fetch ([§15](#15-fetch-from-the-cluster)), and review ([§16](#16-review-on-the-cluster)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
+| 3 | S16 cluster VASP profile, manifests with `state.json` and `scf_result`, progress, review and fetch. In several PRs. Implemented so far: the VASP 6.4.3 readers, jobs over several nodes (S10), the cluster runner with its timed stop ([§12](#12-cluster-vasp-runner)), which moved here from Phase 4 because continuing a run needs a complete WAVECAR, the S16 profile that submits VASP jobs to it, progress, history and file locations of these jobs ([§13](#13-progress-on-the-login-node)), their manifests with `state.json` and `scf_result` ([§14](#14-manifests-of-cluster-jobs)), fetch ([§15](#15-fetch-from-the-cluster)), review ([§16](#16-review-on-the-cluster)), and continuing a finished job ([§17](#17-continuing-a-finished-job)). Nothing of this phase has run on the cluster yet. | One authorized small fixture calculation. |
 | 4 | Later: on-cluster successor chains, STOPCAR cancel modes, an ORCA profile, a second scheduler to test the adapter boundary. | — |
 
 ## 5. Fact probe checklist
@@ -498,7 +498,9 @@ CPUs as the core limit. Enrolling and submitting are described in
 - **Command.** The Mac runner's options, all explicit, with `--mpi-mode pbs`.
   `--binary` is `std` or `gam`. `--timeout` is the job's whole walltime.
   `--stop-before` and `--abort-before` are whole seconds before its end, and zero
-  disables either. Restarting is not supported yet.
+  disables either. `--restart` is `none`, `wavecar`, `chgcar` or `both`; all but the
+  first need `--restart-from`, the folder of the job this one continues
+  ([§17](#17-continuing-a-finished-job)).
 - **Site values** (module init file, modules, launcher, VASP version and the
   binaries' paths, sizes and SHA-256) arrive in the job's environment as one JSON
   document, `CMW_VASP_SITE`, written from the enrolled profile when the job is
@@ -508,7 +510,8 @@ CPUs as the core limit. Enrolling and submitting are described in
   that NCORE and KPAR equal the INCAR's (one when absent), and that `gam` has a
   Γ-only KPOINTS. NPAR is refused. A failed check exits with status 65 and leaves no
   run directory. It then copies the four inputs, unchanged, to a new one, and
-  refuses an INCAR or KPOINTS that was replaced after its check.
+  refuses an INCAR or KPOINTS that was replaced after its check. WAVECAR and CHGCAR of
+  an earlier job follow, each checked against its recorded hash while it is copied.
 - **The launch** runs in a subshell that alone sees the modules: `module purge`,
   the modules, one thread, no stack limit, none of CMW's Python settings. A module
   that did not load, a missing library or an absent launcher exits with status 66
@@ -634,3 +637,31 @@ The service, the review process and the domains are those of every node
   since every reply repeats the runtime checks.
 - **Not known yet:** how long a review takes on a real login node, and whether the cluster
   runtime has `ase`. The live check (Phase 3) answers both.
+
+## 17. Continuing a finished job
+
+`submit --continue-from J12` starts a VASP job from a finished one of the same queue
+([use](../cmw-dual-node.md#continuing-a-finished-vasp-job),
+[`continuation.py`](../../src/cmw/nodes/continuation.py)). A submitting endpoint advertises
+`continuation`; a frontend does not ask an endpoint that does not.
+
+- **One description, built on the node.** The read-only `submit.parent` takes the parent's
+  exact attempt and reports its status, manifest ID, binary, the species and counts of its
+  last structure, and the recorded size and hash of CONTCAR, WAVECAR and CHGCAR, or why one
+  is not usable. The hashes are the ones its runner took on the compute node (§12). Only
+  CONTCAR is read; the two large files are looked up, never read, on the login node (S05).
+- **The request names the parent.** `continue_from` holds the attempt, the binary and the hash
+  of every file that is carried over, and is part of the request's digest. A request without a
+  parent has no such field and keeps the digest it had. The node describes the parent again at
+  preview and at registration and refuses a request that no longer matches.
+- **The structure** is an entry of the transfer manifest with the role `parent`. The frontend
+  uploads nothing for it. When the upload is published, the node copies CONTCAR to
+  `inputs/POSCAR`, and a copy with another hash is not published. From then on it is an input
+  like the others. The frontend checks INCAR and POTCAR against the species the node reported.
+- **WAVECAR and CHGCAR** are copied by the new job's runner on its compute node. Their
+  recorded sizes and hashes reach it in the job's environment as `CMW_VASP_PARENT`. Their file
+  identities are recorded at registration, compared before release, and again by everything
+  that later reads the runner's record. The record names the folder as `donor`.
+- **Only a `Done` parent qualifies.** A run that was killed can leave a WAVECAR that is cut off.
+- **Not done here:** chains of jobs, a parent in another queue or outside CMW, and removing
+  files of earlier jobs.

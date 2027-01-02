@@ -9,7 +9,7 @@ import unittest
 
 from cmw.cli import main
 from cmw.periodic.vasp.inputs import (
-    check_input_bytes, check_inputs, parse_incar, parse_kpoints, parse_poscar,
+    check_input_bytes, check_inputs, parse_incar, parse_kpoints, parse_poscar, restart_conflicts,
 )
 from cmw.periodic.vasp.potentials import inspect_potcar
 
@@ -266,6 +266,34 @@ class InputParserTests(unittest.TestCase):
         for setting in ("LNONCOLLINEAR=T; MAGMOM=9*0", "LSORBIT=T", "ISTART=1", "ICHARG=11"):
             result = check_input_bytes(bundle(setting))
             self.assertEqual(result["exit_code"], 2, result)
+
+    def test_a_continued_run_must_use_exactly_the_files_it_is_given(self):
+        allowed = {(): ({}, {"ISTART": 0, "ICHARG": 2}),
+                   ("WAVECAR",): ({}, {"ISTART": 1}, {"ISTART": 2, "ICHARG": 0}, {"ICHARG": 2}),
+                   ("CHGCAR",): ({"ICHARG": 1}, {"ISTART": 0, "ICHARG": 1}),
+                   ("WAVECAR", "CHGCAR"): ({"ISTART": 1, "ICHARG": 1}, {"ICHARG": 1})}
+        refused = {(): ({"ISTART": 1}, {"ICHARG": 1}, {"ICHARG": 0}, {"ICHARG": 11}),
+                   ("WAVECAR",): ({"ISTART": 0}, {"ICHARG": 1}, {"ISTART": 3}),
+                   ("CHGCAR",): ({}, {"ICHARG": 2}, {"ICHARG": 11}, {"ISTART": 1, "ICHARG": 1}),
+                   ("WAVECAR", "CHGCAR"): ({"ISTART": 1}, {"ISTART": 0, "ICHARG": 1})}
+        for cases, count in ((allowed, 0), (refused, 1)):
+            for carried, settings in cases.items():
+                for values in settings:
+                    with self.subTest(carried=carried, **values):
+                        self.assertEqual(len(restart_conflicts(values, carried)), count)
+                        text = "NSW=0; IBRION=-1\n" + "".join(f"{tag} = {value}\n" for tag, value in values.items())
+                        self.assertEqual(check_input_bytes(bundle(text), carried=carried)["status"], "invalid" if count else "valid")
+        self.assertEqual(restart_conflicts({"ISTART": 0, "ICHARG": 1}, ("WAVECAR",)), [
+            "INCAR has ISTART = 0; with a carried WAVECAR it must be 1 or 2, or left out",
+            "INCAR has ICHARG = 1; without a carried CHGCAR it must be 0 or 2, or left out"])
+
+    def test_a_structure_checked_elsewhere_still_binds_the_other_inputs(self):
+        files = bundle()
+        parsed = parse_poscar(files.pop("POSCAR"))
+        known = {key: parsed[key] for key in ("species", "counts", "atom_count")}
+        self.assertEqual(check_input_bytes(files, poscar=known)["status"], "valid")
+        self.assertEqual(check_input_bytes(files)["status"], "invalid")
+        self.assertEqual(check_input_bytes(files, poscar={**known, "species": ["He", "H", "Li"]})["status"], "invalid")
 
     def test_exact_expected_selection_and_requirements(self):
         files = bundle()

@@ -559,6 +559,10 @@ def register(subcommands):
     submit.add_argument("--preview", action="store_true", help="prepare a local manifest and inspect destination preflight; no remote mutation")
     submit.add_argument("--manifest-project", type=Path, metavar="ROOT",
                         help="with --node: this owner node reserves J<n> and freezes job.json; the target registers it on Hold")
+    submit.add_argument("--continue-from", metavar="JOB",
+                        help="with a PBS --node: start from the last structure of this finished VASP job there, and from the "
+                             "WAVECAR and CHGCAR that vasp.restart names")
+    submit.add_argument("--yes", action="store_true", help="confirm that --continue-from names the right job")
     submit.add_argument("--json", action="store_true")
     submit.set_defaults(handler=handle)
     fetch = operations.add_parser("fetch", help="explicit node only: copy selected declared artifacts as verified replicas")
@@ -1076,6 +1080,9 @@ def handle(args):
         return 2
     if args.jobs_operation == "submit" and getattr(args, "manifest_project", None) and not getattr(args, "node", None):
         print("submit --manifest-project needs an explicit --node target; local native jobs use `jobs add --manifest-project`")
+        return 2
+    if args.jobs_operation == "submit" and getattr(args, "continue_from", None) and not getattr(args, "node", None):
+        print("submit --continue-from needs an explicit --node target; local native jobs use `jobs add --restart-from`")
         return 2
     if getattr(args, "node", None) or getattr(args, "queue", None) or getattr(args, "all_nodes", False):
         from cmw.nodes.jobs_cli import handle as handle_node

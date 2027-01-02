@@ -613,6 +613,20 @@ def validate_native(native):
     return native
 
 
+def _continued(native, source):
+    """The parent and restart digests of a job that continues another (#81).
+
+    The contract needs a restart file behind a parent, so a job that took only the structure
+    names none here; the queue record does. A parent without a manifest has no ID to name.
+    """
+    carried = {name: item['sha256'] for name, item in (source or {}).get('files', {}).items() if name in {'WAVECAR', 'CHGCAR'}}
+    parent = source['native'] if carried else None
+    if parent is not None:
+        project = native['project']['project_key']
+        parent = parent['id'] if parent['project'] == project else f"{parent['project']}:{parent['id']}"
+    return {'parent': parent, 'parent_inferred': False, 'restart_inputs': carried}
+
+
 def remote_fields(*, native, spec, plan, potcar, input_digests):
     """Every job.json field both sides derive identically from the submission."""
     if spec['engine'] not in REMOTE_ENGINES:
@@ -628,14 +642,19 @@ def remote_fields(*, native, spec, plan, potcar, input_digests):
         'executable': None,
         'runtime_fingerprint': runtime if isinstance(runtime, str) and SHA256.fullmatch(runtime) else None,
         'launch': {'argv': list(plan['argv']), 'mpi_ranks': spec['resources']['mpi_ranks'], 'environment': {}},
-        'parent': None, 'parent_inferred': False, 'restart_inputs': {},
+        **_continued(native, spec.get('continue_from')),
     }
 
 
-def potcar_records(poscar, potcar):
-    from cmw.periodic.vasp.potentials import check_potcar
+def potcar_records(poscar, potcar, *, species=None):
+    """Dataset identities, matched to ``poscar``, or to ``species`` where that file is on another host."""
+    from cmw.periodic.vasp.potentials import check_potcar, parse_potcar, validate_species
     try:
-        datasets = check_potcar(poscar, potcar)
+        if species is None:
+            datasets = check_potcar(poscar, potcar)
+        else:
+            datasets = parse_potcar(Path(potcar).read_bytes())
+            validate_species(species, datasets)
     except (OSError, ValueError) as exc:
         raise ManifestError(f'POTCAR does not match POSCAR: {exc}') from exc
     return [{'element': item.element, 'label': item.label, 'family': item.family,
@@ -654,14 +673,18 @@ def begin_remote(store, root, request):
 
 def _spool_file(spool, manifest, path):
     record = json.loads((spool / 'spool.json').read_text(encoding='utf-8'))
-    for item, source in zip(record['manifest']['files'], record['sources']):
+    uploaded = [item for item in record['manifest']['files'] if item['role'] != 'parent']
+    for item, source in zip(uploaded, record['sources']):
         if item['path'] == path:
             return spool / source['flat']
     raise ManifestError(f'Submission bundle has no {path}')
 
 
-def anchor_remote(owner, *, request, spec, plan, spool):
-    """Freeze job.json on the owner (reused verbatim on retry) and anchor it."""
+def anchor_remote(owner, *, request, spec, plan, spool, species=None):
+    """Freeze job.json on the owner (reused verbatim on retry) and anchor it.
+
+    ``species`` comes from the node when POSCAR is the last structure of a job there.
+    """
     root, job_id = owner['root'], owner['id']
     path = root / 'jobs' / job_id / MANIFEST_DIR / 'job.json'
     if os.path.lexists(path):  # A retry reuses the exact anchored bytes.
@@ -670,8 +693,8 @@ def anchor_remote(owner, *, request, spec, plan, spool):
     files = {item['path']: item['sha256'] for item in spec['manifest']['files']}
     potcar = None
     if spec['engine'] == 'VASP':
-        potcar = potcar_records(_spool_file(spool, spec['manifest'], 'inputs/POSCAR'),
-                                _spool_file(spool, spec['manifest'], 'inputs/POTCAR'))
+        potcar = potcar_records(None if species is not None else _spool_file(spool, spec['manifest'], 'inputs/POSCAR'),
+                                _spool_file(spool, spec['manifest'], 'inputs/POTCAR'), species=species)
     job = {**remote_fields(native=owner['native'], spec=spec, plan=plan, potcar=potcar, input_digests=files),
            'created_at': _utc_now(), 'authoring_node': owner['node_id']}
     raw = canonical(job)

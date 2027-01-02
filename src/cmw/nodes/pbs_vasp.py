@@ -87,10 +87,12 @@ def check_profile(profile):
     site(profile)
 
 
-def environment(profile):
+def environment(profile, parent=None):
     """What the runner reads from the job's environment, frozen when the job is registered."""
-    from cmw.periodic.vasp.cluster_run import SITE
-    return {SITE: site(profile), 'PYTHON_BIN': sys.executable}
+    from cmw.periodic.vasp.cluster_run import PARENT, SITE
+    carried = {name: item for name, item in (parent or {}).get('files', {}).items() if name != 'CONTCAR'}
+    return {SITE: site(profile), 'PYTHON_BIN': sys.executable,
+            **({PARENT: json.dumps({'schema': 1, 'files': carried}, sort_keys=True)} if carried else {})}
 
 
 def is_cluster_form(options):
@@ -98,12 +100,16 @@ def is_cluster_form(options):
     return isinstance(options, dict) and 'binary' in options
 
 
-def command(runner, source, output, resources, options):
-    """The runner's explicit command. ``--timeout`` is the job's walltime, never a second value."""
+def command(runner, source, output, resources, options, *, parent_run=None):
+    """The runner's explicit command. ``--timeout`` is the job's walltime, never a second value.
+
+    ``parent_run`` is the folder that WAVECAR and CHGCAR are copied from, for a job that continues another.
+    """
     from cmw.periodic.vasp.result_runner import validate_cluster_argv
     required = {'binary', 'ncore', 'kpar', 'stop_before'}
-    if not isinstance(options, dict) or not required <= set(options) <= required | {'abort_before'}:
-        _refuse('VASP on a PBS node requires explicit binary, ncore, kpar and stop_before, and optionally abort_before')
+    if not isinstance(options, dict) or not required <= set(options) <= required | {'abort_before', 'restart'}:
+        _refuse('VASP on a PBS node requires explicit binary, ncore, kpar and stop_before, and optionally abort_before; '
+                'restart belongs to a job that continues another')
     numbers = {key: options.get(key, 0) for key in ('ncore', 'kpar', 'stop_before', 'abort_before')}
     if any(type(value) is not int for value in numbers.values()):
         _refuse('ncore, kpar, stop_before and abort_before must be integers')
@@ -113,9 +119,11 @@ def command(runner, source, output, resources, options):
         _refuse('A PBS node requires walltime_seconds; it has no default')
     argv = [str(runner), '--input', str(source), '--output', str(output), '--binary', options['binary'],
             '--ranks', str(resources.get('mpi_ranks', 1)), '--ncore', str(numbers['ncore']), '--kpar', str(numbers['kpar']),
-            '--mpi-mode', 'pbs', '--restart', 'none', '--timeout', str(resources['walltime_seconds']),
+            '--mpi-mode', 'pbs', '--restart', options.get('restart', 'none'), '--timeout', str(resources['walltime_seconds']),
             '--stop-before', str(numbers['stop_before']), '--abort-before', str(numbers['abort_before']),
             '--managed-foreground']
+    if options.get('restart', 'none') != 'none':
+        argv[-1:-1] = ['--restart-from', str(parent_run)]
     try:
         validate_cluster_argv(argv)
     except (ValueError, TypeError) as exc:
@@ -123,14 +131,18 @@ def command(runner, source, output, resources, options):
     return argv
 
 
-def require_inputs(files, resources, options):
-    """Refuse four input files that the runner, or D17-D20, would refuse for this request."""
+def require_inputs(files, resources, options, *, structure=None):
+    """Refuse input files that the runner, or D17-D20, would refuse for this request.
+
+    ``structure`` is what the node said about the parent's last structure, when POSCAR stays there.
+    """
     from cmw.periodic.vasp.cluster_run import input_settings
     from cmw.periodic.vasp.inputs import check_input_bytes
-    from cmw.periodic.vasp.result_runner import validate_cluster_argv
+    from cmw.periodic.vasp.result_runner import RESTART_FILES, validate_cluster_argv
     from .vasp_plan import plan_vasp
-    settings, _, _ = validate_cluster_argv(command('/run-vasp.sh', '/inputs', '/run', resources, options))
-    checked = check_input_bytes(files)
+    settings, _, _ = validate_cluster_argv(command('/run-vasp.sh', '/inputs', '/run', resources, options, parent_run='/parent'))
+    carried = RESTART_FILES[settings['--restart']] if 'restart' in options else None
+    checked = check_input_bytes(files, carried=carried, poscar=structure)
     problems = [f"{item['scope']}: {item['message']}" for item in checked['findings']
                 if item['severity'] in ('error', 'unsupported')]
     if checked['status'] != 'valid':

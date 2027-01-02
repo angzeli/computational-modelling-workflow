@@ -4,7 +4,8 @@
 calls this module three times on the job's first compute node:
 
 ``stage``   checks everything that can be checked before a module is loaded,
-            copies the four inputs to a new run directory and opens its record.
+            copies the four inputs, and WAVECAR and CHGCAR of the job this one
+            continues, to a new run directory and opens its record.
 ``timer``   writes STOPCAR at the requested times before the walltime ends.
 ``finish``  closes the record and hashes the files a later job may start from.
 
@@ -32,11 +33,11 @@ from cmw.core.fsio import atomic_write_bytes, loads_strict
 from cmw.jobs.guardian import STARTED_AT
 from cmw.jobs.runner_assets import file_identity
 
-from .inputs import INPUT_NAMES, parse_incar, parse_kpoints
-from .result_runner import _CLUSTER_KEYS, _KEYS, CLUSTER_DIALECT, _parse_record, validate_cluster_argv
+from .inputs import INPUT_NAMES, parse_incar, parse_kpoints, restart_conflicts
+from .result_runner import _CLUSTER_KEYS, _KEYS, CLUSTER_DIALECT, RESTART_FILES, _parse_record, validate_cluster_argv
 from .results import BANNER, SUPPORTED_VERSIONS
 
-SITE = 'CMW_VASP_SITE'
+SITE, PARENT = 'CMW_VASP_SITE', 'CMW_VASP_PARENT'
 RECORD = 'RUN_METADATA.txt'
 REFUSED = 65  # As the Mac runner reports refused inputs and an unexpected version.
 # What a later job may start from, smallest first.
@@ -77,6 +78,19 @@ def site_settings(text):
     return site
 
 
+def parent_files(text, names):
+    """The size and hash that the earlier job's own runner recorded for each file this one starts from."""
+    if not names:
+        return {}
+    value = loads_strict(text.encode())
+    _require(isinstance(value, dict) and set(value) == {'schema', 'files'} and value['schema'] == 1
+             and isinstance(value['files'], dict) and set(value['files']) == set(names)
+             and all(isinstance(item, dict) and set(item) == {'sha256', 'bytes'} and type(item['bytes']) is int
+                     and isinstance(item['sha256'], str) for item in value['files'].values()),
+             'The recorded hashes of the restart files are malformed or incomplete')
+    return value['files']
+
+
 def ranks_per_node(path, expected):
     """How many ranks PBS gave each node; host names stay out of the record."""
     with open(path, 'rb') as handle:
@@ -88,22 +102,34 @@ def ranks_per_node(path, expected):
     return list(counts.values())
 
 
-def _identity(path):
+def _identity(path, limit=MAX_INPUT):
     """The four numbers of a ``staged_file`` line; the filesystem ID replaces st_dev, which differs between hosts."""
     info = os.lstat(path)
-    _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_INPUT,
-             f'{Path(path).name} must be a nonempty regular file of at most {MAX_INPUT} bytes')
+    _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit,
+             f'{Path(path).name} must be a nonempty regular file of at most {limit} bytes')
     return filesystem_id(path), info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _copy(source, destination):
-    before, digest = _identity(source), hashlib.sha256()
+def _copy(source, destination, limit=MAX_INPUT):
+    before, digest = _identity(source, limit), hashlib.sha256()
     with open(source, 'rb') as reader, open(destination, 'xb') as writer:
         while block := reader.read(_CHUNK):
             digest.update(block)
             writer.write(block)
-    _require(_identity(source) == before, f'{Path(source).name} changed while it was staged')
+    _require(_identity(source, limit) == before, f'{Path(source).name} changed while it was staged')
     return before, digest.hexdigest()
+
+
+def _carry(source, output, name, recorded):
+    """Copy one large file of the earlier job. Only an exact copy stays: it counts towards the user's quota."""
+    try:
+        identity, digest = _copy(source / name, output / name, recorded['bytes'])
+        _require((identity[2], digest) == (recorded['bytes'], recorded['sha256']),
+                 f'{name} is not the file that the earlier job recorded')
+    except BaseException:
+        (output / name).unlink(missing_ok=True)  # This attempt's own new folder, never the earlier job's.
+        raise
+    return identity, digest
 
 
 def _note(output, *lines):
@@ -127,6 +153,9 @@ def input_settings(checked, options):
         _require(_gamma_only(kpoints), 'The gam binary needs KPOINTS with only the Gamma point')
     relaxes = settings.get('NSW', 0) > 0
     _require(relaxes or not options['--abort-before'], 'A second stop applies only to a relaxation')
+    if carried := RESTART_FILES[options['--restart']]:
+        conflicts = restart_conflicts(settings, carried)
+        _require(not conflicts, '; '.join(conflicts))
     return relaxes
 
 
@@ -150,6 +179,7 @@ def stage(argv, environment=os.environ):
     nodes = ranks_per_node(environment.get('PBS_NODEFILE', ''), options['--ranks'])
     checked = {name: (source / name).read_bytes() for name in ('INCAR', 'KPOINTS')}
     relaxes = input_settings(checked, options)
+    carried = parent_files(environment.get(PARENT, ''), RESTART_FILES[options['--restart']])
     _require(file_identity(binary['path']) == binary, 'The VASP binary differs from the enrolled one')
     try:
         output.mkdir(mode=0o700)
@@ -165,6 +195,7 @@ def stage(argv, environment=os.environ):
           ('hard_budget_seconds', options['--timeout']), ('hard_deadline_utc', _utc(ends)),
           ('stop_before_seconds', options['--stop-before']), ('abort_before_seconds', options['--abort-before']),
           ('managed_foreground', True), ('restart_requested', options['--restart']),
+          *([('donor', options['--restart-from'])] if carried else ()),
           ('filesystem_identity', STATFS))
     for name in INPUT_NAMES:
         identity, digest = _copy(source / name, output / name)
@@ -173,6 +204,9 @@ def stage(argv, environment=os.environ):
         _note(output, ('staged_file', f'{name}; bytes={identity[2]}; source_stat={identity}; SHA256={digest}'))
         if name == 'INCAR':
             _note(output, ('original_incar_sha256', digest), ('effective_incar_sha256', digest))
+    for name, recorded in carried.items():
+        identity, digest = _carry(options['--restart-from'], output, name, recorded)
+        _note(output, ('staged_file', f'{name}; bytes={identity[2]}; source_stat={identity}; SHA256={digest}'))
     _note(output, ('state', 'RUNNING'), ('launch_utc', _utc(time.time())))
     stop_at, abort_at = (f'{ends - options[key]:.3f}' if options[key] else 0 for key in ('--stop-before', '--abort-before'))
     return {'output': str(output), 'binary': binary['path'], 'launcher': site['launcher'], 'ranks': options['--ranks'],

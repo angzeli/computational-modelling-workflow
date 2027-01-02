@@ -76,17 +76,21 @@ def prepare_vasp_input(job):
         binding.update(sha256=observed['sha256'], bytes=observed['bytes_read'],
                        source_stat=[filesystem, *(before[key] for key in ('inode', 'size', 'mtime_ns'))])
         restart = options.get('--restart', 'none')
-        _require(restart in RESTART_FILES and '--restart-from' not in options,
+        donor = options.get('--restart-from')
+        # On a cluster they come from the finished job that this one continues (#81).
+        _require(restart in RESTART_FILES and (donor is None or kind != DEVICE),
                  'Restart checkpoints must come from the registered --input')
+        donor = source if donor is None else Path(donor)
         if RESTART_FILES[restart]:
             # Stat identity only: the runner hashes its copy while staging, and
             # multi-GiB checkpoints are not re-read at registration.
             restart_sources = {}
             for name in RESTART_FILES[restart]:
-                info = (source / name).lstat()
+                info = (donor / name).lstat()
                 _require(stat.S_ISREG(info.st_mode) and info.st_size > 0,
-                         f'Restart {name} must be a nonempty regular file in --input')
-                restart_sources[name] = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+                         f'Restart {name} must be a nonempty regular file in {"--input" if donor == source else donor}')
+                restart_sources[name] = [info.st_dev if kind == DEVICE else filesystem_id(donor / name),
+                                         info.st_ino, info.st_size, info.st_mtime_ns]
             binding['restart_sources'] = restart_sources
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         binding['issue'] = str(exc)
